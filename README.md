@@ -12,7 +12,7 @@ For an interactive preview, open a successful [Mobile console](https://github.co
 
 Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) for the scripted demonstration. Leave **isolated** enabled for the nested VM and automatic owner sign-in. Disable it for the single-host token lab. A real OpenClaw gateway delegates four requests across two camera roles. The plugin posts review links in the parent chat. Mobile Chromium opens the dashboard links, approves one request, shortens another, denies a third and lets the last one time out. Each approved worker sends its own Python code, which Pirlo runs in that worker’s OpenShell sandbox. The code tries routes outside its grant, and OpenShell refuses them. The CI model supplies predetermined Python snippets.
 
-Open [Actions → OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml), select **Run workflow**, and choose the branch you are evaluating. The worker-written code design described here is on [`claude/agent-code`](https://github.com/SopasGu/Pirlo/tree/claude/agent-code). Use the same branch for the other workflows. The job uses a fresh GitHub-hosted Ubuntu runner and generates its own key and test CA. It requires no home network, model account, or repository secrets.
+Open [Actions → OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml), select **Run workflow**, and choose the branch you are evaluating. Use the same branch for every workflow. For an open pull request, choose its head branch. After merge, choose `main`. The job uses a fresh GitHub-hosted Ubuntu runner and generates its own key and test CA. It requires no home network, model account, or repository secrets.
 
 The workflow first exercises OpenShell directly. It then starts Pirlo, requests access over HTTP and tests independent approval, revocation, release and recovery with live sandboxes. [Controller checks](.github/workflows/controller.yml) runs strict TypeScript checks and deterministic lifecycle tests separately on each push and pull request.
 
@@ -275,7 +275,7 @@ Pirlo's history shows **who was allowed what, and when it ended**. Evidence that
 
 ## Demonstration
 
-The demonstration runs against the simulated camera in this repository. A vision model is planned and is not part of it. No camera identifiers, hostnames, or addresses are published. The planned recording combines the OpenClaw workflow and separate OpenShell qualification checks.
+The current lab uses a simulated camera. The planned home demonstration adds a local vision model and a staged UniFi Protect camera after the [hardware checks](docs/build-plan.md#hardware-gate) pass. No camera identifiers, hostnames, or addresses are published. The planned recording combines the OpenClaw workflow and separate OpenShell qualification checks.
 
 | Moment | What the viewer sees | What proves it |
 | --- | --- | --- |

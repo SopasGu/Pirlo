@@ -4,7 +4,7 @@ This prototype implements the grant lifecycle for a test client, optional [OpenC
 
 ## Run remotely
 
-1. Open [OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml) and run the workflow on `main`.
+1. Open [OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml) and select the branch being evaluated. Use the pull request’s head branch before merge and `main` afterward.
 2. Read the job summary for the sandbox results and the observed delay past expiry. The [integration harness](../tests/openshell/controller_lab.py) issues HTTP requests, launches trusted test workers and kills and restarts the controller.
 3. [Controller checks](https://github.com/SopasGu/Pirlo/actions/workflows/controller.yml) type-checks the code and runs deterministic SQLite tests on pushes and pull requests. These use a fake clock and runtime to force faults.
 
