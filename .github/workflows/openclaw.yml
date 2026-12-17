@@ -10,10 +10,30 @@ on:
         description: Use a local CPU model for the front-door execution turn with a synthetic camera
         type: boolean
         default: false
+      choices:
+        description: Check Qwen's tool choices alone on synthetic observations
+        type: choice
+        default: disabled
+        options:
+          - disabled
+          - check
 permissions:
   contents: read
 jobs:
+  choices:
+    if: inputs.choices == 'check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check the model against seven synthetic observations without tools or credentials
+        env:
+          PIRLO_MODEL: "true"
+        run: bash tests/openclaw/model.sh python3 tests/openclaw/choice_check.py
   integration:
+    if: inputs.choices != 'check'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
