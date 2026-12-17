@@ -1,5 +1,4 @@
 """Serve scripted and opt-in CPU model turns. OpenClaw owns sessions and tool calls."""
-import hashlib
 import hmac
 import json
 import os
@@ -21,7 +20,6 @@ from controller_lab import OWNER, api, assert_removed, start, wait
 import code_turn
 import front_session
 import native_trial
-import native_call
 import worker_choice
 import prompt_metrics
 
@@ -78,9 +76,9 @@ METRICS = prompt_metrics.PromptMetrics()
 # PIRLO_MODEL=true: the approved front worker's pirlo_execute code comes from one live
 # local-model generation. With choices=front the model also chooses actions on both front jobs.
 MODE = os.environ.get("PIRLO_CHOICES")
-NATIVE = MODE in ("native", "native-timeout")
-CHOICES = NATIVE or MODE in ("front", "front-timeout")
-FRONT_TIMEOUT = MODE in ("front-timeout", "native-timeout")
+HYBRID = MODE in ("hybrid", "hybrid-timeout")
+CHOICES = HYBRID or MODE in ("front", "front-timeout")
+FRONT_TIMEOUT = MODE in ("front-timeout", "hybrid-timeout")
 DECISIONS = Counter()
 LIVE = {"enabled": os.environ.get("PIRLO_MODEL", "").lower() == "true", "started": False,
         "outcome": "not reached"}
@@ -155,7 +153,7 @@ def respond(request, combined, context):
         # Derive the observation from real plugin replies. Inference runs outside the shared lock.
         facts = front_session.observe(calls, results, LIVE.get("calls"))
         context["facts"] = facts
-        if NATIVE:
+        if HYBRID:
             context["tools"] = request["tools"]
         if facts["observation"] == "active":
             if not LIVE["enabled"] or LIVE["started"]:
@@ -218,18 +216,12 @@ def respond(request, combined, context):
 
 def front_reply(context):
     facts = context["facts"]
-    if NATIVE and facts["observation"] in ("start", "listed", "active", "executed"):
+    if HYBRID and facts["observation"] in ("start", "listed", "executed"):
         front_session.check_deadline(facts)
         turn = native_trial.propose(context["tools"], facts)
         front_session.check_deadline(facts)
-        arguments = turn["arguments"]
-        if turn["name"] == "pirlo_execute":
-            source = arguments["code"]
-            LIVE.update(outcome="generated", calls=turn["calls"], elapsed_s=turn["elapsed_s"],
-                        sha256=hashlib.sha256(source.encode()).hexdigest(), usage=turn["usage"])
-            # Add only the instrumented helper. Preserve the model's grant and validated calls.
-            arguments = {**arguments, "code": code_turn.program(PRELUDE, source)}
-        return [(turn["name"], arguments)]
+        return [(turn["name"], turn["arguments"])]
+    # Select the execution path before inference. Never retry a failed native call in another mode.
     choice = front_session.decide(facts, worker_choice.choose)
     if choice in ("pirlo_list_access", "pirlo_request_access"):
         return [(choice, {})]
@@ -398,12 +390,11 @@ def report_metrics():
         usage = ", ".join(f"{k} {v}" for k, v in LIVE.get("usage", {}).items()) or "no usage reported"
         prefix = (f"{sum(DECISIONS.values())}/8 front choices matched from compact history. "
                   "Parent and status workers scripted. " if CHOICES else "Tool selection scripted. ")
-        if NATIVE:
-            prefix = (f"{sum(DECISIONS.values())}/8 front decisions matched with native calls for tools "
-                      "and compact choices for final reports. Parent and status workers scripted. ")
-        timeout = native_call.TIMEOUT_S if NATIVE else code_turn.TIMEOUT_S
+        if HYBRID:
+            prefix = (f"{sum(DECISIONS.values())}/8 front decisions matched with native discovery, request and release "
+                      "and compact choices for execution and reports. Parent and status workers scripted. ")
         live = (f"Model turns: {prefix}One live code-generation task for the approved front worker "
-                f"({code_turn.MODEL_NAME}, CPU, {timeout}s code timeout). "
+                f"({code_turn.MODEL_NAME}, CPU, {code_turn.TIMEOUT_S}s code timeout). "
                 f"Outcome: {LIVE['outcome']}.")
         if "sha256" in LIVE:
             live += (f" Generated code sha256 `{LIVE['sha256']}`, {len(LIVE['calls'])} probe calls, "
@@ -472,12 +463,11 @@ def run(work, server, status, front):
             models = ("Qwen chose the tools and outcomes from compact observations in both front sessions "
                       "and generated the approved worker's five probes. The fixture bound grant IDs, scripted "
                       "the parent and status workers, and rejected wrong choices before dispatch. Synthetic data.\n")
-        if NATIVE:
-            models = ("Qwen returned six native tool calls from the five OpenClaw schemas, including "
-                      "the grant ID copied from the task and the approved worker's five probes. "
-                      "The fixture supplied stage-specific "
-                      "tasks and a fixed Python helper. Two final reports used compact choices. "
-                      "The parent and status workers remained scripted. Synthetic data.\n")
+        if HYBRID:
+            models = ("Qwen returned five native tool calls from the OpenClaw schemas, including "
+                      "the release grant ID copied from the task. The fixture supplied stage-specific tasks. "
+                      "Execution and final reports used compact choices. A separate Qwen turn wrote the "
+                      "five probes. The parent and status workers remained scripted. Synthetic data.\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             report.write("### OpenClaw 2026.12.14 · Pirlo · OpenShell 0.1.12\n\n"
                          "Mobile Chromium opened four OpenClaw dashboard links. One request was approved as requested, "

@@ -23,7 +23,7 @@ base=https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/f86cb2
 fetch "$base/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf" model.gguf \
     cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046
 flags=()
-if [[ ${PIRLO_CHOICES:-} == native* ]]; then
+if [[ ${PIRLO_CHOICES:-} == native* || ${PIRLO_CHOICES:-} == hybrid* ]]; then
     flags+=(--jinja)
 fi
 env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$runtime" "$runtime/llama-server" \

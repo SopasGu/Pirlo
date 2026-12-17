@@ -19,8 +19,8 @@ on:
           - check
           - native-check
           - native-rephrase
-          - native
-          - native-timeout
+          - hybrid
+          - hybrid-timeout
           - front
           - front-timeout
 permissions:
