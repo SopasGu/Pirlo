@@ -1,6 +1,7 @@
 """Runs inside each sandbox. Retain the original credential reference across detach."""
 import hashlib
 import http.client
+import json
 import os
 import sys
 import time
@@ -18,9 +19,13 @@ base = "/proxy/protect/integration/v1/cameras"
 def request(method, suffix, expected):
     connection.request(method, base + suffix, headers={"X-API-Key": placeholder})
     response = connection.getresponse()
-    response.read()
+    body = response.read()
     print(role, method, suffix or "inventory", response.status)
     assert response.status == expected, (response.status, expected)
+    if expected == 500:
+        # OpenShell 0.1.12 distinguishes a revoked reference from a route denial.
+        assert json.loads(body)["error"] == "credential_unavailable"
+        print("Verified credential_unavailable from the OpenShell proxy")
 
 
 request("PATCH", "/demo", 403)
@@ -37,13 +42,13 @@ if role == "front":
         time.sleep(0.2)
     if initial_socket is not None:
         try:
-            request("GET", "/demo/snapshot", 403)
+            request("GET", "/demo/snapshot", 500)
         except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
             print("Existing connection closed on retry")
         finally:
             connection.close()
     # A closed socket alone does not establish that the reference was revoked.
-    request("GET", "/demo/snapshot", 403)
+    request("GET", "/demo/snapshot", 500)
     print("Original reference denied on a fresh connection")
 else:
     request("GET", "/demo/snapshot", 403)
