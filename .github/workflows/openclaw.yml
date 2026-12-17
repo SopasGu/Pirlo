@@ -1,0 +1,39 @@
+name: OpenClaw integration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        id: runtime
+        with:
+          path: /tmp/openclaw-runtime
+          key: openclaw-2026.12.14-linux-x64-node24
+      - name: Install pinned OpenClaw
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: npm install --prefix /tmp/openclaw-runtime --ignore-scripts --no-audit --no-fund openclaw@2026.12.14
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        if: steps.runtime.outputs.cache-hit != 'true'
+        with:
+          path: /tmp/openclaw-runtime
+          key: openclaw-2026.12.14-linux-x64-node24
+      - name: Prepare an isolated OpenClaw account
+        run: |
+          sudo useradd --create-home --user-group --shell /bin/bash claw
+          sudo cp -r openclaw /home/claw/pirlo
+          sudo chown -R claw:claw /home/claw/pirlo /tmp/openclaw-runtime
+      - name: Run OpenClaw, Pirlo and OpenShell with synthetic credentials
+        env:
+          PIRLO_OPENCLAW: "1"
+        run: bash tests/openshell/probe.sh

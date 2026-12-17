@@ -2,11 +2,13 @@
 
 **Pirlo lets you share what your AI agents can do without sharing the keys that let them do it.** Give two agents access to the same account, grant each different permissions, and revoke either independently. NVIDIA OpenShell enforces the boundaries.
 
-> **Status — controller prototype.** The [TypeScript controller](controller/README.md) handles owner decisions, SQLite grant records, OpenShell policy checks, cleanup and restart recovery for two simulated camera operations. The lab uses scripted workers and separate owner and client tokens. The console, OpenClaw integration and hardware validation are still planned. See the [validation checklist](docs/spike.md) and [decision log](docs/decisions.md).
+> **Status — OpenClaw integration prototype.** The [TypeScript controller](controller/README.md) handles owner decisions, SQLite grant records, OpenShell policy checks, cleanup and restart recovery. The [OpenClaw plugin](openclaw/README.md) connects delegated workers to two simulated camera operations. The owner console, separate-machine testing and hardware validation are still planned. See the [validation checklist](docs/spike.md) and [decision log](docs/decisions.md).
 
 The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux environment, synthetic credentials, and a simulated camera. It defines what must pass before testing on a home network.
 
 ### Test Pirlo in GitHub Actions
+
+Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) for the scripted demonstration. A real OpenClaw gateway delegates to two child sessions. The scripted model supplies tool calls, a test owner handles approvals, and Pirlo launches a fixed camera program inside each worker's OpenShell sandbox. The only results sent back are camera connectivity and snapshot receipt. No model sees the image.
 
 Open [Actions → OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml), select **Run workflow**, and choose `main`. The job uses a fresh GitHub-hosted Ubuntu runner and generates its own key and test CA. It requires no home network, model account, or repository secrets.
 
@@ -123,8 +125,9 @@ A Pirlo plugin gives OpenClaw a small set of tools.
 | Tool | Behavior |
 | --- | --- |
 | `pirlo_list_access` | Return the operations this agent may request, with display names and limits. |
-| `pirlo_request_access` | Ask for an operation, its parameters, a purpose, and a duration. The agent's turn pauses until the owner answers. |
-| `pirlo_access_status` | Report the grant state, including the interval between owner approval and activation. |
+| `pirlo_request_access` | Ask for the worker's fixed operation, purpose and duration. Returns the grant ID. |
+| `pirlo_access_status` | Wait for the owner decision and policy verification, then report the grant state. |
+| `pirlo_execute` | Ask the controller to run the fixed operation for this active session. No caller-supplied commands or sandbox names. |
 | `pirlo_release_access` | End the agent's own grant early. |
 
 The owner talks to an **orchestrator** agent in the OpenClaw dashboard chat. The orchestrator holds no upstream keys and cannot call Pirlo's tools. It delegates to **worker** agents with `sessions_spawn`. Only worker sessions can request access. The plugin submits the request while Pirlo holds the sandbox assignment in reserve. Execution inside that sandbox starts after activation.

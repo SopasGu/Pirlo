@@ -69,6 +69,10 @@ export class Store {
     return this.db.prepare("SELECT * FROM activity ORDER BY seq").all()
   }
 
+  executed(id: string, at: number) {
+    this.db.prepare("INSERT INTO activity VALUES (NULL, ?, ?, 'executed', 'client', NULL, NULL)").run(at, id)
+  }
+
   // All decisions and writes are synchronous. No await between checking a
   // revision/state and committing the transition with its audit event.
   save(grant: Grant, at: number, actor: "owner" | "client" | "controller") {

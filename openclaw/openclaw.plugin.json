@@ -1,0 +1,9 @@
+{
+  "id": "pirlo",
+  "name": "Pirlo",
+  "description": "Request and use a scoped Pirlo camera grant",
+  "contracts": {
+    "tools": ["pirlo_list_access", "pirlo_request_access", "pirlo_access_status", "pirlo_execute", "pirlo_release_access"]
+  },
+  "configSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+}

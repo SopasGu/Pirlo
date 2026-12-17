@@ -1,6 +1,6 @@
 # Pirlo grant controller
 
-This prototype implements the grant lifecycle for a single trusted test client and an independent test owner. It runs on a disposable GitHub-hosted machine with real OpenShell 0.1.12, one synthetic provider and two fixed Protect operations. It has no route for credential export, shell commands, user-provided policies or arbitrary URLs.
+This prototype implements the grant lifecycle for a test client, optional [OpenClaw workers](../openclaw/README.md) and an independent test owner. It runs on a disposable GitHub-hosted machine with real OpenShell 0.1.12, one synthetic provider and two fixed Protect operations. It has no route for credential export, shell commands, user-provided policies or arbitrary URLs.
 
 ## Run remotely
 
@@ -24,6 +24,9 @@ The lab starts `node controller/server.ts` with `PIRLO_DB` and distinct random 3
 | Owner | `POST /v1/grants/{id}/revoke` | Submit `{}` to revoke. |
 | Client | `POST /v1/grants/{id}/release` | Submit `{}` to finish the task. |
 | Owner | `GET /v1/activity` | Read ordered state transitions with timestamp, grant ID, actor, deadline and closure reason. |
+| Assigned OpenClaw worker | `POST /v1/grants/{id}/execute` | Submit `{}` to run the fixed operation on an active grant. Only a bounded success marker is returned. |
+
+The optional `PIRLO_FRONT_TOKEN` and `PIRLO_STATUS_TOKEN` enable the corresponding worker roles. Each must be a distinct random 32-byte hex value. Worker requests also carry an `X-Pirlo-Session` proof. Workers can only request their configured role and operation. Reading, releasing and executing a grant require the original role and session proof. The ordinary lab client cannot execute or access worker grants. The activity log records successful executions as `executed` events, without changing grant state.
 
 A request for the front door might look like this.
 
@@ -45,5 +48,5 @@ The owner reads the stored request and returns the revision from that response.
 - Each grant reserves a unique sandbox name. Pirlo creates the sandbox only on approval, attaches the endpointless provider, applies the explicit binding and checks the runtime ID, provider metadata, placeholder availability, effective rules and acknowledged policy hash and version. Only an unexpired, verified grant becomes `active`. The trusted test launcher retains gateway access. No agent receives an execution token yet.
 - Closure unbinds and detaches, checks a fresh process for absence of the reference and destroys the sandbox. Destruction is also the fallback when detach fails. Pirlo waits for absence from gateway inventory before marking the grant closed. The next task receives a fresh sandbox. The separate baseline test exercises an existing process after detach.
 - The timer runs once per second. **Access may outlive the deadline during an outage or slow cleanup.** Unverified cleanup stays visible in `cleanup_unconfirmed`, emits a diagnostic and retries. Startup rechecks active grants, keeps their original deadlines, and cleans up interrupted, expired, mismatched or orphaned sandboxes. Incomplete inventory or an orphan that cannot be removed blocks startup.
-- Use a dedicated disposable workspace. Pirlo owns names matching `pirlo-` plus 13 lowercase hex digits, within the [19-character routing limit](https://docs.nvidia.com/nemoclaw/user-guide/deepagents/manage-sandboxes/operate-sandboxes/run-sandboxes). The lab assumes one gateway operator and one client. All its tasks share the same client identity. Agent, task and purpose are assertions. The owner and client tokens do not implement multi-user isolation, Tailscale identity or OpenClaw authentication.
-- This checks effective policy at activation and startup. It does not continuously attest the gateway, verify the provider profile source against tampering, inspect every upstream request, or guarantee an exact expiry time. The activity table is append-only through SQLite triggers, with no protection against a database administrator. The lab has no console, real credential onboarding, model or live camera support.
+- Use a dedicated disposable workspace. Pirlo owns names matching `pirlo-` plus 13 lowercase hex digits, within the [19-character routing limit](https://docs.nvidia.com/nemoclaw/user-guide/deepagents/manage-sandboxes/operate-sandboxes/run-sandboxes). The lab assumes one gateway operator. Agent, task and purpose are client assertions. OpenClaw's plugin is trusted to map session identities. The tokens do not implement multi-user isolation or Tailscale identity.
+- Pirlo checks effective policy at activation, startup and launcher dispatch. It does not continuously attest the gateway, verify the provider profile source against tampering, inspect every upstream request, or guarantee an exact expiry time. The activity table is append-only through SQLite triggers, with no protection against a database administrator. The lab has no console, real credential onboarding, live model or camera support.

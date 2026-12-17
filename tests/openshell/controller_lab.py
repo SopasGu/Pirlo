@@ -13,10 +13,12 @@ OWNER = secrets.token_hex(32)
 CLIENT = secrets.token_hex(32)
 
 
-def api(path, payload=None, token=CLIENT, expected=200):
+def api(path, payload=None, token=CLIENT, expected=200, session=None):
     request = Request("http://127.0.0.1:18767/v1/" + path,
                       data=json.dumps(payload).encode() if payload is not None else None,
                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    if session:
+        request.add_header("X-Pirlo-Session", session)
     try:
         response = urlopen(request, timeout=5)
     except HTTPError as error:
@@ -33,9 +35,9 @@ def stop(process):
         process.wait(timeout=10)
 
 
-def start(work, cleanup):
+def start(work, cleanup, **workers):
     env = dict(os.environ, PIRLO_DB=str(work / "grants.db"),
-               PIRLO_OWNER_TOKEN=OWNER, PIRLO_CLIENT_TOKEN=CLIENT)
+               PIRLO_OWNER_TOKEN=OWNER, PIRLO_CLIENT_TOKEN=CLIENT, **workers)
     process = subprocess.Popen(["node", "../../controller/server.ts"], env=env)
     cleanup.callback(stop, process)
     for _ in range(240):
@@ -48,9 +50,9 @@ def start(work, cleanup):
     raise TimeoutError("Controller did not become ready")
 
 
-def wait(grant, state):
+def wait(grant, state, token=CLIENT):
     for _ in range(300):
-        record = api("grants/" + grant["id"])
+        record = api("grants/" + grant["id"], token=token)
         if record["state"] == state:
             print(grant["asserted"]["task"], state, record.get("reason", ""))
             return record

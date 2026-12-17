@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
-import { catalog } from "./catalog.ts"
+import { catalog, digest, type Operation } from "./catalog.ts"
 import { Controller, fields } from "./controller.ts"
 import { Failure, Store } from "./store.ts"
 import { OpenShell } from "./openshell.ts"
@@ -13,6 +13,15 @@ process.umask(0o077)
 const controller = new Controller(new Store(path), new OpenShell())
 const hash = (s: string) => createHash("sha256").update(s).digest()
 const credentials = { owner: hash("Bearer " + owner), client: hash("Bearer " + client) }
+const workers = new Map<Operation, Buffer>()
+const used = new Set([owner, client])
+for (const role of ["front", "status"] as const) {
+  const token = process.env["PIRLO_" + role.toUpperCase() + "_TOKEN"]
+  if (!token) continue
+  if (!/^[a-f0-9]{64}$/.test(token) || used.has(token)) throw new Error("Invalid worker credential")
+  used.add(token)
+  workers.set(role, hash("Bearer " + token))
+}
 
 async function body(req: IncomingMessage) {
   if (req.headers["content-type"] !== "application/json") throw new Failure(415)
@@ -33,19 +42,32 @@ async function body(req: IncomingMessage) {
 async function route(req: IncomingMessage) {
   const auth = hash(req.headers.authorization ?? "")
   const isOwner = timingSafeEqual(auth, credentials.owner)
-  if (!isOwner && !timingSafeEqual(auth, credentials.client)) throw new Failure(401)
+  const worker = [...workers].find(([, key]) => timingSafeEqual(auth, key))?.[0]
+  if (!worker && !isOwner && !timingSafeEqual(auth, credentials.client)) throw new Failure(401)
+  const session = req.headers["x-pirlo-session"]
+  if (worker && (typeof session !== "string" || !/^[a-f0-9]{64}$/.test(session))) throw new Failure(401)
+  const clientId = worker ? "openclaw/" + worker + "/" + digest(session) : "lab"
   const url = req.url ?? ""
-  if (req.method === "GET" && url === "/v1/operations") return catalog
+  if (req.method === "GET" && url === "/v1/operations") return worker ? { [worker]: catalog[worker] } : catalog
   if (req.method === "GET" && url === "/v1/activity" && isOwner) return controller.store.history()
   if (req.method === "GET" && url === "/v1/grants" && isOwner)
     return controller.store.all().map(g => controller.status(g.id))
-  if (req.method === "POST" && url === "/v1/grants" && !isOwner)
-    return controller.request(await body(req))
-  const match = /^\/v1\/grants\/([0-9a-f-]{36})(?:\/(decision|revoke|release))?$/.exec(url)
+  if (req.method === "POST" && url === "/v1/grants" && !isOwner) {
+    const data = await body(req)
+    if (worker && (data?.operation !== worker || data?.agent !== worker)) throw new Failure(403)
+    return controller.request(data, clientId)
+  }
+  const match = /^\/v1\/grants\/([0-9a-f-]{36})(?:\/(decision|revoke|release|execute))?$/.exec(url)
   if (!match) throw new Failure(404)
   const [, id, action] = match
+  if (!isOwner) controller.assigned(id, clientId)
   if (req.method === "GET" && !action) return controller.status(id)
   if (req.method !== "POST" || !action) throw new Failure(405)
+  if (action === "execute") {
+    if (!worker) throw new Failure(403)
+    fields(await body(req), [])
+    return controller.execute(id, clientId)
+  }
   if (isOwner !== (action !== "release")) throw new Failure(403)
   const data = await body(req)
   if (action === "decision") return controller.decide(id, data)

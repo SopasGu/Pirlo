@@ -55,7 +55,7 @@ Implement the TypeScript grant controller, SQLite grant records, and append-only
 
 ## Stage 3 — Integrate OpenClaw
 
-Use a fresh OpenClaw instance and the four [Pirlo tools](../README.md#openclaw-is-the-first-client). Drive the real orchestrator and workers with scripted model responses first. The script supplies tool calls only. OpenClaw must delegate, correlate sessions, pause, resume, and combine results. Use a test owner session for the independent Pirlo decision. Exercise the scoped execution handoff selected in S3.
+Use a fresh OpenClaw instance and the [Pirlo tools](../README.md#openclaw-is-the-first-client). Drive the real orchestrator and workers with scripted model responses first. The script supplies model responses only. OpenClaw must delegate, correlate sessions, pause, resume, and combine results. Use a test owner session for the independent Pirlo decision. The [launcher integration](../openclaw/README.md) adds an explicit fifth tool for execution so that polling status never moves a camera.
 
 **Advance when** two workers complete the staged task through separate grants, a client-reported approval fails, and a denied worker cannot reuse the other's assignment. Run S4 and repeat with a real model using synthetic data before hardware acceptance.
 

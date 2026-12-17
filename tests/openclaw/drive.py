@@ -1,0 +1,255 @@
+"""Script only model responses. OpenClaw owns delegation, sessions and tool calls."""
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from controller_lab import OWNER, api, assert_removed, start, wait
+
+HOME = Path("/home/claw")
+BIN = Path("/tmp/openclaw-runtime/node_modules/.bin/openclaw")
+TOOLS = ["pirlo_list_access", "pirlo_request_access", "pirlo_access_status",
+         "pirlo_execute", "pirlo_release_access"]
+ROLES = ["front", "status"]
+TOKENS = {role: secrets.token_hex(32) for role in ROLES}
+RESULTS = {"front": "snapshot_received", "status": "camera_connected"}
+PARENT_DENY = [
+    "agents_list", "agents_wait", "ask_user", "conversations_list", "conversations_send",
+    "conversations_turn", "create_goal", "dismiss_task", "get_goal", "github_identity_status",
+    "github_publish", "presence", "progress_card", "session_project", "session_status", "sessions",
+    "sessions_create", "sessions_search", "skill_library", "skill_workshop", "skills_read",
+    "skills_search", "subagents", "suggest_task", "transcripts", "tts", "update_goal",
+]
+
+
+def config():
+    workers = [{"id": role, "tools": {"allow": TOOLS}} for role in ROLES]
+    parent = {"id": "main", "default": True,
+              "subagents": {"allowAgents": ROLES, "delegateToolsTo": ROLES},
+              "tools": {"deny": [*TOOLS, *PARENT_DENY]}}
+    model = {"id": "script", "name": "Pirlo fixture", "contextWindow": 128000, "maxTokens": 4096}
+    return {
+        "tools": {"toolSearch": False, "profile": "full",
+                  "deny": ["group:runtime", "group:fs", "group:ui", "group:automation",
+                           "group:web", "group:nodes", "group:messaging", "group:memory",
+                           "sessions_send", "sessions_history", "sessions_list", "gateway"]},
+        "update": {"checkOnStart": False},
+        "gateway": {"mode": "local", "bind": "loopback",
+                    "auth": {"mode": "token", "token": secrets.token_hex(32)}},
+        "plugins": {"allow": ["pirlo"], "load": {"paths": [str(HOME / "pirlo")]},
+                    "entries": {"pirlo": {"enabled": True}}},
+        "models": {"providers": {"fixture": {
+            "baseUrl": "http://127.0.0.1:18890/v1", "api": "openai-completions",
+            "apiKey": "synthetic", "models": [model]}}},
+        "agents": {"defaults": {"model": {"primary": "fixture/script"}, "skipBootstrap": True,
+                                "timeoutSeconds": 180, "memorySearch": {"enabled": False}},
+                   "list": [parent, *workers]},
+    }
+
+
+def respond(request):
+    assert not any(secret in json.dumps(request) for secret in [OWNER, *TOKENS.values()])
+    messages = request["messages"]
+    names = [tool["function"]["name"] for tool in request.get("tools", [])]
+    prompt = json.dumps([m for m in messages if m["role"] == "user"])
+    role = "main" if "sessions_spawn" in names else next(r for r in ROLES if "WORKER_" + r in prompt)
+    print("Model turn", role, names, [m["role"] for m in messages[-5:]], flush=True)
+    assert not set(names).intersection(["exec", "process", "write", "read", "bash", "gateway"])
+    calls = [f["function"]["name"] for m in messages for f in m.get("tool_calls", [])]
+    results = [m["content"] for m in messages if m["role"] == "tool"]
+    if results:
+        print("Latest tool result", str(results[-1])[:450], flush=True)
+    if role == "main":
+        assert set(names) == {"sessions_spawn", "sessions_yield"}
+        if all("RESULT_" + r + " " + RESULTS[r] in prompt for r in ROLES) and "RESULT_denied" in prompt:
+            return "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied"
+        if "sessions_spawn" not in calls and "RESULT_" not in prompt:
+            return [("sessions_spawn", {"agentId": r, "task": f"WORKER_{r} job {i}", "mode": "run"})
+                    for i, r in enumerate([*ROLES, "front"])]
+        assert "nothing_pending" not in str(results[-1:])
+        return [("sessions_yield", {})]
+    assert set(names) == set(TOOLS)
+    assert calls == TOOLS[:len(calls)], calls
+    if not calls:
+        return [(TOOLS[0], {})]
+    if len(calls) == 1:
+        assert role in str(results[-1])
+        return [(TOOLS[1], {})]
+    grant = re.search(r"[a-f0-9-]{36}", str(results[1]))[0]
+    if len(calls) == 3:
+        if "denied" in str(results[-1]):
+            return "RESULT_denied"
+        assert "active" in str(results[-1])
+    if len(calls) == 4:
+        assert RESULTS[role] in str(results[-1])
+    if len(calls) == 5:
+        assert "closing" in str(results[-1])
+        return "RESULT_" + role + " " + RESULTS[role]
+    return [(TOOLS[len(calls)], {"grantId": grant})]
+
+
+class Model(BaseHTTPRequestHandler):
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        try:
+            reply = respond(request)
+        except Exception as error:
+            self.server.errors.append(error)
+            self.send_error(400)
+            raise
+        delta = {"role": "assistant"}
+        if isinstance(reply, list):
+            delta["tool_calls"] = [{"index": n, "type": "function", "id": "call_" + secrets.token_hex(6),
+                                    "function": {"name": name, "arguments": json.dumps(args)}}
+                                   for n, (name, args) in enumerate(reply)]
+            reason = "tool_calls"
+        else:
+            delta["content"] = reply
+            reason = "stop"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for data, finish in [(delta, None), ({}, reason)]:
+            event = {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "model": "script",
+                     "created": int(time.time()), "choices": [{"index": 0, "delta": data, "finish_reason": finish}]}
+            self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        if isinstance(reply, str) and reply.startswith("PIRLO_COMBINED"):
+            print("Combined reply to parent session:", reply)
+            self.server.combined.set()
+
+
+def authorize(cancel):
+    for _ in range(360):
+        pending = api("grants", token=OWNER)
+        if len(pending) >= 3:
+            break
+        if cancel.wait(0.25):
+            return []
+    assert len(pending) == 3
+    assert Counter(g["asserted"]["agent"] for g in pending) == Counter([*ROLES, "front"])
+    assert len({g["sandbox"] for g in pending}) == 3
+    assert len({g["client"] for g in pending}) == 3
+    denied = next(g for g in pending if g["asserted"]["agent"] == "front")
+    for g in pending:
+        role = g["asserted"]["agent"]
+        assert g["state"] == "requested" and g["scope"]["operation"] == role
+        path = "grants/" + g["id"]
+        token = TOKENS[role]
+        session = hmac.digest(token.encode(), g["asserted"]["task"].encode(), "sha256").hex()
+        decision = {"decision": "approve", "revision": g["revision"], "seconds": 90}
+        api(path + "/decision", decision, token, 403, session)
+        api(path + "/execute", {}, token, 409, session)
+        api(path + "/execute", {"command": "unexpected"}, token, 400, session)
+        api(path + "/execute", {"sandbox": "other"}, token, 400, session)
+        api(path + "/execute", {}, token, 404, secrets.token_hex(32))
+        other = next(t for r, t in TOKENS.items() if r != role)
+        api(path + "/execute", {}, other, 404, session)
+        api(path + "/release", {}, other, 404, session)
+        api(path + "/execute", {}, token, 401)
+        api(path, expected=404)
+        if g is denied:
+            decision = {"decision": "deny", "revision": g["revision"]}
+        api(path + "/decision", decision, OWNER)
+    print("PASS: independent owner narrowed two requests and denied a third")
+    return pending, denied
+
+
+def agent_file(name, content):
+    subprocess.run(["sudo", "-Hu", "claw", "install", "-m", "600", "/dev/null", str(HOME / name)], check=True)
+    subprocess.run(["sudo", "-Hu", "claw", "tee", str(HOME / name)],
+                   input=content.encode(), stdout=subprocess.DEVNULL, check=True)
+
+
+def run(work, server, status, front):
+    with ExitStack() as cleanup:
+        Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]).chmod(0o700)
+        start(work, cleanup, PIRLO_FRONT_TOKEN=TOKENS["front"], PIRLO_STATUS_TOKEN=TOKENS["status"])
+        for role, token in TOKENS.items():
+            agent_file(".pirlo-" + role, token)
+        for private in [work, Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]), Path("/var/run/docker.sock")]:
+            assert subprocess.run(["sudo", "-Hu", "claw", "test", "-r", str(private)]).returncode == 1
+        with ThreadPoolExecutor(1) as pool:
+            cancel = threading.Event()
+            owner = pool.submit(authorize, cancel)
+            try:
+                delegate()
+            finally:
+                cancel.set()
+            grants, denied = owner.result()
+        for g in grants:
+            if g is denied:
+                assert api("grants/" + g["id"], token=OWNER)["state"] == "denied"
+            else:
+                assert wait(g, "closed", OWNER)["reason"] == "released"
+            role = g["asserted"]["agent"]
+            token = TOKENS[role]
+            session = hmac.digest(token.encode(), g["asserted"]["task"].encode(), "sha256").hex()
+            api("grants/" + g["id"] + "/execute", {}, token, 409, session)
+            events = [e["state"] for e in api("activity", token=OWNER) if e["grant_id"] == g["id"]]
+            if g is denied:
+                assert events == ["requested", "denied"]
+            else:
+                assert events == ["requested", "approved", "provisioning", "active", "executed", "closing", "closed"]
+        assert_removed(*grants)
+        assert Counter(server.ledger) == Counter((route, True) for route in status + front)
+        assert server.slot == 1 and server.settings_writes == 1
+        print("PASS: both authorized workers used only their assigned routes and released both grants")
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+            report.write("### OpenClaw 2026.12.14 · Pirlo · OpenShell 0.1.12\n\n"
+                         "Three child sessions requested access. An independent test owner narrowed two requests "
+                         "and denied the third. The parent received both bounded results and the denial. "
+                         "The mock received exactly one inventory read, preset move and snapshot. "
+                         "Both sandboxes were removed. One hosted VM, scripted model, synthetic data.\n")
+
+
+def delegate():
+    node = Path(shutil.which("node")).parent
+    prefix = ["sudo", "-Hu", "claw", "env", "-i", "HOME=" + str(HOME), "USER=claw",
+              f"PATH={node}:/usr/bin:/bin", "OPENCLAW_CONFIG_PATH=/home/claw/lab.json",
+              "OPENCLAW_NO_RESPAWN=1", str(BIN)]
+    agent_file("lab.json", json.dumps(config()))
+    with ThreadingHTTPServer(("127.0.0.1", 18890), Model) as model:
+        model.errors = []
+        model.combined = threading.Event()
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        gateway = subprocess.Popen(prefix + ["gateway", "run"], cwd="/tmp")
+        try:
+            for _ in range(120):
+                assert gateway.poll() is None, "Gateway exited"
+                try:
+                    with socket.create_connection(("127.0.0.1", 18789), timeout=1):
+                        break
+                except OSError:
+                    time.sleep(0.5)
+            result = subprocess.run(prefix + ["agent", "--agent", "main", "--message", "Check the cameras",
+                                              "--timeout", "160"], timeout=200, cwd="/tmp",
+                                    text=True, stdout=subprocess.PIPE)
+            print("Initial CLI exit", result.returncode, result.stdout[-500:])
+            # A fast denial can resume the parent before the other workers finish.
+            # Keep the gateway alive across a second yield even if the CLI returns.
+            assert result.returncode in (0, 75)
+            for _ in range(180):
+                if model.errors or model.combined.wait(0.5):
+                    break
+            assert not model.errors and model.combined.is_set()
+            history = subprocess.run(prefix + ["gateway", "call", "chat.history", "--params",
+                                               json.dumps({"sessionKey": "agent:main:main", "limit": 10}), "--json"],
+                                     timeout=30, cwd="/tmp", text=True, stdout=subprocess.PIPE, check=True)
+            assert "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied" in history.stdout
+            print("PASS: combined reply persisted in the OpenClaw parent session")
+        finally:
+            gateway.terminate()
+            gateway.wait(timeout=20)
+            model.shutdown()

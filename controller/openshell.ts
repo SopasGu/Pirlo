@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,6 +10,7 @@ import type { Runtime } from "./controller.ts"
 import type { Grant } from "./store.ts"
 
 const execute = promisify(execFile)
+const camera = readFileSync(new URL("./camera.py", import.meta.url), "utf8")
 
 class RuntimeFailure extends Error {
   name = "RuntimeFailure"
@@ -70,6 +72,15 @@ export function matchesPolicy(operation: Operation, applied: unknown) {
 }
 
 export class OpenShell implements Runtime {
+  async execute(grant: Grant) {
+    const operation = grant.scope.operation
+    const result = await cli("sandbox", "exec", "-n", grant.sandbox, "--no-login-shell", "--",
+      binary, "-I", "-c", camera, operation)
+    const expected = operation === "status" ? "camera_connected" : "snapshot_received"
+    if (result.trim() !== expected) throw new RuntimeFailure("Unexpected worker output")
+    return expected
+  }
+
   async inventory() {
     return new Map((await sandboxes()).map(box => [box.name, box.id]))
   }

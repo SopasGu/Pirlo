@@ -13,6 +13,7 @@ class Lab implements Runtime {
   failures = 0
   afterCreate = async () => {}
   async inventory() { return new Map(this.live) }
+  async execute() { return "snapshot_received" }
   async provision(g: Grant, check: () => void) {
     const id = "runtime-" + ++this.creations
     this.live.set(g.sandbox, id)
@@ -114,6 +115,46 @@ test("denial and approval timeout never allocate a sandbox", async () => {
   assert.equal(c.status(denied.id).state, "denied")
   assert.equal(c.status(late.id).state, "timed_out")
   assert.equal(runtime.creations, 0)
+})
+
+test("dispatch requires the exact active session and revalidates the runtime", async () => {
+  const { c, runtime, store } = fixture()
+  const client = "openclaw/front/session-a"
+  const g = c.request(request, client)
+  await assert.rejects(c.execute(g.id, client), rejected(409))
+  c.decide(g.id, { decision: "approve", revision: g.revision })
+  await c.idle()
+  await assert.rejects(c.execute(g.id, "openclaw/front/session-b"), rejected(404))
+  await assert.rejects(c.execute(g.id, "openclaw/status/session-a"), rejected(404))
+  const first = c.execute(g.id, client)
+  await assert.rejects(c.execute(g.id, client), rejected(409))
+  assert.deepEqual(await first, { result: "snapshot_received" })
+  runtime.drift.add(g.sandbox)
+  await assert.rejects(c.execute(g.id, client), rejected(409))
+  await c.idle()
+  assert.equal(c.status(g.id).reason, "verification_failed")
+  assert.equal(store.history().filter(evt => evt.state === "executed").length, 1)
+})
+
+test("expiry during dispatch verification and revocation during work suppress the result", async () => {
+  for (const reason of ["expired", "revoked"]) {
+    const { c, runtime, approve, advance, store } = fixture()
+    const g = approve("dispatch")
+    await c.idle()
+    let calls = 0
+    if (reason === "expired") runtime.verify = async () => { advance(60_000) }
+    runtime.execute = async () => {
+      calls++
+      c.close(g.id, "revoked")
+      return "snapshot_received"
+    }
+    await assert.rejects(c.execute(g.id, g.client), rejected(409))
+    await c.idle()
+    assert.equal(calls, reason === "expired" ? 0 : 1)
+    assert.equal(c.status(g.id).reason, reason)
+    assert.ok(!store.history().some(evt => evt.state === "executed"))
+    await assert.rejects(c.execute(g.id, g.client), rejected(409))
+  }
 })
 
 for (const reason of ["expired", "revoked", "activation_failed"]) {

@@ -6,6 +6,7 @@ export interface Runtime {
   inventory(): Promise<Map<string, string>>
   provision(grant: Grant, check: () => void): Promise<string>
   verify(grant: Grant): Promise<void>
+  execute(grant: Grant): Promise<string>
   remove(name: string, operation?: Operation): Promise<void>
 }
 
@@ -30,6 +31,7 @@ export class Controller {
   runtime: Runtime
   now: () => number
   jobs = new Map<string, Promise<void>>()
+  executing = new Set<string>()
 
   constructor(store: Store, runtime: Runtime, now = Date.now) {
     this.store = store
@@ -37,12 +39,12 @@ export class Controller {
     this.now = now
   }
 
-  request(data: unknown) {
+  request(data: unknown, client = "lab") {
     fields(data, ["agent", "task", "purpose", "seconds", "operation"])
     const asserted = { agent: label(data.agent), task: label(data.task), purpose: label(data.purpose, true) }
     const operation = label(data.operation)
     if (!Object.hasOwn(catalog, operation)) throw new Failure(400)
-    const request = { client: "lab", asserted, requestedSeconds: seconds(data.seconds), scope: scope(operation as Operation) }
+    const request = { client, asserted, requestedSeconds: seconds(data.seconds), scope: scope(operation as Operation) }
     const old = this.store.byTask(request.client, asserted.task)
     if (old) {
       if (digest([old.asserted, old.requestedSeconds, old.scope]) !== digest([asserted, request.requestedSeconds, request.scope]))
@@ -53,6 +55,32 @@ export class Controller {
     // OpenShell routed names are limited to 19 characters. Names are not credentials.
     const record = { ...request, id, sandbox: "pirlo-" + digest(id).slice(0, 13), decisionDue: this.now() + 120_000 }
     return this.store.save({ ...record, state: "requested", revision: digest(record) }, this.now(), "client")
+  }
+
+  assigned(id: string, client: string) {
+    if (this.store.get(id).client !== client) throw new Failure(404)
+    return this.status(id)
+  }
+
+  async execute(id: string, client: string) {
+    const grant = this.assigned(id, client)
+    if (grant.state !== "active" || this.executing.has(id)) throw new Failure(409)
+    this.executing.add(id)
+    try {
+      try {
+        await this.runtime.verify(grant)
+      } catch {
+        this.close(id, "verification_failed")
+        throw new Failure(409)
+      }
+      if (this.status(id).state !== "active") throw new Failure(409)
+      const result = await this.runtime.execute(grant)
+      if (this.status(id).state !== "active") throw new Failure(409)
+      this.store.executed(id, this.now())
+      return { result }
+    } finally {
+      this.executing.delete(id)
+    }
   }
 
   status(id: string) {

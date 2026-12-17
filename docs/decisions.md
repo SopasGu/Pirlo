@@ -145,3 +145,8 @@ Keep untrusted execution gated during provisioning. Compare the final executable
 **D36. Approval describes all permitted calls and views.**
 The PTZ operation allows repeated preset moves and snapshot reads in any order. The camera can move independently, so any current view may be returned. Show both facts in the approval. Reserve single-use or view-specific promises for integrations that enforce them.
 *Why:* Route permissions do not count requests or determine where a camera is pointing. A future trusted adapter could check the view and atomically consume a use before forwarding. **Spike:** S2.8.
+
+**D37. The OpenClaw lab uses a control-side launcher and an explicit execution tool.**
+The [native backend](https://docs.openclaw.ai/gateway/openshell) expects the OpenClaw gateway to manage the sandbox lifecycle. For this lab Pirlo owns management and runs a fixed program in the assigned sandbox. The plugin's fifth tool, `pirlo_execute`, submits the grant ID without command arguments. Side effects require an explicit call. Status polling is read-only.
+
+The parent denies Pirlo tools and grants [delegation](https://docs.openclaw.ai/tools/subagents/tool-policy) to the two configured roles. The plugin checks the child session at execution. Role tokens belong to one trusted OpenClaw gateway, which derives session proofs. This isolates tool calls across ordinary sessions. A compromised gateway could impersonate its workers. Test separate host boundaries before using real credentials. **Spike:** S3.2–S4.6.

@@ -32,7 +32,7 @@ export function scope(operation: Operation) {
   return {
     operation, description: catalog[operation].description, image,
     policy: policy(operation), profile: "pirlo-protect", header: "X-API-Key",
-    output: "Synthetic test worker on the control host",
+    output: "Lab worker. OpenClaw receives only camera_connected or snapshot_received.",
     expiry: "Controller timer. Access may continue during an outage.",
   }
 }

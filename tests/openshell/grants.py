@@ -118,7 +118,7 @@ def worker(role):
             role, hashlib.sha256(KEY.encode()).hexdigest(), hashlib.sha256(snapshot(1)).hexdigest()]
 
 
-def verify(server):
+def prepare(server):
     # Prove every fixture route is reachable with the same key before testing policy.
     control = http.client.HTTPSConnection("127.0.0.1", 18766, timeout=5,
                                           context=ssl.create_default_context(cafile=WORK / "ca.pem"))
@@ -139,6 +139,9 @@ def verify(server):
     cli("profile", "import", "-f", "protect.yaml")
     cli("provider", "create", "--name", "camera", "--type", "pirlo-protect",
         "--credential", "PROTECT_API_KEY", env={**os.environ, "PROTECT_API_KEY": KEY})
+
+
+def verify(server):
     with ExitStack() as cleanup:
         for role, routes in [("front", FRONT), ("status", STATUS)]:
             cli("sandbox", "create", "--name", role, "--from", os.environ["PIRLO_IMAGE"],
@@ -186,8 +189,13 @@ if __name__ == "__main__":
         server.slot = 0
         server.settings_writes = 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        verify(server)
-        server.ledger.clear()
-        server.slot = 0
-        exercise(WORK, server, worker, STATUS, FRONT)
+        prepare(server)
+        if os.getenv("PIRLO_OPENCLAW") == "1":
+            from drive import run
+            run(WORK, server, STATUS, FRONT)
+        else:
+            verify(server)
+            server.ledger.clear()
+            server.slot = 0
+            exercise(WORK, server, worker, STATUS, FRONT)
         server.shutdown()

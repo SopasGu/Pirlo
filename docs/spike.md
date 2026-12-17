@@ -16,7 +16,7 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 - [ ] **S0.2 Versions.** Install the latest OpenShell gateway and CLI on `pirlo-control`. Install the latest OpenClaw and `@openclaw/openshell-sandbox` on `pirlo-agent`.
   **Pass:** Record the pinned versions and confirm the controller can create, use, and delete a scratch sandbox. Check the agent-side integration separately in S3.
   **Fallback:** step back to the newest OpenShell release the backend supports, and record the version matrix in the README (D7).
-  *Result:*
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) used OpenClaw 2026.12.14 with the Pirlo plugin, Node 24 and OpenShell 0.1.12 on Ubuntu 24.04. Separate hosts and the native backend were outside this run.
 
 - [ ] **S0.3 Console identity.** Expose a test page on `pirlo-control` with Tailscale Serve.
   **Pass:** Pirlo accepts the configured owner's verified identity, rejects another tailnet user, and refuses direct requests that supply their own identity headers.
@@ -84,49 +84,49 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 - [ ] **S3.1 Scoped execution.** Pirlo creates two empty scratch sandboxes. Give the agent only short-lived execution authority for one sandbox. Test the OpenClaw backend without gateway management credentials.
   **Pass:** The assigned job runs, access to the other sandbox is refused, and expired authority cannot start a new session.
   **Fallback:** S3.2.
-  *Result:*
+  *Result:* Deferred. The [native OpenClaw backend](https://docs.openclaw.ai/gateway/openshell) expects sandbox management access. The lab uses S3.2 to keep management authority on the control side.
 
 - [ ] **S3.2 Control-side launcher.** If needed, run the assigned task through a launcher on `pirlo-control`. Verify the launcher derives the sandbox from the authenticated assignment and accepts no caller-supplied management commands.
   **Pass:** S3.1's isolation checks pass through the launcher. If neither path works, block the integration.
-  *Result:*
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) verified fixed-program execution, role and session isolation, pre-approval and post-release refusal, and rejection of caller-supplied commands and sandbox names. [Controller tests](https://github.com/SopasGu/Pirlo/actions/runs/50020207438) expired a grant during dispatch verification. Repeat expiry with a live launcher and separate machines.
 
 - [ ] **S3.3 Self-granting is refused.** With the chosen client path and a synthetic provider, verify the agent cannot attach or detach a provider, provision a sandbox with one, change policy, or select another task's sandbox.
   **Pass:** Each operation is unavailable or denied. Record which boundary enforced it. Repeat with Pirlo unavailable and confirm that no new access can be granted.
-  *Result:*
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) rejected client approval and arbitrary launcher arguments. The worker model saw only five Pirlo tools. Repeat with the controller offline and a separate agent machine.
 
 - [ ] **S3.4 No management credentials.** Review the agent VM's runtime configuration, mounted files, and worker environment for gateway operator credentials.
   **Pass:** Management credentials remain on the control machine. An execution token cannot perform management operations. Repeat S1.2 after provisioning the test credential.
-  *Result:*
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) ran the gateway under a separate Linux user without read access to the controller work directory, mTLS directory or Docker socket. The launcher has no management API. This does not establish two-machine isolation.
 
 ## 4. OpenClaw client
 
 - [ ] **S4.1 Per-agent configuration.** Configure the orchestrator with no exec and workers with the restricted execution path verified in S3.
   **Pass:** Confirm per-session isolation, automatic provider attachment disabled, and no host execution fallback. Record whether the native backend or launcher handled the job.
-  *Result:*
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) checked the exact model-facing tool sets for parent and workers. The control-side launcher ran a fixed camera program inside each disposable sandbox. No native sandbox backend or host execution tool was used.
 
-- [ ] **S4.2 Delegation.** Spawn both workers through OpenClaw and wait for their results using the selected execution path. Test `sandbox: "require"` for native sandbox sessions.
+- [x] **S4.2 Delegation.** Spawn both workers through OpenClaw and wait for their results using the selected execution path. Test `sandbox: "require"` for native sandbox sessions.
   **Pass:** each worker gets its own sandbox, and both results return to the orchestrator.
-  *Result:*
+  *Result:* [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) verified three child sessions across two roles. The parent yielded and received two authorized results and one denial. The harness checked the combined reply in OpenClaw chat history. This covers the launcher path.
 
-- [ ] **S4.3 Tool policy.** Deny `pirlo_*` to the orchestrator and allow it to the workers.
+- [x] **S4.3 Tool policy.** Deny `pirlo_*` to the orchestrator and allow it to the workers.
   **Pass:** workers see and call `pirlo_request_access` inside sandboxed turns. The orchestrator cannot. Check whether `group:plugins` is needed in the sandbox tool list.
-  *Result:*
+  *Result:* [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) verified only sessions_spawn and sessions_yield reached the parent model. Both worker roles received exactly the five Pirlo tools. OpenClaw's delegateToolsTo allowed the two configured roles to use their own tool lists.
 
 - [ ] **S4.4 Identity and sandbox mapping.** In the `before_tool_call` hook, read `agentId` and `sessionKey`. In `subagent_spawned`, read the parent session.
   **Pass:** Hook identities are available and correlate with Pirlo's recorded assignments. Pirlo verifies the client and sandbox independently. A mismatched session cannot claim another sandbox.
-  *Result:*
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) recorded parent and child session keys in the spawn hook and worker identity in the tool hook. Pirlo rejected a different session proof, another role and the generic client. Session attribution still trusts the OpenClaw process.
 
 - [ ] **S4.5 Independent approval.** Pause both requests and open each dashboard link in Pirlo. Approve one and deny the other. Repeat with a timeout.
   **Pass:** Only the assigned worker resumes after verified activation. A link alone grants nothing. Record the worker timeout and fallback polling behavior.
-  *Result:*
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) used an independent API owner to shorten two requests to 90 seconds and deny another request for the same operation. Workers polled while awaiting activation. Dashboard and end-to-end timeout tests remain open.
 
 - [ ] **S4.6 Approval authenticity.** Test a client-reported approval, a native dashboard approval without a Pirlo decision, and a changed operation or camera after approval.
   **Pass:** None can activate or expand a grant. Pirlo requires an authenticated owner decision for the exact request revision.
-  *Result:*
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) rejected client-originated owner decisions and caller-chosen commands and sandboxes. Test a native dashboard-only approval and changed parameters separately.
 
 - [ ] **S4.7 Concurrent decisions.** Shorten a grant in one console tab and submit the original decision from another. Replay the original after closure.
   **Pass:** Only one atomic decision succeeds. The narrower scope persists, the stale decision is rejected, and replay cannot reopen access.
-  *Result:*
+  *Result:* Partial. [SQLite tests](https://github.com/SopasGu/Pirlo/actions/runs/50020207438) covered concurrent decisions, stale revisions and replay after closure. Browser-tab tests remain open.
 
 ## 5. Camera system account
 
