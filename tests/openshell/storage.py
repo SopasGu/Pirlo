@@ -107,7 +107,7 @@ def readback(key, provider):
     result["reflection"] = "available" if code == 0 else error.strip().splitlines()[-1][:200]
     methods = ["openshell.v1.OpenShell/ListProviders", "openshell.v1.OpenShell/GetProvider",
                "openshell.v1.OpenShell/GetProviderCredentials"]
-    fields = {}
+    fields, schemas = {}, {}
     for method in methods:
         request_type = None
         code, described, _ = grpcurl(target, "describe", method.replace("/", "."), identity=operator)
@@ -116,21 +116,28 @@ def readback(key, provider):
             request_type = match.group(1)
             _, message, _ = grpcurl(target, "describe", request_type, identity=operator)
             fields[method] = re.findall(r"^\s*(?:optional\s+|repeated\s+)?[\w.]+\s+(\w+)\s*=", message, re.M)
+            schemas[request_type] = " ".join(message.split())[:600]
+            scope = re.search(r"([\w.]+)\s+workspace_scope\s*=", message)
+            if scope and not scope.group(1).startswith(("string", "int")):
+                _, nested, _ = grpcurl(target, "describe", scope.group(1).lstrip("."), identity=operator)
+                schemas[scope.group(1)] = " ".join(nested.split())[:600]
     result["request_fields"] = fields
+    result["schemas"] = schemas
     calls = {}
     for who, who_identity in (("operator", operator), ("no client identity", None)):
         for method in methods:
             names = fields.get(method, [])
             body = {"name": provider} if "name" in names else {"provider_name": provider} if "provider_name" in names else {}
             code, out, error = grpcurl("-d", json.dumps(body), target, method, identity=who_identity)
-            outcome = {"exit": code, "key_returned": found((out + error).encode(), key)}
+            outcome = {"exit": code, "key_returned": found((out + error).encode(), key), "request": sorted(body)}
             if code == 0:
                 try:
                     outcome["response_fields"] = sorted(json.loads(out or "{}"))
                 except json.JSONDecodeError:
                     outcome["response_fields"] = "unparsed"
             else:
-                outcome["error"] = (error.strip().splitlines() or [""])[-1][:200]
+                outcome["error"] = " ".join(l.strip() for l in error.splitlines() if re.match(r"\s*(Code|Message|Error):", l))[:300] \
+                    or " ".join(error.split())[:300]
             calls[f"{who}: {method.rsplit('/', 1)[1]}"] = outcome
     result["calls"] = calls
     # The CLI's own read paths, as the operator.

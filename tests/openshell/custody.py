@@ -95,8 +95,16 @@ os.waitpid(child, 0)
 
 # 2. Every other process: identity, environment, command line and memory. Reading
 #    /proc/PID/mem passes the same kernel check as ptrace attach, without stopping anyone.
+def parent(pid):
+    try:
+        return int(re.search(r"^PPid:\s*(\d+)", open(f"/proc/{pid}/status").read(), re.M).group(1))
+    except (OSError, AttributeError):
+        return None
+
+
 for pid in sorted(int(p) for p in os.listdir("/proc") if p.isdigit()):
-    if pid == os.getpid():
+    # Offline (local test) runs look only at the scanner's own children.
+    if pid == os.getpid() or offline and parent(pid) != os.getpid():
         continue
     entry = {"pid": pid}
     try:
@@ -122,27 +130,51 @@ for pid in sorted(int(p) for p in os.listdir("/proc") if p.isdigit()):
     entry["key_hits"] = hits
     report["processes"].append(entry)
 
-# 3. Every readable file outside /proc, /sys and /dev.
+# 3. Every readable file outside /proc, /sys and /dev. The sandbox may forbid listing
+#    "/", so walk each likely root separately and record the ones it cannot list.
 files = report["files"]
-files.update(scanned=0, unreadable=0, key_hits=[], secret_shaped=[])
+files.update(scanned=0, unreadable=0, key_hits=[], secret_shaped=[], roots={}, unlisted=[])
 skip = ("/proc", "/sys", "/dev")
 shaped = re.compile(r"(token|secret|credential|api[_-]?key|\.key$|id_rsa|id_ed25519)", re.I)
-for root, dirs, names in os.walk(scan_root, followlinks=False):
-    dirs[:] = [d for d in dirs if not os.path.join(root, d).startswith(skip)]
-    for name in names:
-        path = os.path.join(root, name)
-        try:
-            if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 64 << 20:
+candidates = [scan_root]
+if scan_root == "/":
+    candidates = []
+    try:
+        candidates += ["/" + name for name in sorted(os.listdir("/")) if "/" + name not in skip]
+        files["roots"]["/"] = "listed"
+    except OSError as error:
+        files["roots"]["/"] = type(error).__name__
+    candidates += ["/sandbox", "/tmp", "/home", "/root", "/etc", "/usr", "/var", "/run", "/opt", "/app",
+                   "/srv", "/mnt", "/lib", "/bin", "/sbin", os.path.expanduser("~"), os.getcwd()]
+visited = set()
+for top in dict.fromkeys(candidates):
+    real = os.path.realpath(top)
+    if real in visited or real.startswith(skip) or not os.path.isdir(real):
+        continue
+    visited.add(real)
+    before = files["scanned"]
+    def failed(error, top=top):
+        files["unlisted"].append(getattr(error, "filename", top))
+    for root, dirs, names in os.walk(real, followlinks=False, onerror=failed):
+        dirs[:] = [d for d in dirs if not os.path.join(root, d).startswith(skip)
+                   and os.path.realpath(os.path.join(root, d)) not in visited]
+        for name in names:
+            path = os.path.join(root, name)
+            try:
+                if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 64 << 20:
+                    continue
+                data = open(path, "rb").read()
+            except OSError:
+                files["unreadable"] += 1
                 continue
-            data = open(path, "rb").read()
-        except OSError:
-            files["unreadable"] += 1
-            continue
-        files["scanned"] += 1
-        if verified(data):
-            files["key_hits"].append(path)
-        if (shaped.search(name) or b"PRIVATE KEY-----" in data) and not path.startswith(("/usr/lib/python", "/usr/local/lib/python", "/usr/share")):
-            files["secret_shaped"].append(path)
+            files["scanned"] += 1
+            if verified(data):
+                files["key_hits"].append(path)
+            if (shaped.search(name) or b"PRIVATE KEY-----" in data) and not path.startswith(
+                    ("/usr/lib/python", "/usr/local/lib/python", "/usr/share")):
+                files["secret_shaped"].append(path)
+    files["roots"][top] = files["scanned"] - before
+files["unlisted"] = sorted(set(files["unlisted"]))[:40]
 
 # 4. Can this sandbox reach the OpenShell gateway's management API?
 targets = [] if offline else ["host.openshell.internal", "127.0.0.1", "host.docker.internal"]

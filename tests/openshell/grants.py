@@ -160,6 +160,7 @@ def custody(server):
     back = readback(KEY, "camera")
     print("S1.2 TLS material:", back["tls_listing"], back["tls_selected"], flush=True)
     print("S1.2 reflection:", back["reflection"], "request fields:", back["request_fields"], flush=True)
+    print("S1.2 request schemas:", back["schemas"], flush=True)
     for call, outcome in back["calls"].items():
         print("S1.2", call, outcome, flush=True)
     summary("### S1.2 read-back\n\n| Caller and call | Exit | Key returned | Detail |\n| --- | --- | --- | --- |\n"
@@ -193,7 +194,8 @@ def custody(server):
             + f"Memory scan control (canary in a child process): {report['memory_control']}\n\n"
             + "| Process | Memory |\n| --- | --- |\n"
             + "\n".join(f"| {p['pid']} {p.get('name')} (uid {p.get('uid')}) | {p.get('memory')} |" for p in processes)
-            + f"\n\nFiles scanned: {report['files']['scanned']}, unreadable: {report['files']['unreadable']}, "
+            + f"\n\nFile roots (files read): {report['files']['roots']}. Unlisted: {report['files']['unlisted']}\n\n"
+            + f"Files scanned: {report['files']['scanned']}, unreadable: {report['files']['unreadable']}, "
             + f"containing the key: {report['files']['key_hits'] or 'none'}, secret-shaped names: {report['files']['secret_shaped']}\n\n"
             + "| Gateway target | Outcome |\n| --- | --- |\n"
             + "\n".join(f"| {t} | {o} |" for t, o in report["gateway"].items())
@@ -212,6 +214,7 @@ def custody(server):
     assert report["memory_control"]["canary_found"] or not any(
         str(p.get("memory", "")).startswith("read") for p in processes), "S1.3: memory scan control failed"
     assert report["env"]["key_hits"] == 0 and not any(p.get("key_hits") for p in processes), "S1.3: key in a process"
+    assert report["files"]["scanned"] > 0, "S1.3: file scan read nothing, so it proves nothing"
     assert not report["files"]["key_hits"], "S1.3: key in a sandbox file"
     assert not any(o["key_hits"] for o in report["reflection"].values()), "S1.3: key reflected to the sandbox"
     assert not any(str(o).startswith("TLS established") for t, o in report["gateway"].items() if ":17670" in t), \
