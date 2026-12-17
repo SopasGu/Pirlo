@@ -1,6 +1,6 @@
 # Remote-first build and test plan
 
-**Status — proposed.** Start by proving that OpenShell can enforce two independent grants on one credential. Build Pirlo around the behavior we observe. Keep all dependencies, test credentials, and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
+**Status — controller prototype in remote validation.** The GitHub Actions lab exercises two independent grants on one credential and the [controller API](../controller/README.md). The [checklist](spike.md) tracks remaining acceptance work. Keep all dependencies, test credentials, and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
 
 The [decision log](decisions.md) describes the intended design. The [spike checklist](spike.md) holds individual tests, fallbacks, and result fields. The stages below define the order of work and the evidence needed to advance. A passed mock test establishes behavior only for the components that actually ran.
 

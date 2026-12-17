@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import zlib
+from controller_lab import exercise
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,6 +42,7 @@ class Camera(BaseHTTPRequestHandler):
         authenticated = self.headers.get("X-API-Key") == KEY
         route = self.command, self.path.removeprefix(ROOT)
         self.server.ledger.append((route, authenticated))
+        self.server.last_request_at = time.time()
         body = b""
         content_type = "application/json"
         if not authenticated:
@@ -185,4 +187,7 @@ if __name__ == "__main__":
         server.settings_writes = 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
         verify(server)
+        server.ledger.clear()
+        server.slot = 0
+        exercise(WORK, server, worker, STATUS, FRONT)
         server.shutdown()

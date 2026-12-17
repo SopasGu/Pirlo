@@ -1,0 +1,49 @@
+# Pirlo grant controller
+
+This prototype implements the grant lifecycle for a single trusted test client and an independent test owner. It runs on a disposable GitHub-hosted machine with real OpenShell 0.1.12, one synthetic provider and two fixed Protect operations. It has no route for credential export, shell commands, user-provided policies or arbitrary URLs.
+
+## Run remotely
+
+1. Open [OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml) and run the workflow on `main`.
+2. Read the job summary for the sandbox results and the observed delay past expiry. The [integration harness](../tests/openshell/controller_lab.py) issues HTTP requests, launches trusted test workers and kills and restarts the controller.
+3. [Controller checks](https://github.com/SopasGu/Pirlo/actions/workflows/controller.yml) type-checks the code and runs deterministic SQLite tests on pushes and pull requests. These use a fake clock and runtime to force faults.
+
+The workflow supplies Node 24, the pinned sandbox image, a fresh mTLS gateway, a temporary SQLite database and random credentials. The controller uses Node's built-in TypeScript support and SQLite. The workflow installs TypeScript and Node declarations for type checking only. No home network, real camera, model or repository secret is required.
+
+## API contract
+
+The lab starts `node controller/server.ts` with `PIRLO_DB` and distinct random 32-byte hex values for `PIRLO_OWNER_TOKEN` and `PIRLO_CLIENT_TOKEN`. It listens on `127.0.0.1:18767` after recovery. Use a bearer token on every request. POST bodies must be JSON objects with the exact supported fields, up to 4096 bytes. These tokens are a test substitute for the planned owner authentication and client enrollment.
+
+| Caller | HTTP request | Behavior |
+| --- | --- | --- |
+| Both | `GET /v1/operations` | Read the fixed inventory and front-door operations. |
+| Client | `POST /v1/grants` | Request an operation. Repeating an identical task returns its original record. Changed input requires a fresh task ID. |
+| Owner | `GET /v1/grants` | Review stored scope, client assertions, sandbox assignment, revision and deadlines. |
+| Both | `GET /v1/grants/{id}` | Poll the grant. Approval alone never authorizes dispatch. |
+| Owner | `POST /v1/grants/{id}/decision` | Approve for the requested or shorter duration, or deny. The revision must match a pending request. |
+| Owner | `POST /v1/grants/{id}/revoke` | Submit `{}` to revoke. |
+| Client | `POST /v1/grants/{id}/release` | Submit `{}` to finish the task. |
+| Owner | `GET /v1/activity` | Read ordered state transitions with timestamp, grant ID, actor, deadline and closure reason. |
+
+A request for the front door might look like this.
+
+```json
+{"agent":"door-checker","task":"delivery-42","purpose":"Check for a parcel","operation":"front","seconds":180}
+```
+
+The owner reads the stored request and returns the revision from that response.
+
+```json
+{"decision":"approve","revision":"<revision from the request>","seconds":90}
+```
+
+`status` permits repeated inventory reads. `front` permits repeated moves to preset 1 and current snapshots in any order. The view can change. Both roles share a provider. Only OpenShell receives the synthetic API key. The test receiver also holds a copy to verify authentication.
+
+## Lifecycle and limits
+
+- A request times out after two minutes. Approval fixes a deadline 1–300 seconds from the decision, including provisioning. Times are Unix milliseconds. One SQLite writer records the state change and audit entry atomically. Activity excludes purpose and raw request bodies. The grant record contains client-supplied text, so keep secrets out of it.
+- Each grant reserves a unique sandbox name. Pirlo creates the sandbox only on approval, attaches the endpointless provider, applies the explicit binding and checks the runtime ID, provider metadata, placeholder availability, effective rules and acknowledged policy hash and version. Only an unexpired, verified grant becomes `active`. The trusted test launcher retains gateway access. No agent receives an execution token yet.
+- Closure unbinds and detaches, checks a fresh process for absence of the reference and destroys the sandbox. Destruction is also the fallback when detach fails. Pirlo waits for absence from gateway inventory before marking the grant closed. The next task receives a fresh sandbox. The separate baseline test exercises an existing process after detach.
+- The timer runs once per second. **Access may outlive the deadline during an outage or slow cleanup.** Unverified cleanup stays visible in `cleanup_unconfirmed`, emits a diagnostic and retries. Startup rechecks active grants, keeps their original deadlines, and cleans up interrupted, expired, mismatched or orphaned sandboxes. Incomplete inventory or an orphan that cannot be removed blocks startup.
+- Use a dedicated disposable workspace. Pirlo owns names matching `pirlo-` plus 13 lowercase hex digits, within the [19-character routing limit](https://docs.nvidia.com/nemoclaw/user-guide/deepagents/manage-sandboxes/operate-sandboxes/run-sandboxes). The lab assumes one gateway operator and one client. All its tasks share the same client identity. Agent, task and purpose are assertions. The owner and client tokens do not implement multi-user isolation, Tailscale identity or OpenClaw authentication.
+- This checks effective policy at activation and startup. It does not continuously attest the gateway, verify the provider profile source against tampering, inspect every upstream request, or guarantee an exact expiry time. The activity table is append-only through SQLite triggers, with no protection against a database administrator. The lab has no console, real credential onboarding, model or live camera support.

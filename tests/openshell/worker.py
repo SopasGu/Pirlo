@@ -30,13 +30,16 @@ def request(method, suffix, expected):
 
 
 request("PATCH", "/demo", 403)
-if role == "front":
+if role in ("front", "front-once"):
     request("GET", "", 403)
     request("POST", "/demo/ptz/goto/0", 403)
     request("POST", "/demo/ptz/goto/1", 204)
     image = request("GET", "/demo/snapshot", 200)
     assert hashlib.sha256(image).hexdigest() == front_digest
     print("Verified the synthetic front-door image after preset movement")
+    if role == "front-once":
+        connection.close()
+        sys.exit(0)
     initial_socket = connection.sock
     deadline = time.monotonic() + 90
     while not Path("/tmp/retry").exists():
@@ -58,4 +61,13 @@ else:
     request("POST", "/demo/ptz/goto/1", 403)
     inventory = request("GET", "", 200)
     assert json.loads(inventory) == [{"id": "demo", "state": "CONNECTED"}]
+    if role == "outage":
+        print("Waiting for outage retry", flush=True)
+        deadline = time.monotonic() + 90
+        while not Path("/tmp/retry").exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError("No outage signal")
+            time.sleep(0.1)
+        connection.close()
+        request("GET", "", 200)
 connection.close()

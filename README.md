@@ -2,17 +2,19 @@
 
 **Pirlo lets you share what your AI agents can do without sharing the keys that let them do it.** Give two agents access to the same account, grant each different permissions, and revoke either independently. NVIDIA OpenShell enforces the boundaries.
 
-> **Status — design and runtime experiments.** The [OpenShell qualification workflow](.github/workflows/openshell.yml) runs real sandboxes against synthetic services on GitHub Actions. The Pirlo controller, console, and OpenClaw integration are proposed. See the [validation checklist](docs/spike.md) for evidence and the [decision log](docs/decisions.md) for tradeoffs.
+> **Status — controller prototype.** The [TypeScript controller](controller/README.md) handles owner decisions, SQLite grant records, OpenShell policy checks, cleanup and restart recovery for two simulated camera operations. The lab uses scripted workers and separate owner and client tokens. The console, OpenClaw integration and hardware validation are still planned. See the [validation checklist](docs/spike.md) and [decision log](docs/decisions.md).
 
 The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux environment, synthetic credentials, and a simulated camera. It defines what must pass before testing on a home network.
 
-### Run the OpenShell experiment
+### Test Pirlo in GitHub Actions
 
 Open [Actions → OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml), select **Run workflow**, and choose `main`. The job uses a fresh GitHub-hosted Ubuntu runner and generates its own key and test CA. It requires no home network, model account, or repository secrets.
 
+The workflow first exercises OpenShell directly. It then starts Pirlo, requests access over HTTP and tests independent approval, revocation, release and recovery with live sandboxes. [Controller checks](.github/workflows/controller.yml) runs strict TypeScript checks and deterministic lifecycle tests separately on each push and pull request.
+
 The [first two-worker image test](https://github.com/SopasGu/Pirlo/actions/runs/50009178339) ran OpenShell 0.1.12 with two Python workers. One moved a simulated PTZ camera and verified the returned PNG. The other read inventory before and after revocation. Six distinct forbidden operations returned 403. The HTTPS receiver recorded four authorized sandbox calls and zero forbidden calls.
 
-The test measures access to API routes. The PNG is a one-pixel fixture that changes color with the preset. It exercises the camera data path without computer vision. The two sandboxes share a host, so machine isolation and owner approval still need separate tests.
+The test measures access to API routes. The PNG is a one-pixel fixture that changes color with the preset. It exercises the camera data path without computer vision. The two sandboxes share a host, so machine isolation and real owner sign-in still need separate tests.
 
 Pirlo is a general tool. Other agent runtimes could use the same grant protocol. **OpenClaw is the first client**, and the first demonstration is built for the [DEV OpenClaw Challenge](https://dev.to/challenges/openclaw-2026-12-16), North Pole Security Award.
 

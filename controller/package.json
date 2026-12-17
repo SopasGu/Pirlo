@@ -1,0 +1,6 @@
+{
+  "name": "pirlo-controller",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" }
+}

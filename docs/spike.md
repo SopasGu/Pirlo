@@ -69,11 +69,11 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S2.6 Activation ordering.** Hold worker execution while installing policy and attaching the provider. Delay acknowledgment, then repeat with a failed attachment and a deadline that passes while waiting.
   **Pass:** No untrusted work can use the credential before verification. Only a fully applied and still-valid grant becomes active. Every failed or expired attempt enters cleanup.
-  *Result:* Partial. [OpenShell 0.1.12 live attachment](https://github.com/SopasGu/Pirlo/actions/runs/50009479612) on 2026-12-17. Both running sandboxes started without a provider reference. An endpointless provider [reported credentials_withheld](https://github.com/SopasGu/Pirlo/actions/runs/50009357365) when waiting for readiness before binding. Attach first, verify absence, apply the scoped policy with `--wait`, then check availability in a new process before dispatch. Failed activation and expiry tests await the controller.
+  *Result:* Partial. [OpenShell 0.1.12 live attachment](https://github.com/SopasGu/Pirlo/actions/runs/50009479612) on 2026-12-17. Both running sandboxes started without a provider reference. An endpointless provider [reported credentials_withheld](https://github.com/SopasGu/Pirlo/actions/runs/50009357365) when waiting for readiness before binding. Attach first, verify absence, apply the scoped policy with `--wait`, then check availability in a new process before dispatch. [Controller tests](https://github.com/SopasGu/Pirlo/actions/runs/50012020648) forced expiry during provisioning and final verification, cancellation and verification failure. The [hosted lab](https://github.com/SopasGu/Pirlo/actions/runs/50011867863) launched trusted workers only after activation. A real failed attachment and restricted agent execution remain open.
 
 - [ ] **S2.7 Effective policy comparison.** Compare the applied policy including all provider layers against the approved scope. Use a mock profile with an extra allowed route and a second case with an unreadable effective policy.
   **Pass:** Pirlo rejects both cases before dispatch, removes partial grants, and records the discrepancy. A matching profile permits only the expected routes, executables, header binding, and inference destination.
-  *Result:*
+  *Result:* Partial. [Unit tests](https://github.com/SopasGu/Pirlo/actions/runs/50012020648) rejected an extra provider route, a changed executable, missing policy and the wrong operation. In the [live lab](https://github.com/SopasGu/Pirlo/actions/runs/50011867863), a test operator added a snapshot rule to an inventory grant while Pirlo was offline. Pirlo detected the mismatch on restart and destroyed that sandbox. Test a modified provider profile and an unavailable readback during live activation separately.
 
 - [ ] **S2.8 Repetition and camera views.** Read a snapshot before a move, repeat both calls, and change the mock camera view independently.
   **Pass:** The approval explicitly permits repeated operations in any order and any current view of that camera. A request for exactly one image or a guaranteed view is unavailable without independent enforcement.
@@ -154,7 +154,7 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S7.1 Close and recreate.** End a grant by completion, by revocation, and by deadline.
   **Pass:** each one detaches, verifies the placeholder fails, records the reason, and recreates the sandbox. Record the time each step takes.
-  *Result:*
+  *Result:* Partial. The [controller lab](https://github.com/SopasGu/Pirlo/actions/runs/50011867863) recorded distinct released, revoked and expired outcomes and checked removal from inventory. New grants create new sandboxes. Same-process refusal is tested separately in S2.5. Per-step timings and same-process retry for every controller close path remain open.
 
 - [x] **S7.2 Independent grants.** Revoke the Front-Door Checker while Camera Status is active.
   **Pass:** the Front-Door Checker's retry fails, and Camera Status keeps succeeding.
@@ -162,15 +162,15 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S7.3 Cleanup unconfirmed.** Make detach fail, for example by stopping the gateway mid-close.
   **Pass:** Pirlo shows *Cleanup unconfirmed*, alerts the owner, and retries.
-  *Result:*
+  *Result:* Partial. The [SQLite tests](https://github.com/SopasGu/Pirlo/actions/runs/50012020648) injected a removal failure, verified visible cleanup_unconfirmed state and retried successfully. Live gateway faults and owner notifications remain open.
 
-- [ ] **S7.4 Outage across expiry.** Stop Pirlo while a mock grant is active, wait past its deadline, and retry from the existing worker. Restart Pirlo with the grant still recorded.
+- [x] **S7.4 Outage across expiry.** Stop Pirlo while a mock grant is active, wait past its deadline, and retry from the existing worker. Restart Pirlo with the grant still recorded.
   **Pass:** Record the real exposure window. Timer-based grants disclose delayed closure before approval. Any integration claiming a hard cutoff must refuse the request during the outage. After restart, verify closure before admitting new work.
-  *Result:*
+  *Result:* [2026-12-17, controller and OpenShell 0.1.12](https://github.com/SopasGu/Pirlo/actions/runs/50011867863). The original worker authenticated on a new HTTPS connection roughly two seconds after expiry during a forced controller outage. Restart confirmed sandbox removal 16.37 seconds past expiry before serving the API. These observations bound the experiment only. Access could last longer in a longer outage. The request scope warns the owner before approval.
 
 - [ ] **S7.5 Recovery and reconciliation.** Simulate an orphaned attachment, interrupted provisioning, policy mismatch, failed cleanup, and a valid second grant sharing the same provider. Restart twice.
   **Pass:** Pirlo reconciles managed resources before new dispatch, closes stale assignments, preserves the unrelated grant and original deadlines, and retries cleanup without duplicating grants. Any unverifiable worker remains blocked and visible.
-  *Result:*
+  *Result:* Partial. [Two real process restarts](https://github.com/SopasGu/Pirlo/actions/runs/50011867863) closed expired and mismatched grants, preserved the exact sibling assignment and deadline, and allowed a fresh inventory read. [Deterministic tests](https://github.com/SopasGu/Pirlo/actions/runs/50012020648) also covered interrupted provisioning, missing and replaced sandboxes, a managed orphan and failed cleanup. Repeat those faults with the live gateway.
 
 ## 8. Quickstart
 
