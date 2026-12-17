@@ -1,6 +1,6 @@
 # Remote-first build and test plan
 
-**Status — single-host integration.** The GitHub Actions lab exercises the [controller API](../controller/README.md), [OpenClaw delegation](../openclaw/README.md) and [mobile console](../console/README.md) together. Separate workflows cover the controller and browser recovery cases. The [checklist](spike.md) tracks remaining acceptance work. Keep dependencies, test credentials and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
+**Status — remote VM isolation test.** The GitHub Actions lab exercises the [controller API](../controller/README.md), [OpenClaw delegation](../openclaw/README.md) and [mobile console](../console/README.md) together. The [isolated lab](../tests/vm/README.md) runs the agent in a restricted nested KVM guest. Separate workflows cover the controller and browser recovery cases. The [checklist](spike.md) tracks remaining acceptance work. Keep dependencies, test credentials and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
 
 The [decision log](decisions.md) describes the intended design. The [spike checklist](spike.md) holds individual tests, fallbacks, and result fields. The stages below define the order of work and the evidence needed to advance. A passed mock test establishes behavior only for the components that actually ran.
 
@@ -69,7 +69,7 @@ Build the vault, agents, approvals, active grants, and activity views. Use Playw
 
 ## Stage 5 — Run the remote acceptance suite
 
-Recreate the lab from pinned versions on two remote machines. Run the full OpenClaw conversation with the mock camera and exercise the failure cases in S1–S4 and S7. Include a real-model run with staged input and keep scripted runs for deterministic regressions.
+The [first isolated run](https://github.com/SopasGu/Pirlo/actions/runs/50106901977) verified distinct kernels, a restricted guest, independent browser decisions, fixed worker execution and cleanup. The control VM owns the nested guest. The owner proxy uses test certificates. Recreate the lab from pinned versions on two independently provisioned remote machines. Run the full OpenClaw conversation with the mock camera and exercise the failure cases in S1–S4 and S7. Include a real-model run with staged input and keep scripted runs for deterministic regressions.
 
 Correlate three independent records by run, grant, worker, and operation. Pirlo records the approved scope. OpenShell records the enforcement decision. The mock records what arrived and whether authentication succeeded. Use redacted route names and counts. Exclude raw keys, placeholders, headers, image bodies, and environment dumps from artifacts.
 

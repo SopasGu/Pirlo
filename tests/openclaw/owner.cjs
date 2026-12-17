@@ -2,9 +2,9 @@
 const assert = require("node:assert/strict")
 const { readFileSync } = require("node:fs")
 const { chromium } = require("playwright")
-const { owner, gateway, requests } = JSON.parse(readFileSync(0, "utf8"))
+const { owner, gateway, requests, certDir } = JSON.parse(readFileSync(0, "utf8"))
 const dashboard = "http://127.0.0.1:18789"
-const pirlo = "http://127.0.0.1:18767"
+const pirlo = certDir ? process.env.PIRLO_OWNER_ORIGIN : "http://127.0.0.1:18767"
 const prefix = pirlo + "/console/#grant/"
 const mobile = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
 
@@ -36,14 +36,17 @@ async function run() {
     // Leave the unanswered card on screen while the controller deadline passes.
     urls.sort((a, b) => Number(byUrl.get(a).action === "ignore") - Number(byUrl.get(b).action === "ignore"))
     // Use only links from chat. A separate browser context keeps gateway state out of Pirlo.
-    const page = await browser.newPage(mobile)
+    const page = await browser.newPage(certDir ? {
+      ...mobile, ignoreHTTPSErrors: true,
+      clientCertificates: [{ origin: pirlo, certPath: certDir + "/owner.pem", keyPath: certDir + "/owner.key" }],
+    } : mobile)
     page.setDefaultTimeout(6000)
     await page.route("**/*", route => new URL(route.request().url()).origin === pirlo
       ? route.continue() : route.abort())
     for (const [i, url] of urls.entries()) {
       const request = byUrl.get(url)
       await page.goto(url)
-      if (!i) {
+      if (!i && !certDir) {
         await page.locator("#token").waitFor()
         assert.equal(await page.locator("article").count(), 0)
         await page.locator("#token").fill(owner)
@@ -51,6 +54,15 @@ async function run() {
       }
       const card = page.locator("#grant-" + request.id)
       await card.waitFor()
+      if (certDir) {
+        assert.equal(await page.locator("#token").count(), 0)
+        if (!i) {
+          await page.reload()
+          await card.waitFor()
+          assert.ok(await page.evaluate(() => !localStorage.length && !sessionStorage.length))
+          console.log("PASS: verified owner opened and reloaded a direct link without entering or storing a token")
+        }
+      }
       assert.equal(await page.locator("article").count(), 1)
       assert.equal(await card.locator("h2").innerText(),
         request.role === "front" ? "Front Door Checker" : "Camera Status")
@@ -74,7 +86,10 @@ async function run() {
       await page.locator("#grant-" + request.id + ".request").waitFor({state:"detached"})
     }
     await page.locator("#lock").tap()
-    await page.locator("#token").waitFor()
+    if (certDir) {
+      await page.getByRole("button", { name:"Show console" }).tap()
+      await page.locator(".pill.timed_out").waitFor()
+    } else await page.locator("#token").waitFor()
   } finally { await browser.close() }
 }
-run().catch(error => { console.error(error.message.replaceAll(owner, "[owner]").replaceAll(gateway, "[gateway]")); process.exitCode = 1 })
+run().catch(error => { console.error(error.message.replaceAll(owner || "[owner]", "[owner]").replaceAll(gateway, "[gateway]")); process.exitCode = 1 })

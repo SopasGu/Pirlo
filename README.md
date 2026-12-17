@@ -2,7 +2,7 @@
 
 **Pirlo lets you share what your AI agents can do without sharing the keys that let them do it.** Give two agents access to the same account, grant each different permissions, and revoke either independently. NVIDIA OpenShell enforces the boundaries.
 
-> **Status — mobile owner console prototype.** The [console](console/README.md) lets an owner review requests, shorten grants and revoke access. The [TypeScript controller](controller/README.md) handles authorization, SQLite records, OpenShell policy checks and recovery. The [OpenClaw plugin](openclaw/README.md) connects delegated workers to two simulated camera operations. Separate-machine testing and hardware validation are still planned. See the [validation checklist](docs/spike.md) and [decision log](docs/decisions.md).
+> **Status — isolated OpenClaw lab.** The [console](console/README.md) lets an owner review requests, shorten grants and revoke access. The [TypeScript controller](controller/README.md) handles authorization, SQLite records, OpenShell policy checks and recovery. The [OpenClaw plugin](openclaw/README.md) connects delegated workers to two simulated camera operations. The [VM lab](tests/vm/README.md) runs OpenClaw in a restricted guest and uses a test proxy for owner identity. Live Tailscale and camera hardware are still untested. See the [validation checklist](docs/spike.md) and [decision log](docs/decisions.md).
 
 The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux environment, synthetic credentials, and a simulated camera. It defines what must pass before testing on a home network.
 
@@ -10,7 +10,7 @@ The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux
 
 For an interactive preview, open a successful [Mobile console](https://github.com/SopasGu/Pirlo/actions/workflows/console.yml) run, download **Pirlo-console** and open the extracted `Pirlo-preview.html` in a browser. It uses sample data and works offline. The same workflow tests a mobile browser against the real controller and OpenShell.
 
-Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) for the scripted demonstration. A real OpenClaw gateway delegates four requests across two camera roles. The plugin posts review links in the parent chat. Mobile Chromium opens the dashboard links, approves one request, shortens another, denies a third and lets the last one time out. Pirlo launches a fixed camera program in each approved worker’s OpenShell sandbox. A scripted model receives camera connectivity and snapshot receipt, never the image.
+Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) for the scripted demonstration. Leave **isolated** enabled for the nested VM and automatic owner sign-in. Disable it for the single-host token lab. A real OpenClaw gateway delegates four requests across two camera roles. The plugin posts review links in the parent chat. Mobile Chromium opens the dashboard links, approves one request, shortens another, denies a third and lets the last one time out. Pirlo launches a fixed camera program in each approved worker’s OpenShell sandbox. A scripted model receives camera connectivity and snapshot receipt, never the image.
 
 Open [Actions → OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml), select **Run workflow**, and choose `main`. The job uses a fresh GitHub-hosted Ubuntu runner and generates its own key and test CA. It requires no home network, model account, or repository secrets.
 
@@ -18,7 +18,7 @@ The workflow first exercises OpenShell directly. It then starts Pirlo, requests 
 
 The [first two-worker image test](https://github.com/SopasGu/Pirlo/actions/runs/50009178339) ran OpenShell 0.1.12 with two Python workers. One moved a simulated PTZ camera and verified the returned PNG. The other read inventory before and after revocation. Six distinct forbidden operations returned 403. The HTTPS receiver recorded four authorized sandbox calls and zero forbidden calls.
 
-The test measures access to API routes. The PNG is a one-pixel fixture that changes color with the preset. It exercises the camera data path without computer vision. The two sandboxes share a host, so machine isolation and real owner sign-in still need separate tests.
+The test measures access to API routes. The PNG is a one-pixel fixture that changes color with the preset. It exercises the camera data path without computer vision. Both sandboxes share the control machine. The separate agent guest can request work through Pirlo. It has no direct route to the camera or gateway management service in the isolated lab.
 
 Pirlo is a general tool. Other agent runtimes could use the same grant protocol. **OpenClaw is the first client**, and the first demonstration is built for the [DEV OpenClaw Challenge](https://dev.to/challenges/openclaw-2026-12-16), North Pole Security Award.
 

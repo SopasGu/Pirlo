@@ -5,15 +5,18 @@ import { Controller, fields } from "./controller.ts"
 import { Failure, Store } from "./store.ts"
 import { OpenShell } from "./openshell.ts"
 import { serveConsole } from "./console.ts"
+import { ownerConfig, verifyOwner, type OwnerConfig } from "./owner.ts"
 
 const { PIRLO_OWNER_TOKEN: owner, PIRLO_CLIENT_TOKEN: client, PIRLO_DB: path } = process.env
-if (!path || !owner || !client || owner === client || ![owner, client].every(s => /^[a-f0-9]{64}$/.test(s)))
-  throw new Error("Set PIRLO_DB and distinct random 32-byte hex owner and client tokens")
+const identity = ownerConfig(process.env)
+const valid = (s?: string) => !!s && /^[a-f0-9]{64}$/.test(s)
+if (!path || !client || !valid(client) || owner === client || (!identity && !valid(owner)))
+  throw new Error("Set PIRLO_DB, a client token and a separate owner authentication method")
 
 process.umask(0o077)
 const controller = new Controller(new Store(path), new OpenShell())
 const hash = (s: string) => createHash("sha256").update(s).digest()
-const credentials = { owner: hash("Bearer " + owner), client: hash("Bearer " + client) }
+const credentials = { owner: owner && hash("Bearer " + owner), client: hash("Bearer " + client) }
 const workers = new Map<Operation, Buffer>()
 const used = new Set([owner, client])
 for (const role of ["front", "status"] as const) {
@@ -40,9 +43,9 @@ async function body(req: IncomingMessage) {
   }
 }
 
-async function route(req: IncomingMessage) {
+async function route(req: IncomingMessage, verified: boolean) {
   const auth = hash(req.headers.authorization ?? "")
-  const isOwner = timingSafeEqual(auth, credentials.owner)
+  const isOwner = verified || (!!credentials.owner && timingSafeEqual(auth, credentials.owner))
   const worker = [...workers].find(([, key]) => timingSafeEqual(auth, key))?.[0]
   if (!worker && !isOwner && !timingSafeEqual(auth, credentials.client)) throw new Failure(401)
   const session = req.headers["x-pirlo-session"]
@@ -82,17 +85,20 @@ async function route(req: IncomingMessage) {
   return controller.close(id, isOwner ? "revoked" : "released")
 }
 
-const server = createServer({ requestTimeout: 10_000 }, async (req, res) => {
-  res.setHeader("Content-Type", "application/json")
-  res.setHeader("Cache-Control", "no-store")
-  try {
-    if (serveConsole(req, res)) return
-    res.end(JSON.stringify(await route(req)))
-  } catch (error) {
-    res.statusCode = error instanceof Failure ? error.status : 500
-    res.end(JSON.stringify({ error: res.statusCode }))
-  }
-})
+function listener(trusted?: OwnerConfig) {
+  return createServer({ requestTimeout: 10_000 }, async (req, res) => {
+    res.setHeader("Content-Type", "application/json")
+    res.setHeader("Cache-Control", "no-store")
+    try {
+      if (trusted) verifyOwner(req, trusted)
+      if ((!identity || trusted) && serveConsole(req, res, !!trusted)) return
+      res.end(JSON.stringify(await route(req, !!trusted)))
+    } catch (error) {
+      res.statusCode = error instanceof Failure ? error.status : 500
+      res.end(JSON.stringify({ error: res.statusCode }))
+    }
+  })
+}
 
 // Do not listen until recovery has finished, including expired grant cleanup.
 try {
@@ -102,4 +108,5 @@ try {
   process.exit(1)
 }
 setInterval(() => controller.tick(), 1000)
-server.listen(18767, "127.0.0.1", () => console.log("Pirlo lab ready on 127.0.0.1:18767"))
+if (identity) listener(identity).listen(identity.socket)
+listener().listen(18767, "127.0.0.1", () => console.log("Pirlo lab ready on 127.0.0.1:18767"))

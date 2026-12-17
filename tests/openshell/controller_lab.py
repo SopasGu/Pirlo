@@ -14,6 +14,9 @@ CLIENT = secrets.token_hex(32)
 
 
 def api(path, payload=None, token=CLIENT, expected=200, session=None):
+    if os.getenv("PIRLO_VM") and token == OWNER:
+        from identity import owner_api
+        return owner_api(path, payload, expected)
     request = Request("http://127.0.0.1:18767/v1/" + path,
                       data=json.dumps(payload).encode() if payload is not None else None,
                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
@@ -38,6 +41,8 @@ def stop(process):
 def start(work, cleanup, **workers):
     env = dict(os.environ, PIRLO_DB=str(work / "grants.db"),
                PIRLO_OWNER_TOKEN=OWNER, PIRLO_CLIENT_TOKEN=CLIENT, **workers)
+    if os.getenv("PIRLO_VM"):
+        del env["PIRLO_OWNER_TOKEN"]
     process = subprocess.Popen(["node", "../../controller/server.ts"], env=env)
     cleanup.callback(stop, process)
     for _ in range(240):

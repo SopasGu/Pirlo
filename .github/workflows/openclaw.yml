@@ -1,12 +1,17 @@
 name: OpenClaw integration
 on:
   workflow_dispatch:
+    inputs:
+      isolated:
+        description: Run OpenClaw in a nested KVM guest and exercise trusted proxy identity
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
   integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -34,6 +39,7 @@ jobs:
           "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install chromium --only-shell
           echo "NODE_PATH=$RUNNER_TEMP/ui/node_modules" >> "$GITHUB_ENV"
       - name: Prepare an isolated OpenClaw account
+        if: ${{ !inputs.isolated }}
         run: |
           sudo useradd --create-home --user-group --shell /bin/bash claw
           sudo cp -r openclaw /home/claw/pirlo
@@ -41,4 +47,10 @@ jobs:
       - name: Run OpenClaw, Pirlo and OpenShell with synthetic credentials
         env:
           PIRLO_OPENCLAW: "1"
-        run: bash tests/openshell/probe.sh
+          ISOLATED: ${{ inputs.isolated }}
+        run: |
+          if [[ "$ISOLATED" == true ]]; then
+            bash tests/vm/agent.sh bash tests/openshell/probe.sh
+          else
+            bash tests/openshell/probe.sh
+          fi

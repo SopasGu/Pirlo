@@ -59,7 +59,16 @@ openshell gateway add https://127.0.0.1:17670 --local --name pirlo
 openshell status
 export PIRLO_IMAGE='python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
 if [[ ${PIRLO_OPENCLAW:-} == 1 || ${PIRLO_CONSOLE:-} == 1 ]]; then
-    PYTHONPATH="$PWD/../openclaw" python3 -u grants.py "$work"
+    if [[ -n ${PIRLO_VM:-} ]]; then
+        openssl req -new -newkey rsa:2048 -nodes -subj /CN=owner@example.test \
+            -keyout "$work/owner.key" -out "$work/owner.csr" 2>/dev/null
+        openssl x509 -req -days 1 -in "$work/owner.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" \
+            -extfile <(echo 'extendedKeyUsage=clientAuth') -out "$work/owner.pem"
+        export PIRLO_OWNER_SOCKET="$work/owner.sock"
+        export PIRLO_OWNER_ORIGIN=https://127.0.0.1:18768
+        export PIRLO_OWNER_LOGIN=owner@example.test
+    fi
+    PYTHONPATH="$PWD/../openclaw:$PWD/../vm" python3 -u grants.py "$work"
     exit 0
 fi
 python3 probe.py

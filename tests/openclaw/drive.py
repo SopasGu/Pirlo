@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import shutil
+import shlex
 import socket
 import subprocess
 import threading
@@ -17,6 +18,7 @@ from pathlib import Path
 
 from controller_lab import OWNER, api, assert_removed, start, wait
 
+VM = os.environ.get("PIRLO_VM")
 GATEWAY_TOKEN = secrets.token_hex(32)
 HOME = Path("/home/claw")
 BIN = Path("/tmp/openclaw-runtime/node_modules/.bin/openclaw")
@@ -146,7 +148,7 @@ class Model(BaseHTTPRequestHandler):
             self.server.combined.set()
 
 
-def authorize(cancel):
+def authorize(cancel, work):
     for _ in range(360):
         pending = api("grants", token=OWNER)
         if len(pending) >= len(JOBS):
@@ -190,7 +192,8 @@ def authorize(cancel):
     requests = [{"id": g["id"], "role": g["asserted"]["agent"],
                  "action": "deny" if g is denied else "ignore" if g is ignored else "approve"} for g in pending]
     subprocess.run(["node", str(Path(__file__).with_name("owner.cjs"))],
-                   input=json.dumps({"owner": OWNER, "gateway": GATEWAY_TOKEN, "requests": requests}),
+                   input=json.dumps({"owner": None if VM else OWNER, "gateway": GATEWAY_TOKEN,
+                                     "requests": requests, "certDir": str(work) if VM else None}),
                    text=True, timeout=165, check=True)
     events = api("activity", token=OWNER)
     for g in pending:
@@ -205,9 +208,15 @@ def authorize(cancel):
     return pending, {denied["id"]: "denied", ignored["id"]: "timed_out"}
 
 
+def agent_command(*args):
+    if VM:
+        return ["ssh", "-F", str(Path(VM) / "ssh.conf"), "agent", "exec " + shlex.join(args)]
+    return ["sudo", "-Hu", "claw", *args]
+
+
 def agent_file(name, content):
-    subprocess.run(["sudo", "-Hu", "claw", "install", "-m", "600", "/dev/null", str(HOME / name)], check=True)
-    subprocess.run(["sudo", "-Hu", "claw", "tee", str(HOME / name)],
+    subprocess.run(agent_command("install", "-m", "600", "/dev/null", str(HOME / name)), check=True)
+    subprocess.run(agent_command("tee", str(HOME / name)),
                    input=content.encode(), stdout=subprocess.DEVNULL, check=True)
 
 
@@ -219,11 +228,16 @@ def run(work, server, status, front):
         start(work, cleanup, PIRLO_FRONT_TOKEN=TOKENS["front"], PIRLO_STATUS_TOKEN=TOKENS["status"])
         for role, token in TOKENS.items():
             agent_file(".pirlo-" + role, token)
+        if VM:
+            from identity import start_proxy
+            start_proxy(work, cleanup)
+            check = Path(__file__).resolve().parents[1] / "vm/check.py"
+            subprocess.run(agent_command("python3", "-"), input=check.read_bytes(), check=True, timeout=30)
         for private in [work, Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]), Path("/var/run/docker.sock")]:
-            assert subprocess.run(["sudo", "-Hu", "claw", "test", "-r", str(private)]).returncode == 1
+            assert subprocess.run(agent_command("test", "-r", str(private))).returncode == 1
         with ThreadPoolExecutor(1) as pool:
             cancel = threading.Event()
-            owner = pool.submit(authorize, cancel)
+            owner = pool.submit(authorize, cancel, work)
             try:
                 delegate(owner)
             finally:
@@ -252,24 +266,28 @@ def run(work, server, status, front):
                          "Mobile Chromium opened four OpenClaw dashboard links. One request was approved as requested, "
                          "one shortened, one denied and one left to expire. The parent received all four outcomes. "
                          "The mock received exactly one inventory read, preset move and snapshot. "
-                         "Both sandboxes were removed. One hosted VM, scripted model, synthetic data.\n")
+                         "Both sandboxes were removed. Scripted model and synthetic data.\n")
+            if VM:
+                report.write("Control runner and restricted KVM guest. Simulated Serve identity with a test certificate.\n")
+            else:
+                report.write("Single-host lab with an owner token.\n")
 
 
-def gateway_prefix():
-    node = Path(shutil.which("node")).parent
-    return ["sudo", "-Hu", "claw", "env", "-i", "HOME=" + str(HOME), "USER=claw",
-            f"PATH={BIN.parent}:{node}:/usr/bin:/bin", "OPENCLAW_CONFIG_PATH=/home/claw/lab.json",
-            "OPENCLAW_NO_RESPAWN=1", str(BIN)]
+def gateway_command(*args):
+    node = HOME if VM else Path(shutil.which("node")).parent
+    origin = ["PIRLO_OWNER_ORIGIN=" + os.environ["PIRLO_OWNER_ORIGIN"]] if VM else []
+    return agent_command("env", "-i", "HOME=" + str(HOME), "USER=claw",
+                         f"PATH={BIN.parent}:{node}:/usr/bin:/bin", "OPENCLAW_CONFIG_PATH=/home/claw/lab.json",
+                         "OPENCLAW_NO_RESPAWN=1", *origin, str(BIN), *args)
 
 
 def parent_history():
-    return subprocess.run(gateway_prefix() + ["gateway", "call", "chat.history", "--params",
-                          json.dumps({"sessionKey": "agent:main:main", "limit": 40}), "--json"],
+    return subprocess.run(gateway_command("gateway", "call", "chat.history", "--params",
+                          json.dumps({"sessionKey": "agent:main:main", "limit": 40}), "--json"),
                           timeout=20, cwd="/tmp", text=True, stdout=subprocess.PIPE, check=True).stdout
 
 
 def delegate(owner):
-    prefix = gateway_prefix()
     agent_file("lab.json", json.dumps(config()))
     with ThreadingHTTPServer(("127.0.0.1", 18890), Model) as model:
         model.errors = []
@@ -277,17 +295,23 @@ def delegate(owner):
         model.lock = threading.Lock()
         model.replied = False
         threading.Thread(target=model.serve_forever, daemon=True).start()
-        gateway = subprocess.Popen(prefix + ["gateway", "run"], cwd="/tmp")
+        gateway = subprocess.Popen(gateway_command("gateway", "run"), cwd="/tmp")
         try:
             for _ in range(120):
                 assert gateway.poll() is None, "Gateway exited"
                 try:
+                    if VM:
+                        ready = agent_command("python3", "-c",
+                                              "import socket; socket.create_connection(('127.0.0.1',18789),1).close()")
+                        if subprocess.run(ready, stderr=subprocess.DEVNULL).returncode:
+                            time.sleep(1)
+                            continue
                     with socket.create_connection(("127.0.0.1", 18789), timeout=1):
                         break
                 except OSError:
                     time.sleep(0.5)
-            result = subprocess.run(prefix + ["agent", "--agent", "main", "--message", "Check the cameras",
-                                              "--timeout", "160"], timeout=200, cwd="/tmp",
+            result = subprocess.run(gateway_command("agent", "--agent", "main", "--message", "Check the cameras",
+                                              "--timeout", "160"), timeout=200, cwd="/tmp",
                                     text=True, stdout=subprocess.PIPE)
             print("Initial CLI exit", result.returncode, result.stdout[-500:])
             # A fast denial can resume the parent before the other workers finish.

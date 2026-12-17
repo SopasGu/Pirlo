@@ -10,9 +10,26 @@ This prototype implements the grant lifecycle for a test client, optional [OpenC
 
 The workflow supplies Node 24, the pinned sandbox image, a fresh mTLS gateway, a temporary SQLite database and random credentials. The controller uses Node's built-in TypeScript support and SQLite. The workflow installs TypeScript and Node declarations for type checking only. No home network, real camera, model or repository secret is required.
 
+## Owner identity
+
+The controller has two mutually exclusive owner modes. Choose one at startup. In both modes the client API uses bearer credentials on `127.0.0.1:18767` after recovery.
+
+- **Local lab** uses a random 32-byte hex `PIRLO_OWNER_TOKEN`. The browser prompts for it and keeps it in memory until lock or reload.
+- **Trusted proxy** omits `PIRLO_OWNER_TOKEN` entirely. Set all three values below. A missing value or a mixture of modes stops startup. In this mode the TCP listener serves workers only. An authenticated browser can open a grant link without pasting a token.
+
+| Setting | Purpose |
+| --- | --- |
+| `PIRLO_OWNER_SOCKET` | Absolute Unix socket path in an existing private directory owned by the controller, such as `/run/pirlo/owner.sock` under a mode 0700 directory. |
+| `PIRLO_OWNER_LOGIN` | Exact ASCII login of the single allowed owner, such as `owner@example.test`. |
+| `PIRLO_OWNER_ORIGIN` | Canonical HTTPS origin without a trailing slash or path. Set this on the plugin as well so review links point to the right host. |
+
+The intended proxy is [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with an HTTPS listener and a Unix socket backend. Pirlo checks the login on every socket request. It expects [Serve’s Unix proxy headers](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/serve.go), including `Host: localhost`, the original `X-Forwarded-Host` and an HTTPS `X-Forwarded-Proto`. API calls require a custom same-origin request header. Writes also require an exact Origin match. Serve must strip user-supplied identity headers. Anyone with access to the socket can impersonate the owner, so the proxy, controller account and host administrator are trusted. Never expose the socket to a worker or a shared group.
+
+The [VM lab](../tests/vm/README.md) uses a certificate-backed test proxy. Real Serve, tailnet policy and device identity still require separate validation.
+
 ## API contract
 
-The lab starts `node controller/server.ts` with `PIRLO_DB` and distinct random 32-byte hex values for `PIRLO_OWNER_TOKEN` and `PIRLO_CLIENT_TOKEN`. It listens on `127.0.0.1:18767` after recovery. Use a bearer token on every request. POST bodies must be JSON objects with the exact supported fields, up to 4096 bytes. These tokens are a test substitute for the planned owner authentication and client enrollment.
+Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configuration and a distinct random 32-byte hex `PIRLO_CLIENT_TOKEN`. POST bodies must be JSON objects with the exact supported fields, up to 4096 bytes.
 
 | Caller | HTTP request | Behavior |
 | --- | --- | --- |

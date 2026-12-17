@@ -20,12 +20,12 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S0.3 Console identity.** Expose a test page on `pirlo-control` with Tailscale Serve.
   **Pass:** Pirlo accepts the configured owner's verified identity, rejects another tailnet user, and refuses direct requests that supply their own identity headers.
-  *Result:*
+  *Result:* Partial. The [isolated browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50107412694) used a certificate-backed test proxy on a private Unix socket. The owner opened and reloaded a request without entering a token. Missing identity, a forged login, a different owner, a mismatched host and a foreign origin were rejected. The [controller checks](https://github.com/SopasGu/Pirlo/actions/runs/50107205759) also rejected mixed authentication modes and duplicate identity headers. A live Serve test with two tailnet identities is still required.
 
 - [ ] **S0.4 Two-machine boundary.** For remote acceptance, use two disposable machines with a private route. Repeat on isolated LXD VMs for staged hardware after the hardware gate.
   **Pass:** Docker runs on `pirlo-control`. The agent VM reaches Pirlo's client interface without direct access to the mock or real Protect service, the vault, or gateway administration. Verify the boundary in both deployments.
   **Fallback:** if two hosted tasks cannot provide that boundary, use a private pair of Linux VMs. Record single-host results separately.
-  *Result:*
+  *Result:* Partial. The [restricted KVM guest](https://github.com/SopasGu/Pirlo/actions/runs/50107412694) ran OpenClaw under a separate kernel with no shared directory. The guest reached the worker API but could not reach the owner proxy, mock camera or OpenShell management listener. It lacked the Docker socket and management credentials. The browser exercised four grant outcomes and the receiver verified the three expected calls. The control VM is also the hypervisor. Independently provisioned hosts and staged hardware remain open.
 
 ## 1. Credential custody
 
@@ -96,7 +96,7 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S3.4 No management credentials.** Review the agent VM's runtime configuration, mounted files, and worker environment for gateway operator credentials.
   **Pass:** Management credentials remain on the control machine. An execution token cannot perform management operations. Repeat S1.2 after provisioning the test credential.
-  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) ran the gateway under a separate Linux user without read access to the controller work directory, mTLS directory or Docker socket. The launcher has no management API. This does not establish two-machine isolation.
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) ran the gateway under a separate Linux user without read access to the controller work directory, mTLS directory or Docker socket. The launcher has no management API. The [nested VM run](https://github.com/SopasGu/Pirlo/actions/runs/50107412694) adds a guest kernel and private forwards. Testing on independently provisioned hosts remains open.
 
 ## 4. OpenClaw client
 

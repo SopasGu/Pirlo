@@ -10,7 +10,7 @@ const assets = new Map([
 ])
 
 // Serve the public shell only. The API authenticates every read and decision.
-export function serveConsole(req: IncomingMessage, res: ServerResponse) {
+export function serveConsole(req: IncomingMessage, res: ServerResponse, verified = false) {
   if (req.method !== "GET") return false
   if (req.url === "/" || req.url === "/console") {
     res.writeHead(302, { Location: "/console/" }).end()
@@ -27,6 +27,9 @@ export function serveConsole(req: IncomingMessage, res: ServerResponse) {
   res.setHeader("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
   res.setHeader("Referrer-Policy", "no-referrer")
   res.setHeader("X-Content-Type-Options", "nosniff")
-  res.end(readFileSync(new URL("../console/" + asset, import.meta.url)))
+  const contents = readFileSync(new URL("../console/" + asset, import.meta.url))
+  res.end(verified && asset === "index.html"
+    ? contents.toString().replace('<html lang="en">', '<html lang="en" data-owner="serve">')
+    : contents)
   return true
 }

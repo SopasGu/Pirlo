@@ -15,6 +15,10 @@ const tools = {
 }
 
 const run = promisify(execFile)
+const ownerOrigin = process.env.PIRLO_OWNER_ORIGIN ?? "http://127.0.0.1:18767"
+if (ownerOrigin !== "http://127.0.0.1:18767" &&
+    (new URL(ownerOrigin).protocol !== "https:" || new URL(ownerOrigin).origin !== ownerOrigin))
+  throw new Error("Expected a canonical HTTPS owner origin")
 
 // Only the lab's existing parent chat may receive links. Nothing in the tool
 // arguments selects a recipient, destination, command or approval decision.
@@ -31,7 +35,7 @@ export function reviewLinks(api, execute = run) {
     if (!child || grant.state !== "requested" || child.sent === grant.id) return
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(grant.id)) throw new Error("Invalid Pirlo request ID")
     const worker = ctx.agentId === "front" ? "Front Door Checker" : "Camera Status"
-    const url = "http://127.0.0.1:18767/console/#grant/" + grant.id
+    const url = ownerOrigin + "/console/#grant/" + grant.id
     const message = worker + " requested access for 2 min. [Review #" + grant.id.slice(-6) + " in Pirlo](" + url + ")"
     child.sent = grant.id
     try {

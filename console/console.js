@@ -4,6 +4,7 @@ const $ = selector => document.querySelector(selector)
 const main = $("#main")
 const modal = $("dialog")
 const preview = typeof sampleApi === "function"
+const serve = document.documentElement.dataset.owner === "serve"
 const paths = {
   back: '<path d="M19 12H5m7-7-7 7 7 7"/>',
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
@@ -49,7 +50,8 @@ async function api(path, payload) {
   if (preview) return sampleApi(path, payload)
   const response = await fetch("/v1/" + path, {
     method: payload ? "POST" : "GET", cache: "no-store", redirect: "error",
-    headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    headers: { ...(serve ? { "X-Pirlo-Console": "1" } : { Authorization: "Bearer " + key }),
+      "Content-Type": "application/json" },
     body: payload && JSON.stringify(payload), signal: AbortSignal.timeout(8000),
   })
   if (!response.ok) throw new Error(String(response.status))
@@ -65,6 +67,13 @@ function lock(error = "") {
   modal.close()
   modal.innerHTML = ""
   $("#lock").hidden = $("#back").hidden = $("#footer").hidden = $("#notice").hidden = true
+  if (serve) {
+    document.title = "Pirlo"
+    main.innerHTML = `<form class="panel signin"><h1>${error ? "Access unavailable" : "Console hidden"}</h1>
+      <p>${error ? escapeText(error) : "Pirlo will check your identity when you reopen."}</p>
+      <button class="primary">${error ? "Try again" : "Show console"}</button></form>`
+    return
+  }
   document.title = "Unlock · Pirlo"
   main.innerHTML = `<form class="panel signin">
     <span class="glyph">${icon("vault")}</span>
@@ -111,7 +120,7 @@ async function sync(force = false, afterDecision = false) {
     tick()
   } catch (error) {
     if (current !== generation) return
-    if (["401", "403"].includes(error.message)) return lock("A valid owner token is required.")
+    if (["401", "403"].includes(error.message)) return lock(serve ? "Your device needs the configured owner identity." : "A valid owner token is required.")
     if (!data) return lock("Unable to reach Pirlo. Try again.")
     lastSuccess = 0
     status()
@@ -367,6 +376,10 @@ async function decide(action, g) {
 
 document.addEventListener("submit", event => {
   event.preventDefault()
+  if (serve) {
+    key = "serve"
+    return sync(true)
+  }
   key = $("#token").value.trim()
   $("#token").value = ""
   if (key) sync(true)
@@ -400,8 +413,12 @@ window.addEventListener("hashchange", () => {
   main.focus({preventScroll:true})
 })
 window.addEventListener("pagehide", () => { if (!preview) lock() })
-if (preview) {
-  key = "preview"
+if (preview || serve) {
+  if (serve) {
+    $("#lock").title = "Hide console"
+    $("#lock").setAttribute("aria-label", "Hide console")
+  }
+  key = serve ? "serve" : "preview"
   sync(true)
 } else lock()
 setInterval(tick,1000)
