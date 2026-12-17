@@ -18,23 +18,24 @@ const run = promisify(execFile)
 
 // Only the lab's existing parent chat may receive links. Nothing in the tool
 // arguments selects a recipient, destination, command or approval decision.
-function reviewLinks(api) {
+export function reviewLinks(api, execute = run) {
   const children = new Map()
   api.on("subagent_spawned", (event, ctx) => {
-    if (ctx.requesterSessionKey === "agent:main:main")
-      children.set(event.childSessionKey, { parent: ctx.requesterSessionKey })
+    const key = event.childSessionKey
+    if (ctx.requesterSessionKey !== "agent:main:main") children.delete(key)
+    else if (!children.has(key)) children.set(key, { parent: ctx.requesterSessionKey })
   })
-  api.on("subagent_ended", event => children.delete(event.childSessionKey))
+  api.on("subagent_ended", event => { children.delete(event.targetSessionKey) })
   return async (ctx, grant) => {
     const child = children.get(ctx.sessionKey)
     if (!child || grant.state !== "requested" || child.sent === grant.id) return
-    if (!/^[a-f0-9-]{36}$/.test(grant.id)) throw new Error("Invalid Pirlo request ID")
+    if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(grant.id)) throw new Error("Invalid Pirlo request ID")
     const worker = ctx.agentId === "front" ? "Front Door Checker" : "Camera Status"
     const url = "http://127.0.0.1:18767/console/#grant/" + grant.id
-    const message = worker + " requested access for 2 min. [Review in Pirlo](" + url + ")"
+    const message = worker + " requested access for 2 min. [Review #" + grant.id.slice(-6) + " in Pirlo](" + url + ")"
     child.sent = grant.id
     try {
-      await run("openclaw", ["gateway", "call", "chat.inject", "--params",
+      await execute("openclaw", ["gateway", "call", "chat.inject", "--params",
         JSON.stringify({ sessionKey: child.parent, message }), "--json"], { timeout: 15000 })
     } catch {
       child.sent = undefined
@@ -112,10 +113,6 @@ export default {
   name: "Pirlo",
   register(api) {
     const notify = reviewLinks(api)
-    api.on("before_tool_call", (event, ctx) => {
-      if (event.toolName.startsWith("pirlo_"))
-        console.log("PIRLO hook", event.toolName, ctx.agentId, ctx.sessionKey)
-    })
     for (const name of Object.keys(tools)) api.registerTool(ctx => tool(ctx, name, notify), { name })
   },
 }

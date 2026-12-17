@@ -23,6 +23,8 @@ BIN = Path("/tmp/openclaw-runtime/node_modules/.bin/openclaw")
 TOOLS = ["pirlo_list_access", "pirlo_request_access", "pirlo_access_status",
          "pirlo_execute", "pirlo_release_access"]
 ROLES = ["front", "status"]
+JOBS = ROLES * 2
+SUMMARY = "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied separate_request_timed_out"
 TOKENS = {role: secrets.token_hex(32) for role in ROLES}
 RESULTS = {"front": "snapshot_received", "status": "camera_connected"}
 PARENT_DENY = [
@@ -54,7 +56,7 @@ def config():
             "baseUrl": "http://127.0.0.1:18890/v1", "api": "openai-completions",
             "apiKey": "synthetic", "models": [model]}}},
         "agents": {"defaults": {"model": {"primary": "fixture/script"}, "skipBootstrap": True,
-                                "timeoutSeconds": 180, "memorySearch": {"enabled": False}},
+                                "timeoutSeconds": 240, "memorySearch": {"enabled": False}},
                    "list": [parent, *workers]},
     }
 
@@ -76,14 +78,19 @@ def respond(request, combined):
         if combined:
             # Concurrent completions may generate another parent wake.
             return "NO_REPLY"
-        if all("RESULT_" + r + " " + RESULTS[r] in prompt for r in ROLES) and "RESULT_denied" in prompt:
-            return "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied"
+        if (all("RESULT_" + r + " " + RESULTS[r] in prompt for r in ROLES)
+                and "RESULT_denied" in prompt and "RESULT_timed_out" in prompt):
+            return SUMMARY
         if "sessions_spawn" not in calls and "RESULT_" not in prompt:
             return [("sessions_spawn", {"agentId": r, "task": f"WORKER_{r} job {i}", "mode": "run"})
-                    for i, r in enumerate([*ROLES, "front"])]
+                    for i, r in enumerate(JOBS)]
         assert "nothing_pending" not in str(results[-1:])
         return [("sessions_yield", {})]
     assert set(names) == set(TOOLS)
+    if calls == TOOLS[:3] + [TOOLS[2]]:
+        assert "timed_out" in str(results[-1])
+        print("PASS: second status poll observed an unanswered request time out")
+        return "RESULT_timed_out"
     assert calls == TOOLS[:len(calls)], calls
     if not calls:
         return [(TOOLS[0], {})]
@@ -92,6 +99,8 @@ def respond(request, combined):
         return [(TOOLS[1], {})]
     grant = re.search(r"[a-f0-9-]{36}", str(results[1]))[0]
     if len(calls) == 3:
+        if "requested" in str(results[-1]):
+            return [(TOOLS[2], {"grantId": grant})]
         if "denied" in str(results[-1]):
             return "RESULT_denied"
         assert "active" in str(results[-1])
@@ -140,15 +149,15 @@ class Model(BaseHTTPRequestHandler):
 def authorize(cancel):
     for _ in range(360):
         pending = api("grants", token=OWNER)
-        if len(pending) >= 3:
+        if len(pending) >= len(JOBS):
             break
         if cancel.wait(0.25):
             return []
-    assert len(pending) == 3
-    assert Counter(g["asserted"]["agent"] for g in pending) == Counter([*ROLES, "front"])
-    assert len({g["sandbox"] for g in pending}) == 3
-    assert len({g["client"] for g in pending}) == 3
+    assert Counter(g["asserted"]["agent"] for g in pending) == Counter(JOBS)
+    assert len({g["sandbox"] for g in pending}) == len(JOBS)
+    assert len({g["client"] for g in pending}) == len(JOBS)
     denied = next(g for g in pending if g["asserted"]["agent"] == "front")
+    ignored = next(g for g in pending if g["asserted"]["agent"] == "status")
     for g in pending:
         role = g["asserted"]["agent"]
         assert g["state"] == "requested" and g["scope"]["operation"] == role
@@ -177,19 +186,23 @@ def authorize(cancel):
     else:
         raise AssertionError("Missing Pirlo links in OpenClaw parent history")
     assert all(api("grants/" + g["id"], token=OWNER)["state"] == "requested" for g in pending)
-    print("PASS: all three requests stayed pending after posting links to the parent")
-    requests = [{"id": g["id"], "role": g["asserted"]["agent"], "deny": g is denied} for g in pending]
+    print("PASS: all four requests stayed pending after posting links to the parent")
+    requests = [{"id": g["id"], "role": g["asserted"]["agent"],
+                 "action": "deny" if g is denied else "ignore" if g is ignored else "approve"} for g in pending]
     subprocess.run(["node", str(Path(__file__).with_name("owner.cjs"))],
                    input=json.dumps({"owner": OWNER, "gateway": GATEWAY_TOKEN, "requests": requests}),
-                   text=True, timeout=55, check=True)
+                   text=True, timeout=165, check=True)
     events = api("activity", token=OWNER)
     for g in pending:
-        if g is not denied:
+        if g is not denied and g is not ignored:
             approved = next(e for e in events if e["grant_id"] == g["id"] and e["state"] == "approved")
             saved = api("grants/" + g["id"], token=OWNER)
-            assert saved["deadline"] - approved["at"] == 90_000
-    print("PASS: mobile owner narrowed two requests and denied a third")
-    return pending, denied
+            expected = 90_000 if g["asserted"]["agent"] == "front" else 120_000
+            assert saved["deadline"] - approved["at"] == expected
+    api("grants/" + ignored["id"] + "/decision",
+        {"decision": "approve", "revision": ignored["revision"]}, OWNER, 409)
+    print("PASS: default approval, shorter approval, denial and rejection of late approval")
+    return pending, {denied["id"]: "denied", ignored["id"]: "timed_out"}
 
 
 def agent_file(name, content):
@@ -215,10 +228,10 @@ def run(work, server, status, front):
                 delegate(owner)
             finally:
                 cancel.set()
-            grants, denied = owner.result()
+            grants, refused = owner.result()
         for g in grants:
-            if g is denied:
-                assert api("grants/" + g["id"], token=OWNER)["state"] == "denied"
+            if g["id"] in refused:
+                assert api("grants/" + g["id"], token=OWNER)["state"] == refused[g["id"]]
             else:
                 assert wait(g, "closed", OWNER)["reason"] == "released"
             role = g["asserted"]["agent"]
@@ -226,8 +239,8 @@ def run(work, server, status, front):
             session = hmac.digest(token.encode(), g["asserted"]["task"].encode(), "sha256").hex()
             api("grants/" + g["id"] + "/execute", {}, token, 409, session)
             events = [e["state"] for e in api("activity", token=OWNER) if e["grant_id"] == g["id"]]
-            if g is denied:
-                assert events == ["requested", "denied"]
+            if g["id"] in refused:
+                assert events == ["requested", refused[g["id"]]]
             else:
                 assert events == ["requested", "approved", "provisioning", "active", "executed", "closing", "closed"]
         assert_removed(*grants)
@@ -236,8 +249,8 @@ def run(work, server, status, front):
         print("PASS: both authorized workers used only their assigned routes and released both grants")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             report.write("### OpenClaw 2026.12.14 · Pirlo · OpenShell 0.1.12\n\n"
-                         "Three child sessions requested access. A mobile Chromium owner followed OpenClaw review links, shortened two requests "
-                         "and denied the third. The parent received both bounded results and the denial. "
+                         "Mobile Chromium opened four OpenClaw dashboard links. One request was approved as requested, "
+                         "one shortened, one denied and one left to expire. The parent received all four outcomes. "
                          "The mock received exactly one inventory read, preset move and snapshot. "
                          "Both sandboxes were removed. One hosted VM, scripted model, synthetic data.\n")
 
@@ -280,15 +293,14 @@ def delegate(owner):
             # A fast denial can resume the parent before the other workers finish.
             # Keep the gateway alive across a second yield even if the CLI returns.
             assert result.returncode in (0, 75)
-            for _ in range(180):
+            for _ in range(390):
                 if owner.done():
                     owner.result()
                 if model.errors or model.combined.wait(0.5):
                     break
             assert not model.errors and model.combined.is_set()
             history = parent_history()
-            summary = "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied"
-            assert history.count(summary) == 1
+            assert history.count(SUMMARY) == 1
             print("PASS: one combined reply persisted in the OpenClaw parent session")
         finally:
             gateway.terminate()

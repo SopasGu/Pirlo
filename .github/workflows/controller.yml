@@ -24,5 +24,5 @@ jobs:
           "$RUNNER_TEMP/check/node_modules/.bin/tsc" --noEmit --strict --erasableSyntaxOnly \
             --allowImportingTsExtensions --target es2023 --module nodenext \
             --typeRoots "$RUNNER_TEMP/check/node_modules/@types" --types node controller/*.ts
-      - name: Test SQLite lifecycle and recovery
-        run: node --test controller/*.test.ts
+      - name: Test controller lifecycle, recovery and approval links
+        run: node --test controller/*.test.ts tests/openclaw/*.test.mjs
