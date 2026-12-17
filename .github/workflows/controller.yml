@@ -28,3 +28,5 @@ jobs:
             --typeRoots "$RUNNER_TEMP/check/node_modules/@types" --types node controller/*.ts
       - name: Test controller lifecycle, recovery and approval links
         run: node --test controller/*.test.ts tests/openclaw/*.test.mjs
+      - name: Check OpenClaw lab reporting
+        run: python3 -m unittest discover -s tests/openclaw -p '*_test.py'

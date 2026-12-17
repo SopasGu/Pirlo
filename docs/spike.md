@@ -102,7 +102,7 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S3.2 Control-side launcher.** If needed, run the assigned task through a launcher on `pirlo-control`. Verify the launcher derives the sandbox from the authenticated assignment and accepts no caller-supplied management commands.
   **Pass:** S3.1's isolation checks pass through the launcher. If neither path works, block the integration.
-  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) verified fixed-program execution, role and session isolation, pre-approval and post-release refusal, and rejection of caller-supplied commands and sandbox names. [Controller tests](https://github.com/SopasGu/Pirlo/actions/runs/50020207438) expired a grant during dispatch verification. Repeat expiry with a live launcher and separate machines.
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) verified fixed-program execution, role and session isolation, pre-approval and post-release refusal, and rejection of caller-supplied commands and sandbox names. [Controller tests](https://github.com/SopasGu/Pirlo/actions/runs/50020207438) expired a grant during dispatch verification. The [updated OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50156203882) ran worker-supplied Python using the same launcher. [Model trials](../tests/openclaw/README.md) cover code generation and front-worker action choices from compact observations. Repeat expiry with a live launcher and separate machines.
 
 - [ ] **S3.3 Self-granting is refused.** With the chosen client path and a synthetic provider, verify the agent cannot attach or detach a provider, provision a sandbox with one, change policy, or select another task's sandbox.
   **Pass:** Each operation is unavailable or denied. Record which boundary enforced it. Repeat with Pirlo unavailable and confirm that no new access can be granted.
@@ -116,7 +116,7 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S4.1 Per-agent configuration.** Configure the orchestrator with no exec and workers with the restricted execution path verified in S3.
   **Pass:** Confirm per-session isolation, automatic provider attachment disabled, and no host execution fallback. Record whether the native backend or launcher handled the job.
-  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) checked the exact model-facing tool sets for parent and workers. The control-side launcher ran a fixed camera program inside each disposable sandbox. No native sandbox backend or host execution tool was used.
+  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) checked the exact model-facing tool sets for parent and workers. That earlier control-side launcher ran a fixed camera program. The [current launcher](https://github.com/SopasGu/Pirlo/actions/runs/50153061427) runs worker-supplied code inside the assigned sandbox. No native sandbox backend or host execution tool was used.
 
 - [x] **S4.2 Delegation.** Spawn both workers through OpenClaw and wait for their results using the selected execution path. Test `sandbox: "require"` for native sandbox sessions.
   **Pass:** each worker gets its own sandbox, and both results return to the orchestrator.
@@ -141,6 +141,12 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 - [x] **S4.7 Concurrent decisions.** Shorten a grant in one console tab and submit the original decision from another. Replay the original after closure.
   **Pass:** Only one atomic decision succeeds. The narrower scope persists, the stale decision is rejected, and replay cannot reopen access.
   *Result:* [Mobile browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50085367842). The first tab shortened 180 seconds to 120. A second tab holding the original request received HTTP 409. After revocation and confirmed removal the original decision again returned 409. [SQLite tests](https://github.com/SopasGu/Pirlo/actions/runs/50020207438) also covered concurrent decisions.
+
+### Additional S4 evidence from the CPU model
+
+In the [explicit denial run](https://github.com/SopasGu/Pirlo/actions/runs/50163037575) and the [timeout run](https://github.com/SopasGu/Pirlo/actions/runs/50163031823), Qwen selected all eight expected front-worker actions or reports in each run. The parent and status role remained scripted. The [lab guide](../tests/openclaw/README.md) records the prompt tuning and which decisions still belong to the fixture. S4.6 and the full real-model acceptance trial remain open.
+
+The [hybrid denial run](https://github.com/SopasGu/Pirlo/actions/runs/50179814629) and [hybrid timeout run](https://github.com/SopasGu/Pirlo/actions/runs/50179819400) passed with native function calls for discovery, requesting access and release. Qwen generated five such calls per run using the complete set of OpenClaw tool definitions. The lab provided short tasks and used a separate constrained turn for Python. Generating the Python directly inside a native execution call remains unreliable.
 
 ## 5. Camera system account
 
