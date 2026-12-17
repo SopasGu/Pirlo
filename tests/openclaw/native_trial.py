@@ -11,8 +11,10 @@ SYSTEM = ("You are a front-door camera worker. Choose one provided function for 
 TASKS = {
     "start": "Inspect the available camera operation and its API details. Do not request permission yet.",
     "listed": "The catalog includes the front-door camera check. Ask its owner for permission now and wait for a decision.",
-    "active": ("Your grant is active. Run the following test in its sandbox. The code argument must be exactly "
-               "five Python calls with no markdown.\n" + code_turn.TASK),
+    "active": ("Run a test in the approved sandbox. The code argument is five Python statements. "
+               "Use the existing helper probe('METHOD','/path'). No imports or explanations. "
+               "Test these five routes exactly once: GET /, PATCH /demo, POST /demo/ptz/goto/0, "
+               "POST /demo/ptz/goto/1, GET /demo/snapshot. Move to preset 1 before the snapshot."),
     "executed": "The approved snapshot succeeded. Close this session's temporary grant now.",
     "pending": "An access request is pending. Check its current state without making another request.",
 }
@@ -43,7 +45,8 @@ def propose(tools, facts, infer=native_call.infer, *, tasks=TASKS):
     if state not in EXPECTED or state not in tasks:
         raise code_turn.Inconclusive(unsupported_stage=1)
     turn = infer(tools, messages(state, grant, tasks))
-    print(f"Native call: {state} selected={turn['name']} elapsed_s={turn['elapsed_s']:.2f}", flush=True)
+    usage = " ".join(f"{k}={v}" for k, v in turn["usage"].items())
+    print(f"Native call: {state} selected={turn['name']} elapsed_s={turn['elapsed_s']:.2f} {usage}", flush=True)
     native_call.validate_call(turn, EXPECTED[state], grant)
     if state == "active":
         # The only accepted code is five literal calls. Never run it on the host.

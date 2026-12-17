@@ -187,6 +187,11 @@ class InferTest(unittest.TestCase):
 
         self.assertEqual(self.reason(send=refuse), "model_error")
         self.assertEqual(attempts, [1])
+
+        def timed_out(*args):
+            raise TimeoutError(SECRET)
+
+        self.assertEqual(self.reason(send=timed_out), "over_time")
         late = transport(completion([call("pirlo_list_access", "{}")]))[0]
         self.assertEqual(self.reason(send=late, clock=iter([0.0, 46.0]).__next__), "over_time")
 

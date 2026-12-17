@@ -1,7 +1,7 @@
 """Derive a bounded observation from OpenClaw history before asking the front worker.
 
-No raw history, grant IDs, code or tool output goes to the selector. The test
-oracle checks the model's answer after inference, before any tool dispatch.
+The compact selector gets only an observation. The native variant also sends
+the bound ID for grant-specific tasks. Both check the reply before dispatch.
 """
 import json
 import re

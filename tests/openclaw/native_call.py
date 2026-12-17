@@ -13,7 +13,7 @@ import time
 from code_turn import MODEL_ALIAS, MODEL_URL, Inconclusive, post
 
 TIMEOUT_S = 45
-MAX_TOKENS = 1024
+MAX_TOKENS = 192  # One function envelope, a UUID and five short probe calls.
 CODE_LIMIT = 8192  # UTF-16 code units, as in openclaw/index.js and the controller.
 ARGUMENTS = {
     "pirlo_list_access": (),
@@ -162,6 +162,8 @@ def infer(tools, messages, send=native_post, timeout=TIMEOUT_S, url=MODEL_URL, c
     started = clock()
     try:
         response = send(url, payload(tools, messages), timeout)
+    except TimeoutError:
+        raise Inconclusive(over_time=1) from None
     except Exception:
         raise Inconclusive(model_error=1) from None
     elapsed = clock() - started

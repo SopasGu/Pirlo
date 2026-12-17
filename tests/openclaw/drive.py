@@ -474,7 +474,8 @@ def run(work, server, status, front):
                       "the parent and status workers, and rejected wrong choices before dispatch. Synthetic data.\n")
         if NATIVE:
             models = ("Qwen returned six native tool calls from the five OpenClaw schemas, including "
-                      "grant IDs and the approved worker's five probes. The fixture supplied stage-specific "
+                      "the grant ID copied from the task and the approved worker's five probes. "
+                      "The fixture supplied stage-specific "
                       "tasks and a fixed Python helper. Two final reports used compact choices. "
                       "The parent and status workers remained scripted. Synthetic data.\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
