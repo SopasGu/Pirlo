@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#7696ac"/><stop offset="1" stop-color="#d3e7ed"/></linearGradient>
+    <linearGradient id="door" x2=".15" y2="1"><stop stop-color="#59201f"/><stop offset="1" stop-color="#98453a"/></linearGradient>
+    <linearGradient id="floor" x2=".6" y2="1"><stop stop-color="#96918b"/><stop offset="1" stop-color="#d2c8bb"/></linearGradient>
+    <pattern id="siding" width="640" height="21" patternUnits="userSpaceOnUse">
+      <path fill="#cdcabc" d="M0 0h640v21H0z"/><path stroke="#a19c94" stroke-width="2" d="M0 1h640"/><path stroke="#eee9dd" d="M0 3h640"/>
+    </pattern>
+    <pattern id="mat" width="5" height="5" patternUnits="userSpaceOnUse"><path fill="#4b4844" d="M0 0h5v5H0z"/><path fill="#373431" d="M0 0h3v3H0z"/></pattern>
+    <g id="panel"><rect width="72" height="74" fill="#80362c" stroke="#552421" stroke-width="3"/><rect x="5" y="5" width="62" height="64" fill="url(#door)" stroke="#c2705b"/></g>
+    <g id="window"><rect width="54" height="218" fill="url(#sky)" stroke="#f9f5e6" stroke-width="9"/><path d="M0 54h54M0 108h54M0 162h54M27 0v218" stroke="#eee9de" stroke-width="4"/></g>
+  </defs>
+  <path fill="url(#siding)" d="M0 0h640v360H0z"/>
+  <path fill="url(#floor)" d="M0 232h640v128H0z"/>
+  <path d="M0 288h640M156 232L70 360M478 232l89 128" stroke="#918b82" stroke-width="2"/>
+  <rect x="130" y="-42" width="380" height="277" fill="#a19c90"/>
+  <rect x="136" y="-39" width="368" height="267" fill="#faf8ef"/>
+  <use href="#window" x="148" y="1"/><use href="#window" x="438" y="1"/>
+  <rect x="216" y="-48" width="208" height="273" fill="url(#door)" stroke="#372723" stroke-width="5"/>
+  <use href="#panel" x="236" y="122"/><use href="#panel" x="332" y="122"/>
+  <use href="#panel" x="236" y="4"/><use href="#panel" x="332" y="4"/>
+  <path d="M207 226h226l9 10H198z" fill="#565353"/>
+  <rect x="396" y="82" width="17" height="37" rx="7" fill="#49352b"/>
+  <circle cx="405" cy="91" r="5" fill="#dbc498"/><path d="M405 107h-32" stroke="#cfac72" stroke-linecap="round" stroke-width="8"/>
+  <path d="M199 242h242l30 65H169z" fill="url(#mat)" stroke="#373431" stroke-width="4"/>
+  <!-- The CI renderer toggles only this group for a paired test. -->
+  <g id="parcel">
+    <path d="M245 284l103 11 65-19-27-27z" fill="#201d19" opacity=".45"/>
+    <path d="M246 200l105 9v84l-105-11z" fill="#bb854a"/>
+    <path d="M351 209l43-24v81l-43 27z" fill="#8f5d31"/>
+    <path d="M246 200l47-22 101 7-43 24z" fill="#e7bd7f"/>
+    <path d="M339 181l13 1-45 23-13-1z" fill="#f3dba3"/>
+    <path d="M294 204l13 1v38l-13-2z" fill="#d6ac73"/>
+    <path d="M312 223l30 3v25l-30-3z" fill="#faf7ee"/>
+    <path d="M316 229l20 2m-20 3 14 1m-14 5 22 2" stroke="#746f62" stroke-width="2"/>
+  </g>
+</svg>

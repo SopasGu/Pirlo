@@ -58,6 +58,10 @@ done
 openshell gateway add https://127.0.0.1:17670 --local --name pirlo
 openshell status
 export PIRLO_IMAGE='python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
+if [[ ${PIRLO_VISION:-} == 1 ]]; then
+    python3 -u ../vision/lab.py "$work"
+    exit 0
+fi
 if [[ ${PIRLO_OPENCLAW:-} == 1 || ${PIRLO_CONSOLE:-} == 1 ]]; then
     if [[ -n ${PIRLO_VM:-} ]]; then
         openssl req -new -newkey rsa:2048 -nodes -subj /CN=owner@example.test \
