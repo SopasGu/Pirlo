@@ -80,7 +80,7 @@ async function exec(name: string, code: string) {
   const stdout = await new Promise<string>(resolve => execFile("openshell", args, {
     env: { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR }, timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 1 << 20,
   }, (_error, out) => resolve(String(out ?? ""))))
-  // The code can write to the real stdout too, but a forged line only misleads that same worker.
+  // The worker can write to stdout directly. Even the exit status saved in activity is self-reported.
   const line = stdout.split("\n").reverse().find(line => line.trimStart().startsWith(marker))
   try {
     const result = JSON.parse(line!.trimStart().slice(marker.length))

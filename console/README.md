@@ -1,6 +1,6 @@
 # Pirlo owner console
 
-Open a request link to see the agent, the permission it needs and the requested duration. Once you’re signed in, **Approve** and **Deny** each take one tap. The request uses the controller’s stored operation. The agent’s stated purpose appears separately under **See details**.
+Open a request link to see the agent, the permission it needs and the requested duration. Once you’re signed in, **Approve** and **Deny** each take one tap. The card shows the operation’s description from the grant’s saved scope, so it reads the same for any service. The agent’s stated purpose appears separately under **See details**. If the console cannot read the scope, it says so and offers only **Deny**.
 
 <img src="../docs/approvals.png" width="320" alt="Two mobile requests with durations and Approve and Deny buttons"> <img src="../docs/console.png" width="320" alt="Pirlo home with five navigation tiles">
 
@@ -20,8 +20,8 @@ In the local token lab, the controller serves the console on loopback. Enter the
 
 | View | What the owner can do |
 | --- | --- |
-| Approvals | Approve or deny a request. Expand details to shorten access or inspect the purpose and result. Technical details include the destination, allowed routes, task, sandbox and revision. |
-| Vault | Review the synthetic Home Protect provider and its two allowed operations. The console never reads the provider key. |
+| Approvals | Approve or deny a request. Expand details to shorten access or inspect the purpose and result. Technical details include the destination, OpenShell provider and allowed routes from the saved policy, plus the task, sandbox and revision. |
+| Vault | Review the configured service (the synthetic Home Protect provider by default) and its operations. The console never reads the provider key. |
 | Agents | See configured OpenClaw roles and client-reported agents, then open their grant history. |
 | Active access | Check the scheduled close, confirm revocation and follow cleanup to verified removal. |
 | Activity | Filter decisions and access events, then open the matching grant record. |
@@ -30,7 +30,7 @@ The browser refreshes the authenticated snapshot every five seconds while visibl
 
 ## What the tests cover
 
-Chromium and WebKit exercise the offline sample at widths from 320 to 1280 pixels. Both pending requests fit on the 390 × 844 test screen with their action buttons visible. A separate mobile Chromium test uses the actual TypeScript controller, SQLite, OpenShell and simulated HTTPS camera. It opens a grant link, checks owner authentication, races two browser tabs, shortens one grant, denies another, exercises the approved operation, temporarily takes the CLI offline at revocation and checks that cleanup succeeds after recovery. No real camera credentials, screenshots of token entry, Playwright traces or browser profiles are uploaded.
+Chromium and WebKit exercise the offline sample at widths from 320 to 1280 pixels. Both pending requests fit on the 390 × 844 test screen with their action buttons visible. A request for a different service, provider and operation (`tests/console/alternate.yaml`, built with the controller's own loader) must show its own description, destination and routes as escaped text. Unreadable scopes must show no Approve button. A separate mobile Chromium test uses the actual TypeScript controller, SQLite, OpenShell and simulated HTTPS camera. It opens a grant link, checks owner authentication, races two browser tabs, shortens one grant, denies another, exercises the approved operation, temporarily takes the CLI offline at revocation and checks that cleanup succeeds after recovery. No real camera credentials, screenshots of token entry, Playwright traces or browser profiles are uploaded.
 
 The console is still a single-owner lab prototype. Vault and agent registration are read-only. The active provider is defined by the lab catalog, with no live credential health check. The [OpenClaw integration](../openclaw/README.md) also exercises the handoff from rendered chat links to mobile browser decisions. The VM test uses a simulated identity proxy. Real Tailscale owner identity and physical device testing remain open.
 

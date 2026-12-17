@@ -29,7 +29,7 @@ The [VM lab](../tests/vm/README.md) uses a certificate-backed test proxy. Real S
 
 ## API contract
 
-Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configuration and a distinct random 32-byte hex `PIRLO_CLIENT_TOKEN`. POST bodies must be JSON objects with the exact supported fields, up to 4096 bytes.
+Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configuration and a distinct random 32-byte hex `PIRLO_CLIENT_TOKEN`. POST bodies must be JSON objects with the exact supported fields, up to 4,096 bytes. The execute route allows up to 49,216 bytes. That fits 8,192 UTF-16 code units of code even when every character needs a six-byte JSON escape.
 
 | Caller | HTTP request | Behavior |
 | --- | --- | --- |
@@ -41,8 +41,8 @@ Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configurat
 | Owner | `POST /v1/grants/{id}/decision` | Approve for the requested or shorter duration, or deny. The revision must match a pending request. |
 | Owner | `POST /v1/grants/{id}/revoke` | Submit `{}` to revoke. |
 | Client | `POST /v1/grants/{id}/release` | Submit `{}` to finish the task. |
-| Owner | `GET /v1/activity` | Read ordered state transitions with timestamp, grant ID, actor, deadline and closure reason. |
-| Assigned OpenClaw worker | `POST /v1/grants/{id}/execute` | Submit `{"code": "..."}` with up to 8,192 characters of Python. Pirlo runs it in the grant's sandbox and returns `exit`, `output` (the last 4,000 characters) and `truncated`. The activity log records each run and its exit status, not the code. |
+| Owner | `GET /v1/activity` | Read ordered state transitions with timestamp, grant ID, actor, deadline and closure reason, plus `executed` rows with the worker-reported exit status. OpenShell's allow and deny decisions stay out of it. |
+| Assigned OpenClaw worker | `POST /v1/grants/{id}/execute` | Submit `{"code": "..."}` with up to 8,192 UTF-16 code units of Python (an emoji counts as two). Pirlo runs it in the grant's sandbox and returns `exit`, `output` (the last 4,000 characters) and `truncated`. The output and exit status are reported by untrusted code, and the cap applies per call. The activity log records each run with that reported exit status, which Pirlo cannot verify. It omits the code and output. |
 
 The optional `PIRLO_FRONT_TOKEN` and `PIRLO_STATUS_TOKEN` enable the corresponding worker roles. Each must be a distinct random 32-byte hex value. Worker requests also carry an `X-Pirlo-Session` proof. Workers can only request their configured role and operation. Reading, releasing and executing a grant require the original role and session proof. The ordinary lab client cannot execute or access worker grants. The activity log records successful executions as `executed` events, without changing grant state.
 
