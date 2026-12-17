@@ -24,16 +24,11 @@ Pirlo is a general tool. Other agent runtimes could use the same grant protocol.
 
 Imagine asking your home assistant, *“Is there a package at the front door, and are my cameras all online?”* Your assistant splits the job between two helper agents. One needs to point the camera at the door and take a picture. The other only needs to read camera status. Your camera system's API key would let either of them do anything, including change settings. How do you give each helper just enough access?
 
-Pirlo would show you a request like this for each helper.
+Pirlo shows one request per helper. You can decide from the card or open **See details** to review the scope and shorten access.
 
-> **Front-Door Checker wants to use Home Protect**<br>
-> **Purpose** — Check for a delivery<br>
-> **Allowed** — Move the camera to the Front Door preset and fetch snapshots. Either action may repeat in any order. Snapshots show the camera’s current view, even if it moves.<br>
-> **Processing** — Approved local vision model<br>
-> **Returns** — A short answer and capture time<br>
-> **Scheduled close** — Task completion or five minutes, whichever comes first. A controller outage can delay closure.<br>
->
-> **Approve** · **Approve narrower** · **Deny**
+<img src="docs/approvals.png" width="340" alt="Pirlo approvals for Front Door Checker and Camera Status">
+
+The front door worker can move the camera to the preset and fetch snapshots repeatedly in any order. Snapshots show the current view, which can change. The timer starts at approval. A controller outage can delay closure.
 
 You approve both. OpenClaw resumes. The Front-Door Checker gets its snapshot through NVIDIA OpenShell, and the Camera Status worker reads the camera list. Neither can do the other's job, and neither can change a setting. You can end either grant early. The activity history records which worker used which grant, what OpenShell denied, and when revocation was verified.
 
@@ -134,7 +129,7 @@ A Pirlo plugin gives OpenClaw a small set of tools.
 
 The owner talks to an **orchestrator** agent in the OpenClaw dashboard chat. The orchestrator holds no upstream keys and cannot call Pirlo's tools. It delegates to **worker** agents with `sessions_spawn`. Only worker sessions can request access. The plugin submits the request while Pirlo holds the sandbox assignment in reserve. Execution inside that sandbox starts after activation.
 
-When a worker calls `pirlo_request_access`, OpenClaw pauses the task and shows a link to the pending request. The owner signs in to Pirlo independently. Pirlo displays its stored operation, destination, limits, and data flow. The owner can approve, shorten the duration, or deny. A link, chat reply, or client-reported approval carries no authority.
+When a worker calls `pirlo_request_access`, OpenClaw pauses the task and shows a link to the pending request. The owner signs in to Pirlo independently. Pirlo shows the worker, the operation and the requested duration. The owner can tap **Approve** or **Deny** immediately. **See details** reveals the destination, limits and data flow and lets the owner choose a shorter duration. A link, chat reply, or client-reported approval carries no authority.
 
 The plugin correlates the OpenClaw agent, session, and parent task using hook context. Pirlo authenticates the client and checks its own sandbox assignment. It accepts a single owner decision for the current request revision. A stale or replayed decision cannot widen a narrowed grant. OpenClaw resumes only when Pirlo reports the grant active.
 

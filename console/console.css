@@ -24,7 +24,7 @@
 body, h1, h2, h3, p, dl, dd { margin: 0 }
 button, input, select { font: inherit; color: inherit }
 button, summary, a, select { cursor: pointer; touch-action: manipulation }
-button, a { -webkit-tap-highlight-color: transparent }
+button, a, summary { -webkit-tap-highlight-color: transparent }
 button { border: 0; padding: 0; background: none }
 a { color: inherit; text-decoration: none }
 button:active, .tile:active { opacity: .76 }
@@ -97,8 +97,11 @@ small, .meta, .eyebrow { display: block; color: var(--muted); font-size: 14px }
 summary { display: flex; width: fit-content; align-items: center; min-height: 44px; color: var(--accent); font-size: 14px; font-weight: 600; gap: 5px; list-style: none }
 summary::-webkit-details-marker { display: none }
 summary .chevron { width: 15px; height: 15px; transform: rotate(90deg) }
-details[open] .chevron { transform: rotate(-90deg) }
-.terms summary { margin-left: auto }
+details[open] > summary .chevron { transform: rotate(-90deg) }
+details[open] > summary .show, details:not([open]) > summary .hide { display: none }
+.terms > details > summary { margin-left: auto }
+details details { border-top: 1px solid var(--line) }
+details:has(> details) > dl { padding-bottom: 12px }
 .shorten { border-top: 1px solid var(--line); padding: 12px 0 4px; font-size: 14px; font-weight: 600; flex-wrap: wrap }
 select, input { font-size: 16px; background: var(--paper); border-radius: 10px; border: 1px solid #cbd0db; padding: 8px; min-height: 44px; max-width: 100% }
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 12px; font-size: 14px; padding: 15px 0 }

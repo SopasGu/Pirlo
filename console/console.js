@@ -97,8 +97,8 @@ function tick() {
   }
 }
 
-async function sync(force = false) {
-  if (!key || busy) return
+async function sync(force = false, afterDecision = false) {
+  if (!key || (busy && !afterDecision)) return
   const current = ++generation
   try {
     const { now, ...fresh } = await api("console")
@@ -116,6 +116,8 @@ async function sync(force = false) {
     lastSuccess = 0
     status()
     if (force) message("Unable to refresh. Showing the last known state.")
+  } finally {
+    if (afterDecision && current === generation) busy = false
   }
 }
 
@@ -163,7 +165,7 @@ function scopeInfo(g) {
   const output = g.client.startsWith("openclaw/")
     ? (g.scope.operation === "front" ? "Snapshot confirmation only" : "Connectivity result only")
     : g.scope.output
-  return `<details><summary>See details ${icon("chevron")}</summary>
+  return `<details id="scope-${g.id}"><summary><span class="show">See details</span><span class="hide">Hide details</span> ${icon("chevron")}</summary>
     ${requested && presets.length ? `<label class="shorten">Allow for
       <select id="duration-${g.id}">
         <option value="${g.requestedSeconds}">${duration(g.requestedSeconds)} (requested)</option>
@@ -177,6 +179,8 @@ function scopeInfo(g) {
     <dt>Result</dt><dd>${escapeText(output)}</dd>
     <dt>Requested</dt><dd>${duration(g.requestedSeconds)}</dd>
     ${requested ? `<dt>Decide in</dt><dd data-until="${g.decisionDue}"></dd>` : ""}
+    </dl>
+    <details id="technical-${g.id}"><summary>Technical details ${icon("chevron")}</summary><dl>
     <dt>Identity</dt><dd>${requester(g)}</dd>
     <dt>Agent</dt><dd>${escapeText(g.asserted.agent)}</dd>
     <dt>Task</dt><dd>${escapeText(g.asserted.task)}</dd>
@@ -184,7 +188,7 @@ function scopeInfo(g) {
     <dt>Destination</dt><dd>${escapeText(endpoint.host)}:${endpoint.port}</dd>
     <dt>Routes</dt><dd>${endpoint.rules.map(r => `<code>${escapeText(r.allow.method)} ${escapeText(r.allow.path)}</code>`).join("<br>")}</dd>
     <dt>Grant</dt><dd>${g.id}</dd><dt>Revision</dt><dd>${g.revision}</dd>
-    </dl></details>`
+    </dl></details></details>`
 }
 
 function requestCard(g) {
@@ -292,7 +296,7 @@ function render() {
   }
   const previous = document.activeElement?.id
   const drafts = [...main.querySelectorAll("select")].map(el => [el.id, el.value])
-  const expanded = [...main.querySelectorAll("article[id] details[open]")].map(el => el.closest("article").id)
+  const expanded = [...main.querySelectorAll("details[id][open]")].map(el => el.id)
   $("#back").hidden = !title
   $("#lock").hidden = preview
   document.title = (title || "Owner console") + " · Pirlo"
@@ -307,7 +311,7 @@ function render() {
     }
   }
   for (const name of expanded) {
-    const details = document.getElementById(name)?.querySelector("details")
+    const details = document.getElementById(name)
     if (details) details.open = true
   }
   if (previous) document.getElementById(previous)?.focus({ preventScroll: true })
@@ -355,8 +359,7 @@ async function decide(action, g) {
     // Keep a quick second tap from landing on the next request as the list moves.
     if (!revoke) await new Promise(resolve => setTimeout(resolve, 400))
     if (current === generation) {
-      busy = false
-      await sync(true)
+      await sync(true, true)
       card?.removeAttribute("aria-busy")
     }
   }
