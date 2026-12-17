@@ -33,7 +33,7 @@ Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configurat
 
 | Caller | HTTP request | Behavior |
 | --- | --- | --- |
-| Both | `GET /v1/operations` | Read the fixed inventory and front-door operations. |
+| Both | `GET /v1/operations` | Read the service URL, header and credential variable name, and the inventory and front-door operations. |
 | Client | `POST /v1/grants` | Request an operation. Repeating an identical task returns its original record. Changed input requires a fresh task ID. |
 | Owner | `GET /v1/grants` | Review stored scope, client assertions, sandbox assignment, revision and deadlines. |
 | Owner | `GET /v1/console` | Read the grants, activity, configured worker roles, operations and server time in one snapshot. The [console](../console/README.md) is served at `/console/`. |
@@ -42,7 +42,7 @@ Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configurat
 | Owner | `POST /v1/grants/{id}/revoke` | Submit `{}` to revoke. |
 | Client | `POST /v1/grants/{id}/release` | Submit `{}` to finish the task. |
 | Owner | `GET /v1/activity` | Read ordered state transitions with timestamp, grant ID, actor, deadline and closure reason. |
-| Assigned OpenClaw worker | `POST /v1/grants/{id}/execute` | Submit `{}` to run the fixed operation on an active grant. Only a bounded success marker is returned. |
+| Assigned OpenClaw worker | `POST /v1/grants/{id}/execute` | Submit `{"code": "..."}` with up to 8,192 characters of Python. Pirlo runs it in the grant's sandbox and returns `exit`, `output` (the last 4,000 characters) and `truncated`. The activity log records each run and its exit status, not the code. |
 
 The optional `PIRLO_FRONT_TOKEN` and `PIRLO_STATUS_TOKEN` enable the corresponding worker roles. Each must be a distinct random 32-byte hex value. Worker requests also carry an `X-Pirlo-Session` proof. Workers can only request their configured role and operation. Reading, releasing and executing a grant require the original role and session proof. The ordinary lab client cannot execute or access worker grants. The activity log records successful executions as `executed` events, without changing grant state.
 

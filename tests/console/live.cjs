@@ -119,7 +119,7 @@ async function run() {
     await page.locator('a[href="#active"]').click()
     await page.locator(".pill.active").waitFor({timeout:75000})
     const result = await api("grants/" + door.id + "/execute", front, {code})
-    assert.deepEqual(result, {exit:0, output:"POST 204 false\nGET 200 true\n", truncated:false})
+    assert.deepEqual(result, {exit:0, output:"POST 204 False\nGET 200 True\n", truncated:false})
     console.log("PASS: real activation, worker-written code and status readback")
     // Make only this disposable controller lose its CLI, while the gateway keeps running.
     renameSync(cli, cli + ".offline")

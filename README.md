@@ -10,7 +10,7 @@ The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux
 
 For an interactive preview, open a successful [Mobile console](https://github.com/SopasGu/Pirlo/actions/workflows/console.yml) run, download **Pirlo-console** and open the extracted `Pirlo-preview.html` in a browser. It uses sample data and works offline. The same workflow tests a mobile browser against the real controller and OpenShell.
 
-Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) for the scripted demonstration. Leave **isolated** enabled for the nested VM and automatic owner sign-in. Disable it for the single-host token lab. A real OpenClaw gateway delegates four requests across two camera roles. The plugin posts review links in the parent chat. Mobile Chromium opens the dashboard links, approves one request, shortens another, denies a third and lets the last one time out. Pirlo launches a fixed camera program in each approved worker’s OpenShell sandbox. A scripted model receives camera connectivity and snapshot receipt, never the image.
+Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) for the scripted demonstration. Leave **isolated** enabled for the nested VM and automatic owner sign-in. Disable it for the single-host token lab. A real OpenClaw gateway delegates four requests across two camera roles. The plugin posts review links in the parent chat. Mobile Chromium opens the dashboard links, approves one request, shortens another, denies a third and lets the last one time out. Each approved worker sends its own Python code, which Pirlo runs in that worker’s OpenShell sandbox. The code tries routes outside its grant, and OpenShell refuses them. A scripted model writes the code in CI.
 
 Open [Actions → OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml), select **Run workflow**, and choose `main`. The job uses a fresh GitHub-hosted Ubuntu runner and generates its own key and test CA. It requires no home network, model account, or repository secrets.
 
@@ -99,7 +99,7 @@ The controller resolves an owner-defined operation such as **Check the front doo
 
 Each grant records the owner, client, agent, task, sandbox, vault item, operation and parameters, policy revision, approval channel, approval time, and absolute expiry. An approval binds to that exact request. A different camera, an added operation, or a longer deadline needs a new decision.
 
-**Pirlo provisions the sandbox.** OpenClaw receives only short-lived execution access to the assigned worker. The first test is whether the backend can run a session with a sandbox-scoped token alone. Otherwise a launcher on `pirlo-control` will execute the job for OpenClaw. If neither path isolates the worker, activation stays disabled. An mTLS operator can [retrieve real provider credentials](https://docs.nvidia.com/openshell/how-it-works/providers/overview#retrieve-runtime-credentials), so filtering attachment calls alone would leave a gap.
+**Pirlo provisions the sandbox and runs the worker’s code in it.** The agent machine holds no gateway credentials. When a worker calls `pirlo_execute`, Pirlo’s launcher on `pirlo-control` runs that worker’s own Python code in its assigned sandbox. The code sees only a placeholder for the key. OpenShell decides which requests get the real key and refuses the rest. The agent cannot choose the sandbox, the policy or the interpreter. OpenClaw’s built-in OpenShell backend would need gateway management access on the agent machine, so the lab does not use it. An mTLS operator can [retrieve real provider credentials](https://docs.nvidia.com/openshell/how-it-works/providers/overview#retrieve-runtime-credentials), so filtering attachment calls alone would leave a gap.
 
 ### OpenShell owns custody and enforcement
 
@@ -122,14 +122,14 @@ A Pirlo plugin gives OpenClaw a small set of tools.
 | Tool | Behavior |
 | --- | --- |
 | `pirlo_list_access` | Return the operations this agent may request, with display names and limits. |
-| `pirlo_request_access` | Ask for the worker's fixed operation, purpose and duration. Returns the grant ID. |
-| `pirlo_access_status` | Wait for the owner decision and policy verification, then report the grant state. |
-| `pirlo_execute` | Ask the controller to run the fixed operation for this active session. No caller-supplied commands or sandbox names. |
+| `pirlo_request_access` | Ask for the worker's operation. Waits in one call while the owner decides and Pirlo verifies the sandbox, then returns `active`, `denied` or `timed_out`. |
+| `pirlo_access_status` | Check the grant again if a request call was interrupted. |
+| `pirlo_execute` | Run the worker's own Python code in its sandbox while the grant is active. Up to 4,000 characters of output come back. |
 | `pirlo_release_access` | End the agent's own grant early. |
 
 The owner talks to an **orchestrator** agent in the OpenClaw dashboard chat. The orchestrator holds no upstream keys and cannot call Pirlo's tools. It delegates to **worker** agents with `sessions_spawn`. Only worker sessions can request access. The plugin submits the request while Pirlo holds the sandbox assignment in reserve. Execution inside that sandbox starts after activation.
 
-When a worker calls `pirlo_request_access`, the plugin posts a review link in the originating lab chat. The worker polls Pirlo while the owner decides. The owner signs in to Pirlo independently. Pirlo shows the worker, the operation and the requested duration. The owner can tap **Approve** or **Deny** immediately. **See details** reveals the destination, limits and data flow and lets the owner choose a shorter duration. A link, chat reply, or client-reported approval carries no authority.
+When a worker calls `pirlo_request_access`, the plugin posts a review link in the originating lab chat. The worker's tool call waits while the owner decides, so the model does not have to keep checking. The owner signs in to Pirlo independently. Pirlo shows the worker, the operation and the requested duration. The owner can tap **Approve** or **Deny** immediately. **See details** reveals the destination, limits and data flow and lets the owner choose a shorter duration. A link, chat reply, or client-reported approval carries no authority.
 
 The plugin correlates the OpenClaw agent, session, and parent task using hook context. Pirlo authenticates the client and checks its own sandbox assignment. It accepts a single owner decision for the current request revision. A stale or replayed decision cannot widen a narrowed grant. OpenClaw resumes only when Pirlo reports the grant active.
 
@@ -232,7 +232,7 @@ Revoking a grant stops future use through that path. It cannot recall an image a
 - **Client-asserted.** Agent and task names come from the client, including the OpenClaw plugin's hook context. Pirlo independently verifies the client identity and sandbox assignment.
 - **Least privilege.** Test a dedicated Protect account with the narrowest working role. If the PTZ operation requires admin rights, disclose that scope. Demonstrate a denied camera rename against the mock first.
 - **Trusted destinations.** A permitted service could reflect a credential in a response. Templates exclude arbitrary proxies, debug routes, redirects to other hosts, and endpoints that mint broader credentials.
-- **Private results.** A worker that can read an image could leak it through model calls or answers. Only the front-door worker gets a vision route, restricted to the local model. The launcher returns a bounded text result and capture time to OpenClaw.
+- **Private results.** A worker that can read an image could leak it through model calls or answers. Only the front-door worker gets a vision route, restricted to the local model. Output returned to OpenClaw is capped at 4,000 characters, so a raw image cannot come back whole. A worker's code could still summarize what it saw.
 - **Audit.** Pirlo records identities, grant IDs, operations, policy revisions, decisions, approval channels, and timestamps. It excludes secret values, placeholders, raw headers, images, and request bodies. Agents have no write access to the audit store.
 - **Console access.** On the demonstration machines the console is reachable only through the owner's tailnet, and Tailscale identifies the owner. The quickstart binds it to localhost behind a one-time admin token.
 

@@ -147,6 +147,14 @@ The PTZ operation allows repeated preset moves and snapshot reads in any order. 
 *Why:* Route permissions do not count requests or determine where a camera is pointing. A future trusted adapter could check the view and atomically consume a use before forwarding. **Spike:** S2.8.
 
 **D37. The OpenClaw lab uses a control-side launcher and an explicit execution tool.**
-The [native backend](https://docs.openclaw.ai/gateway/openshell) expects the OpenClaw gateway to manage the sandbox lifecycle. For this lab Pirlo owns management and runs a fixed program in the assigned sandbox. The plugin's fifth tool, `pirlo_execute`, submits the grant ID without command arguments. Side effects require an explicit call. Status polling is read-only.
+The [native backend](https://docs.openclaw.ai/gateway/openshell) expects the OpenClaw gateway to manage the sandbox lifecycle. For this lab Pirlo owns management and runs the worker's code in the assigned sandbox (D38). The plugin's fifth tool, `pirlo_execute`, submits the grant ID and the code. Side effects require an explicit call. Status polling is read-only.
 
 The parent denies Pirlo tools and grants [delegation](https://docs.openclaw.ai/tools/subagents/tool-policy) to the two configured roles. The plugin checks the child session at execution. Role tokens belong to one trusted OpenClaw gateway, which derives session proofs. This isolates tool calls across ordinary sessions. A compromised gateway could impersonate its workers. Test separate host boundaries before using real credentials. **Spike:** S3.2–S4.6.
+
+**D38. Workers run their own code inside their sandboxes.**
+Pirlo's launcher runs the Python a worker sends to `pirlo_execute` inside that worker's assigned sandbox. Pirlo picks the sandbox, interpreter and policy. The code picks the requests. The code holds a placeholder, and OpenShell decides which requests get the real key.
+*Why:* A fixed program written by Pirlo is trusted code, so OpenShell would only be limiting Pirlo itself, and every new operation would need a new program. With agent-written code, OpenShell enforces the grant against untrusted code, and the denials shown in the demonstration come from the agent. The runner caps output at 4,000 characters and replaces the placeholder in it. That is hygiene, not a boundary. **Spike:** S2.3, S2.4 and S3.2 now apply to agent-written code.
+
+**D39. One tool call covers the owner's decision.**
+`pirlo_request_access` waits until the owner decides in Pirlo and the grant is verified, then returns `active`, `denied` or `timed_out`.
+*Why:* A model that must keep calling a status tool can give up or invent a result. OpenClaw's native plugin approval was considered and rejected. It needs a person to resolve the card in OpenClaw. A plugin can resolve only a decision the card offers, so a card that offered only Deny could never be released automatically. And a card with Allow would give OpenClaw a second approval control with no authority behind it.
