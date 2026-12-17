@@ -1,26 +1,32 @@
 name: OpenShell qualification
 on:
   workflow_dispatch:
+    inputs:
+      vision:
+        description: Run the synthetic vision lab instead of the credential and lifecycle tests
+        type: boolean
+        default: false
 permissions:
   contents: read
 
 jobs:
   probe:
+    env:
+      PIRLO_VISION: ${{ inputs.vision && '1' || '0' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Fetch pinned CPU vision runtime and render test frames
+        if: inputs.vision
+        run: bash tests/vision/model.sh
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Fetch pinned CPU vision runtime and render test frames
-        run: bash tests/vision/model.sh
-      - name: Run isolated OpenShell camera and model test
-        env:
-          PIRLO_VISION: "1"
+      - name: Qualify Docker and OpenShell
         run: bash tests/openshell/probe.sh
       - name: Runtime diagnostics
         if: always()

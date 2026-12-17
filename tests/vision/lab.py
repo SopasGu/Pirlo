@@ -88,6 +88,7 @@ def run():
         cleanup.callback(subprocess.run, ["openshell", "sandbox", "delete", "vision"], check=True, timeout=60)
         worker = (HERE / "worker.py").read_text()
         rows = []
+        mismatches = []
         order = list(cases)
         secrets.SystemRandom().shuffle(order)
         for file, expected in order:
@@ -102,6 +103,8 @@ def run():
             assert answer in ("PRESENT", "EMPTY", "UNCLEAR")
             elapsed = time.monotonic() - start
             rows.append(f"| {file.stem} | {expected} | {answer} | {elapsed:.1f}s |")
+            if answer != expected:
+                mismatches.append(file.stem)
             print(rows[-1], flush=True)
             assert camera.paths == [CAMERA] and vision.paths == [VISION]
             camera.paths.clear()
@@ -109,7 +112,7 @@ def run():
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             report.write("### Pirlo synthetic vision lab\n\nQwen3-VL-2B-Instruct Q4_K_M on CPU, llama.cpp b8231, OpenShell 0.1.12.\n\n"
                          "| Scene | Expected | Observed | Duration |\n|---|---|---|---|\n" + "\n".join(rows) + "\n")
-        assert all(row.split("|")[2] == row.split("|")[3] for row in rows), "Vision answer mismatch"
+        assert not mismatches, f"Vision answer mismatch for {mismatches}"
         print("PASS: model classified all four frames. The disallowed inference path returned 403 and never arrived.")
 
 
