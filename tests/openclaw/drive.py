@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from controller_lab import OWNER, api, assert_removed, start, wait
+import code_turn
 import prompt_metrics
 
 VM = os.environ.get("PIRLO_VM")
@@ -69,6 +70,10 @@ PARENT_DENY = [
 ]
 WORKER_PHASES = ["start", "after_list", "after_request", "after_execute", "after_release"]
 METRICS = prompt_metrics.PromptMetrics()
+# PIRLO_MODEL=true: the approved front worker's pirlo_execute code comes from one live
+# local-model generation (see code_turn.py). Every other model turn stays scripted.
+LIVE = {"enabled": os.environ.get("PIRLO_MODEL", "").lower() == "true", "started": False,
+        "outcome": "not reached"}
 
 
 def config():
@@ -153,9 +158,24 @@ def respond(request, combined, context):
             print("PASS: one blocking request call observed the unanswered request time out")
             return "RESULT_timed_out"
         assert '"active"' in str(results[-1]), "request did not return an active grant"
+        if LIVE["enabled"] and role == "front":
+            assert not LIVE["started"], "only one live generation is allowed"
+            LIVE["started"] = True
+            # Generated in do_POST outside the lock so other sessions are not held up.
+            context["live"] = grant
+            return None
         print("Before pirlo_execute:", prompt_metrics.line(turn),
               f"code_bytes={len(CODE[role].encode())}", flush=True)
         return [(TOOLS[3], {"grantId": grant, "code": CODE[role]})]
+    if len(calls) == 3 and LIVE["enabled"] and role == "front":
+        ok, evidence = code_turn.check_output(json.loads(results[-1]), LIVE["calls"])
+        for line in evidence:
+            print(line, flush=True)
+        LIVE["outcome"] = ("sandbox results matched; later lab checks did not complete" if ok
+                           else "fail: sandbox results differ from the grant")
+        assert ok, "live code turn results did not match the grant"
+        print("PASS: front worker's live generated code was denied outside its grant and succeeded inside it")
+        return [(TOOLS[4], {"grantId": grant})]
     if len(calls) == 3:
         output = json.loads(results[-1])
         output = output if isinstance(output, dict) else {}
@@ -175,6 +195,24 @@ def respond(request, combined, context):
     return "RESULT_" + role + " " + RESULTS[role]
 
 
+def live_execute(context):
+    """One generation, validated, then the model's lines go to OpenClaw after the fixed prelude."""
+    try:
+        turn = code_turn.generate()
+    except code_turn.Inconclusive as error:
+        LIVE["outcome"] = "inconclusive: " + str(error)
+        print("INCONCLUSIVE: live code turn", error, flush=True)
+        raise
+    LIVE.update(outcome="generated", calls=turn["calls"], sha256=turn["sha256"],
+                elapsed_s=turn["elapsed_s"], usage=turn["usage"])
+    code = code_turn.program(PRELUDE, turn["source"])
+    usage = " ".join(f"{k}={v}" for k, v in turn["usage"].items())
+    print(f"Live code turn: sha256={turn['sha256']} elapsed_s={turn['elapsed_s']:.2f} {usage} "
+          f"probe_calls={len(turn['calls'])}", flush=True)
+    print("Before pirlo_execute:", prompt_metrics.line(context["turn"]), f"code_bytes={len(code.encode())}", flush=True)
+    return [(TOOLS[3], {"grantId": context["live"], "code": code})]
+
+
 class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -184,6 +222,8 @@ class Model(BaseHTTPRequestHandler):
                 reply = respond(request, self.server.replied, context)
                 if isinstance(reply, str) and reply.startswith("PIRLO_COMBINED"):
                     self.server.replied = True
+            if "live" in context:
+                reply = live_execute(context)
         except Exception as error:
             print("Model request failed:", prompt_metrics.label(context.get("turn", {})), flush=True)
             self.server.errors.append(error)
@@ -292,9 +332,19 @@ def report_metrics():
     rows = METRICS.rows()
     for line in prompt_metrics.summary_lines(rows):
         print(line, flush=True)
+    live = "Model turns: scripted only (PIRLO_MODEL not true)."
+    if LIVE["enabled"]:
+        usage = ", ".join(f"{k} {v}" for k, v in LIVE.get("usage", {}).items()) or "no usage reported"
+        live = (f"Model turns: scripted, plus one live code-generation turn for the approved front worker "
+                f"({code_turn.MODEL_NAME}, CPU, one generation, {code_turn.TIMEOUT_S}s timeout). "
+                f"Outcome: {LIVE['outcome']}.")
+        if "sha256" in LIVE:
+            live += (f" Generated code sha256 `{LIVE['sha256']}`, {len(LIVE['calls'])} probe calls, "
+                     f"{LIVE['elapsed_s']:.2f}s, {usage}. The front `after_request` fixture time includes this generation.")
+    print(live, flush=True)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
-            report.write("\n" + prompt_metrics.markdown(rows))
+            report.write("\n" + live + "\n\n" + prompt_metrics.markdown(rows))
 
 
 def run(work, server, status, front):
@@ -340,6 +390,12 @@ def run(work, server, status, front):
         assert Counter(server.ledger) == Counter((route, True) for route in status + front)
         assert server.slot == 1 and server.settings_writes == 1
         print("PASS: both authorized workers used only their assigned routes and released both grants")
+        if LIVE["enabled"]:
+            LIVE["outcome"] = "pass: sandbox results, receiver ledger, lifecycle and parent checks"
+            models = ("All model turns were scripted except one live code-generation turn: the approved front "
+                      f"worker's Python came from {code_turn.MODEL_NAME} on CPU. Synthetic data.\n")
+        else:
+            models = "Every model turn, including the Python, was scripted. Synthetic data.\n"
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             report.write("### OpenClaw 2026.12.14 · Pirlo · OpenShell 0.1.12\n\n"
                          "Mobile Chromium opened four OpenClaw dashboard links. One request was approved as requested, "
@@ -347,7 +403,7 @@ def run(work, server, status, front):
                          "The approved workers ran model-written Python in their sandboxes. OpenShell returned 403 "
                          "for six attempts outside the grants. The mock received exactly one inventory read, "
                          "preset move and snapshot. The parent received all four outcomes. "
-                         "Both sandboxes were removed. Scripted model and synthetic data.\n")
+                         "Both sandboxes were removed. " + models)
             if VM:
                 report.write("Control runner and restricted KVM guest. Simulated Serve identity with a test certificate.\n")
             else:
@@ -393,8 +449,8 @@ def delegate(owner):
                     time.sleep(0.5)
             result = subprocess.run(gateway_command("agent", "--agent", "main", "--message", "Check the cameras",
                                               "--timeout", "160"), timeout=200, cwd="/tmp",
-                                    text=True, stdout=subprocess.PIPE)
-            print("Initial CLI exit", result.returncode, result.stdout[-500:])
+                                    stdout=subprocess.DEVNULL)
+            print("Initial CLI exit", result.returncode)
             # A fast denial can resume the parent before the other workers finish.
             # Keep the gateway alive across a second yield even if the CLI returns.
             assert result.returncode in (0, 75)

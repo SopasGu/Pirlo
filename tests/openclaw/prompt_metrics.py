@@ -107,10 +107,10 @@ def summary_lines(rows):
 
 
 def markdown(rows):
-    out = ["#### Scripted model requests by role and phase", "",
+    out = ["#### OpenClaw requests by role and phase", "",
            "Sizes are UTF-8 bytes of the compact JSON `messages` and `tools` arrays OpenClaw sent to "
-           "the fixture model. Fixture model time is the scripted server's handling time, not a real "
-           "model. Owner wait is the time from the reply that called `pirlo_request_access` to the "
+           "the fixture. Fixture time includes any live generation for that turn. "
+           "Owner wait is the time from the reply that called `pirlo_request_access` to the "
            "worker's next model request, so it covers the owner's decision and the sandbox start. "
            "Tool wait measures the other Pirlo calls the same way. Values are maxima per row.", "",
            "| Role | Phase | Requests | Messages | Message bytes | Tool bytes | Fixture model ms | Wait | Wait s |",

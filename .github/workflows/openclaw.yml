@@ -6,6 +6,10 @@ on:
         description: Run OpenClaw in a nested KVM guest and exercise trusted proxy identity
         type: boolean
         default: true
+      model:
+        description: Use a local CPU model for the front-door execution turn with a synthetic camera
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -50,9 +54,13 @@ jobs:
         env:
           PIRLO_OPENCLAW: "1"
           ISOLATED: ${{ inputs.isolated }}
+          PIRLO_MODEL: ${{ inputs.model }}
         run: |
+          lab=(bash tests/openshell/probe.sh)
           if [[ "$ISOLATED" == true ]]; then
-            bash tests/vm/agent.sh bash tests/openshell/probe.sh
-          else
-            bash tests/openshell/probe.sh
+            lab=(bash tests/vm/agent.sh "${lab[@]}")
           fi
+          if [[ "$PIRLO_MODEL" == true ]]; then
+            lab=(bash tests/openclaw/model.sh "${lab[@]}")
+          fi
+          "${lab[@]}"
