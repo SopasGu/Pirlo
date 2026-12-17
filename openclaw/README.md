@@ -1,6 +1,6 @@
 # Pirlo for OpenClaw
 
-A real OpenClaw gateway delegates each of two camera checks twice. The plugin posts a **Review in Pirlo** link for each request in the parent chat. A mobile Chromium test opens the links from the OpenClaw dashboard and makes decisions in the owner console. A scripted Chat Completions endpoint supplies the model’s tool calls and replies. The camera is a synthetic HTTPS service.
+A real OpenClaw gateway delegates each of two camera checks twice. The plugin posts a **Review in Pirlo** link for each request in the parent chat. A mobile Chromium test opens the links from the OpenClaw dashboard and makes decisions in the owner console. A Chat Completions fixture scripts tool selection and replies. The [optional CPU model](../tests/openclaw/README.md) generates the front worker’s five Python calls inside the execution turn. The camera is a synthetic HTTPS service.
 
 Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) on `main`. The default [isolated lab](../tests/vm/README.md) boots OpenClaw in a restricted Ubuntu guest on the disposable control runner. Turn off **isolated** for the single-host test with two Linux accounts. Neither mode needs repository secrets or home services.
 

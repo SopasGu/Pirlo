@@ -69,6 +69,8 @@ Build the vault, agents, approvals, active grants, and activity views. Use Playw
 
 ## Stage 5 — Run the remote acceptance suite
 
+Start with the [two-runner network preflight](../tests/two_runner/README.md). Its offline cases test the probe logic on one runner. Even a successful live preflight only checks connectivity between tagged peers. The full suite below must still pass before using home hardware.
+
 The [first isolated run](https://github.com/SopasGu/Pirlo/actions/runs/50106901977) verified distinct kernels, a restricted guest, independent browser decisions, fixed worker execution and cleanup. The control VM owns the nested guest. The owner proxy uses test certificates. Recreate the lab from pinned versions on two independently provisioned remote machines. Run the full OpenClaw conversation with the mock camera and exercise the failure cases in S1–S4 and S7. Include a real-model run with staged input and keep scripted runs for deterministic regressions.
 
 Correlate three independent records by run, grant, worker, and operation. Pirlo records the approved scope. OpenShell records the enforcement decision. The mock records what arrived and whether authentication succeeded. Use redacted route names and counts. Exclude raw keys, placeholders, headers, image bodies, and environment dumps from artifacts.

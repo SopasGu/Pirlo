@@ -7,6 +7,8 @@ This preflight checks the network between two GitHub-hosted runners before the f
 | **Offline self-test** (every relevant push; manual runs by default) | `probe.py` passes the good case and fails each bad one: a fake peer, a control from another run, lost connectivity, a missing decoy, a policy that lets the agent through, the wrong tailnet, an untagged device, a node holding both tags, and a public or non-tailnet bind. A local forwarder stands in for the tailnet policy. | Anything about Tailscale, the policy file or two separate machines. |
 | **Real check** (manual, from `main`, with confirmation) | On the lab tailnet, the agent reaches control on TCP 18767 for this run. Live decoys on 17670 (OpenShell management), 18766 (mock Protect) and 18768 (owner proxy) are unreachable from the agent. 18767 still answers afterwards, so an outage can't pass as a denial. Control checks that no decoy was reached from another address. | The hardware gate. The agent's inability to approve, attach or export credentials, both workers' operations, revocation, recovery and evidence agreement are all tested later, on the full lab. It also doesn't prove the tailnet policy isolates the lab tags; the owner's review below does that. |
 
+[GitHub Actions run 50159943449](https://github.com/SopasGu/Pirlo/actions/runs/50159943449) passed 20 offline cases. Both live jobs were skipped. No tailnet policy or live connectivity was tested.
+
 Probes carry only the run ID, random nonces and port numbers. Listeners bind only control's tailnet address, never `0.0.0.0`. Reports contain no IP addresses.
 
 ## Setup (owner only, once)
@@ -28,7 +30,7 @@ The lab needs two tags, `tag:pirlo-control` and `tag:pirlo-agent`. Exactly one r
 "tag:pirlo-agent": ["autogroup:admin"],
 
 // grants: add (with an "acls" policy, the equivalent is
-// {"action": "accept", "src": ["tag:pirlo-agent"], "dst": ["tag:pirlo-control:18767"]})
+// {"action": "accept", "proto": "tcp", "src": ["tag:pirlo-agent"], "dst": ["tag:pirlo-control:18767"]})
 {"src": ["tag:pirlo-agent"], "dst": ["tag:pirlo-control"], "ip": ["tcp:18767"]},
 
 // tests: add. Saving the policy fails if any of these do not hold.
