@@ -17,6 +17,7 @@ from pathlib import Path
 
 from controller_lab import OWNER, api, assert_removed, start, wait
 
+GATEWAY_TOKEN = secrets.token_hex(32)
 HOME = Path("/home/claw")
 BIN = Path("/tmp/openclaw-runtime/node_modules/.bin/openclaw")
 TOOLS = ["pirlo_list_access", "pirlo_request_access", "pirlo_access_status",
@@ -46,7 +47,7 @@ def config():
                            "sessions_send", "sessions_history", "sessions_list", "gateway"]},
         "update": {"checkOnStart": False},
         "gateway": {"mode": "local", "bind": "loopback",
-                    "auth": {"mode": "token", "token": secrets.token_hex(32)}},
+                    "auth": {"mode": "token", "token": GATEWAY_TOKEN}},
         "plugins": {"allow": ["pirlo"], "load": {"paths": [str(HOME / "pirlo")]},
                     "entries": {"pirlo": {"enabled": True}}},
         "models": {"providers": {"fixture": {
@@ -59,7 +60,7 @@ def config():
 
 
 def respond(request, combined):
-    assert not any(secret in json.dumps(request) for secret in [OWNER, *TOKENS.values()])
+    assert not any(secret in json.dumps(request) for secret in [OWNER, GATEWAY_TOKEN, *TOKENS.values()])
     messages = request["messages"]
     names = [tool["function"]["name"] for tool in request.get("tools", [])]
     prompt = json.dumps([m for m in messages if m["role"] == "user"])
@@ -165,10 +166,29 @@ def authorize(cancel):
         api(path + "/release", {}, other, 404, session)
         api(path + "/execute", {}, token, 401)
         api(path, expected=404)
-        if g is denied:
-            decision = {"decision": "deny", "revision": g["revision"]}
-        api(path + "/decision", decision, OWNER)
-    print("PASS: independent owner narrowed two requests and denied a third")
+    # Verify the parent actually received the links before the owner acts.
+    for _ in range(8):
+        history = parent_history()
+        assert all(s not in history for s in [OWNER, GATEWAY_TOKEN, *TOKENS.values()])
+        if all("/console/#grant/" + g["id"] in history for g in pending):
+            break
+        print("Parent review links so far:", history.count("/console/#grant/"))
+        time.sleep(1)
+    else:
+        raise AssertionError("Missing Pirlo links in OpenClaw parent history")
+    assert all(api("grants/" + g["id"], token=OWNER)["state"] == "requested" for g in pending)
+    print("PASS: all three requests stayed pending after posting links to the parent")
+    requests = [{"id": g["id"], "role": g["asserted"]["agent"], "deny": g is denied} for g in pending]
+    subprocess.run(["node", str(Path(__file__).with_name("owner.cjs"))],
+                   input=json.dumps({"owner": OWNER, "gateway": GATEWAY_TOKEN, "requests": requests}),
+                   text=True, timeout=55, check=True)
+    events = api("activity", token=OWNER)
+    for g in pending:
+        if g is not denied:
+            approved = next(e for e in events if e["grant_id"] == g["id"] and e["state"] == "approved")
+            saved = api("grants/" + g["id"], token=OWNER)
+            assert saved["deadline"] - approved["at"] == 90_000
+    print("PASS: mobile owner narrowed two requests and denied a third")
     return pending, denied
 
 
@@ -179,6 +199,8 @@ def agent_file(name, content):
 
 
 def run(work, server, status, front):
+    for secret in [OWNER, GATEWAY_TOKEN, *TOKENS.values()]:
+        print("::add-mask::" + secret)
     with ExitStack() as cleanup:
         Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]).chmod(0o700)
         start(work, cleanup, PIRLO_FRONT_TOKEN=TOKENS["front"], PIRLO_STATUS_TOKEN=TOKENS["status"])
@@ -190,7 +212,7 @@ def run(work, server, status, front):
             cancel = threading.Event()
             owner = pool.submit(authorize, cancel)
             try:
-                delegate()
+                delegate(owner)
             finally:
                 cancel.set()
             grants, denied = owner.result()
@@ -214,17 +236,27 @@ def run(work, server, status, front):
         print("PASS: both authorized workers used only their assigned routes and released both grants")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             report.write("### OpenClaw 2026.12.14 · Pirlo · OpenShell 0.1.12\n\n"
-                         "Three child sessions requested access. An independent test owner narrowed two requests "
+                         "Three child sessions requested access. A mobile Chromium owner followed OpenClaw review links, shortened two requests "
                          "and denied the third. The parent received both bounded results and the denial. "
                          "The mock received exactly one inventory read, preset move and snapshot. "
                          "Both sandboxes were removed. One hosted VM, scripted model, synthetic data.\n")
 
 
-def delegate():
+def gateway_prefix():
     node = Path(shutil.which("node")).parent
-    prefix = ["sudo", "-Hu", "claw", "env", "-i", "HOME=" + str(HOME), "USER=claw",
-              f"PATH={node}:/usr/bin:/bin", "OPENCLAW_CONFIG_PATH=/home/claw/lab.json",
-              "OPENCLAW_NO_RESPAWN=1", str(BIN)]
+    return ["sudo", "-Hu", "claw", "env", "-i", "HOME=" + str(HOME), "USER=claw",
+            f"PATH={BIN.parent}:{node}:/usr/bin:/bin", "OPENCLAW_CONFIG_PATH=/home/claw/lab.json",
+            "OPENCLAW_NO_RESPAWN=1", str(BIN)]
+
+
+def parent_history():
+    return subprocess.run(gateway_prefix() + ["gateway", "call", "chat.history", "--params",
+                          json.dumps({"sessionKey": "agent:main:main", "limit": 40}), "--json"],
+                          timeout=20, cwd="/tmp", text=True, stdout=subprocess.PIPE, check=True).stdout
+
+
+def delegate(owner):
+    prefix = gateway_prefix()
     agent_file("lab.json", json.dumps(config()))
     with ThreadingHTTPServer(("127.0.0.1", 18890), Model) as model:
         model.errors = []
@@ -249,14 +281,14 @@ def delegate():
             # Keep the gateway alive across a second yield even if the CLI returns.
             assert result.returncode in (0, 75)
             for _ in range(180):
+                if owner.done():
+                    owner.result()
                 if model.errors or model.combined.wait(0.5):
                     break
             assert not model.errors and model.combined.is_set()
-            history = subprocess.run(prefix + ["gateway", "call", "chat.history", "--params",
-                                               json.dumps({"sessionKey": "agent:main:main", "limit": 10}), "--json"],
-                                     timeout=30, cwd="/tmp", text=True, stdout=subprocess.PIPE, check=True)
+            history = parent_history()
             summary = "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied"
-            assert history.stdout.count(summary) == 1
+            assert history.count(summary) == 1
             print("PASS: one combined reply persisted in the OpenClaw parent session")
         finally:
             gateway.terminate()

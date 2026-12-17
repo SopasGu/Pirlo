@@ -28,6 +28,11 @@ jobs:
         with:
           path: /tmp/openclaw-runtime
           key: openclaw-2026.12.14-linux-x64-node24
+      - name: Prepare the mobile owner browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.0
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install chromium --only-shell
+          echo "NODE_PATH=$RUNNER_TEMP/ui/node_modules" >> "$GITHUB_ENV"
       - name: Prepare an isolated OpenClaw account
         run: |
           sudo useradd --create-home --user-group --shell /bin/bash claw

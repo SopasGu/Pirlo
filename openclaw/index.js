@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
 import { createHash, createHmac } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -12,7 +14,37 @@ const tools = {
   pirlo_release_access: "Close this session's grant.",
 }
 
-function tool(ctx, name) {
+const run = promisify(execFile)
+
+// Only the lab's existing parent chat may receive links. Nothing in the tool
+// arguments selects a recipient, destination, command or approval decision.
+function reviewLinks(api) {
+  const children = new Map()
+  api.on("subagent_spawned", (event, ctx) => {
+    if (ctx.requesterSessionKey === "agent:main:main")
+      children.set(event.childSessionKey, { parent: ctx.requesterSessionKey })
+  })
+  api.on("subagent_ended", event => children.delete(event.childSessionKey))
+  return async (ctx, grant) => {
+    const child = children.get(ctx.sessionKey)
+    if (!child || grant.state !== "requested" || child.sent === grant.id) return
+    if (!/^[a-f0-9-]{36}$/.test(grant.id)) throw new Error("Invalid Pirlo request ID")
+    const worker = ctx.agentId === "front" ? "Front Door Checker" : "Camera Status"
+    const url = "http://127.0.0.1:18767/console/#grant/" + grant.id
+    const message = worker + " requested access for 2 min. [Review in Pirlo](" + url + ")"
+    child.sent = grant.id
+    try {
+      await run("openclaw", ["gateway", "call", "chat.inject", "--params",
+        JSON.stringify({ sessionKey: child.parent, message }), "--json"], { timeout: 15000 })
+    } catch {
+      child.sent = undefined
+      // A notification failure must never grant access or expose CLI output.
+      api.logger.warn("Pirlo could not post the review link. Check the Approvals view.")
+    }
+  }
+}
+
+function tool(ctx, name, notify) {
   const role = ctx.agentId
   const needsId = !["pirlo_list_access", "pirlo_request_access"].includes(name)
   return {
@@ -57,6 +89,7 @@ function tool(ctx, name) {
             agent: role, task, operation: role, seconds: 120,
             purpose: role === "front" ? "Check simulated front door" : "Check simulated camera status",
           })
+          await notify(ctx, grant)
         } else if (name === "pirlo_release_access") {
           grant = await call(path + "/release", {})
         } else {
@@ -78,13 +111,11 @@ export default {
   id: "pirlo",
   name: "Pirlo",
   register(api) {
-    api.on("subagent_spawned", (event, ctx) => {
-      console.log("PIRLO spawn", event.childSessionKey, ctx.requesterSessionKey)
-    })
+    const notify = reviewLinks(api)
     api.on("before_tool_call", (event, ctx) => {
       if (event.toolName.startsWith("pirlo_"))
         console.log("PIRLO hook", event.toolName, ctx.agentId, ctx.sessionKey)
     })
-    for (const name of Object.keys(tools)) api.registerTool(ctx => tool(ctx, name), { name })
+    for (const name of Object.keys(tools)) api.registerTool(ctx => tool(ctx, name, notify), { name })
   },
 }
