@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from controller_lab import OWNER, api, assert_removed, start, wait
+import prompt_metrics
 
 VM = os.environ.get("PIRLO_VM")
 GATEWAY_TOKEN = secrets.token_hex(32)
@@ -66,6 +67,8 @@ PARENT_DENY = [
     "sessions_create", "sessions_search", "skill_library", "skill_workshop", "skills_read",
     "skills_search", "subagents", "suggest_task", "transcripts", "tts", "update_goal",
 ]
+WORKER_PHASES = ["start", "after_list", "after_request", "after_execute", "after_release"]
+METRICS = prompt_metrics.PromptMetrics()
 
 
 def config():
@@ -93,27 +96,41 @@ def config():
     }
 
 
-def respond(request, combined):
+def respond(request, combined, context):
     assert not any(secret in json.dumps(request) for secret in [OWNER, GATEWAY_TOKEN, *TOKENS.values()])
     messages = request["messages"]
     names = [tool["function"]["name"] for tool in request.get("tools", [])]
     prompt = json.dumps([m for m in messages if m["role"] == "user"])
     role = "main" if "sessions_spawn" in names else next(r for r in ROLES if "WORKER_" + r in prompt)
     print("Model turn", role, names, [m["role"] for m in messages[-5:]], flush=True)
-    assert not set(names).intersection(["exec", "process", "write", "read", "bash", "gateway"])
     calls = [f["function"]["name"] for m in messages for f in m.get("tool_calls", [])]
     results = [m["content"] for m in messages if m["role"] == "tool"]
-    if results:
-        print("Latest tool result", str(results[-1])[:450], flush=True)
+    if role == "main":
+        session = "main"
+        if combined:
+            phase = "after_combined"
+        elif (all("RESULT_" + r + " " + RESULTS[r] in prompt for r in ROLES)
+                and "RESULT_denied" in prompt and "RESULT_timed_out" in prompt):
+            phase = "summary"
+        elif "sessions_spawn" not in calls and "RESULT_" not in prompt:
+            phase = "start"
+        else:
+            phase = "wake"
+    else:
+        phase = WORKER_PHASES[len(calls)] if len(calls) < len(WORKER_PHASES) else "extra"
+        # Internal timing key only; never logged.
+        job = re.search("WORKER_" + role + r" job (\d+)", prompt)
+        session = role + "#" + job[1] if job else None
+    turn = context["turn"] = METRICS.begin(request, role, phase, session, context["started"])
+    assert not set(names).intersection(["exec", "process", "write", "read", "bash", "gateway"])
     if role == "main":
         assert set(names) == {"sessions_spawn", "sessions_yield"}
-        if combined:
+        if phase == "after_combined":
             # Concurrent completions may generate another parent wake.
             return "NO_REPLY"
-        if (all("RESULT_" + r + " " + RESULTS[r] in prompt for r in ROLES)
-                and "RESULT_denied" in prompt and "RESULT_timed_out" in prompt):
+        if phase == "summary":
             return SUMMARY
-        if "sessions_spawn" not in calls and "RESULT_" not in prompt:
+        if phase == "start":
             return [("sessions_spawn", {"agentId": r, "task": f"WORKER_{r} job {i}", "mode": "run"})
                     for i, r in enumerate(JOBS)]
         assert "nothing_pending" not in str(results[-1:])
@@ -130,16 +147,28 @@ def respond(request, combined):
     grant = re.search(r"[a-f0-9-]{36}", str(results[1]))[0]
     if len(calls) == 2:
         if "denied" in str(results[-1]):
+            print("Observed:", role, "request denied by the owner", flush=True)
             return "RESULT_denied"
         if "timed_out" in str(results[-1]):
             print("PASS: one blocking request call observed the unanswered request time out")
             return "RESULT_timed_out"
-        assert '"active"' in str(results[-1]), results[-1]
+        assert '"active"' in str(results[-1]), "request did not return an active grant"
+        print("Before pirlo_execute:", prompt_metrics.line(turn),
+              f"code_bytes={len(CODE[role].encode())}", flush=True)
         return [(TOOLS[3], {"grantId": grant, "code": CODE[role]})]
     if len(calls) == 3:
         output = json.loads(results[-1])
-        lines = output["output"].splitlines()
-        assert output["exit"] == 0 and lines == ["key [credential reference]", *EXPECTED[role]], output
+        output = output if isinstance(output, dict) else {}
+        text = output.get("output")
+        lines = text.splitlines() if isinstance(text, str) else []
+        expected = ["key [credential reference]", *EXPECTED[role]]
+        # Report only the fixed expected lines and counts, never the worker's raw output.
+        for line in expected:
+            print("Observed:" if line in lines else "Missing:", role, line, flush=True)
+        status = output.get("exit")
+        print("Worker output:", role, "exit", status if isinstance(status, int) else "unknown",
+              "lines", len(lines), "unexpected", sum(line not in expected for line in lines), flush=True)
+        assert status == 0 and lines == expected, "worker output did not match the scripted evidence"
         print("PASS:", role, "worker's own code was denied outside its grant and succeeded inside it")
         return [(TOOLS[4], {"grantId": grant})]
     assert "closing" in str(results[-1])
@@ -149,12 +178,14 @@ def respond(request, combined):
 class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        context = {"started": time.monotonic()}
         try:
             with self.server.lock:
-                reply = respond(request, self.server.replied)
+                reply = respond(request, self.server.replied, context)
                 if isinstance(reply, str) and reply.startswith("PIRLO_COMBINED"):
                     self.server.replied = True
         except Exception as error:
+            print("Model request failed:", prompt_metrics.label(context.get("turn", {})), flush=True)
             self.server.errors.append(error)
             self.send_error(400)
             raise
@@ -175,6 +206,8 @@ class Model(BaseHTTPRequestHandler):
                      "created": int(time.time()), "choices": [{"index": 0, "delta": data, "finish_reason": finish}]}
             self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
         self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+        print(METRICS.finish(context["turn"], time.monotonic()), flush=True)
         if isinstance(reply, str) and reply.startswith("PIRLO_COMBINED"):
             print("Combined reply to parent session:", reply)
             self.server.combined.set()
@@ -254,10 +287,22 @@ def agent_file(name, content):
                    input=content.encode(), stdout=subprocess.DEVNULL, check=True)
 
 
+def report_metrics():
+    """Counts, byte sizes and durations only. Runs whether or not the lab passed."""
+    rows = METRICS.rows()
+    for line in prompt_metrics.summary_lines(rows):
+        print(line, flush=True)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+            report.write("\n" + prompt_metrics.markdown(rows))
+
+
 def run(work, server, status, front):
     for secret in [OWNER, GATEWAY_TOKEN, *TOKENS.values()]:
         print("::add-mask::" + secret)
     with ExitStack() as cleanup:
+        # Registered first so it runs last, after the lab summary and cleanup.
+        cleanup.callback(report_metrics)
         Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]).chmod(0o700)
         start(work, cleanup, PIRLO_FRONT_TOKEN=TOKENS["front"], PIRLO_STATUS_TOKEN=TOKENS["status"])
         for role, token in TOKENS.items():
