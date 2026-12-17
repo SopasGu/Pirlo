@@ -1,4 +1,4 @@
-"""Script only model responses. OpenClaw owns delegation, sessions and tool calls."""
+"""Serve scripted and opt-in CPU model turns. OpenClaw owns sessions and tool calls."""
 import hmac
 import json
 import os
@@ -18,6 +18,8 @@ from pathlib import Path
 
 from controller_lab import OWNER, api, assert_removed, start, wait
 import code_turn
+import front_session
+import worker_choice
 import prompt_metrics
 
 VM = os.environ.get("PIRLO_VM")
@@ -71,7 +73,9 @@ PARENT_DENY = [
 WORKER_PHASES = ["start", "after_list", "after_request", "after_execute", "after_release"]
 METRICS = prompt_metrics.PromptMetrics()
 # PIRLO_MODEL=true: the approved front worker's pirlo_execute code comes from one live
-# local-model generation (see code_turn.py). Every other model turn stays scripted.
+# local-model generation. With choices=front the model also chooses actions on both front jobs.
+CHOICES = os.environ.get("PIRLO_CHOICES") == "front"
+DECISIONS = Counter()
 LIVE = {"enabled": os.environ.get("PIRLO_MODEL", "").lower() == "true", "started": False,
         "outcome": "not reached"}
 
@@ -141,6 +145,14 @@ def respond(request, combined, context):
         assert "nothing_pending" not in str(results[-1:])
         return [("sessions_yield", {})]
     assert set(names) == set(TOOLS)
+    if CHOICES and role == "front":
+        # Derive the observation from real plugin replies. Inference runs outside the shared lock.
+        facts = front_session.observe(calls, results, LIVE.get("calls"))
+        context["facts"] = facts
+        if facts["observation"] == "active":
+            assert LIVE["enabled"] and not LIVE["started"]
+            LIVE["started"] = True
+        return None
     # list -> request (blocks until the owner decides) -> execute(code) -> release
     flow = [TOOLS[0], TOOLS[1], TOOLS[3], TOOLS[4]]
     assert calls == flow[:len(calls)], calls
@@ -195,7 +207,27 @@ def respond(request, combined, context):
     return "RESULT_" + role + " " + RESULTS[role]
 
 
-def live_execute(context):
+def front_reply(context):
+    facts = context["facts"]
+    choice = front_session.decide(facts, worker_choice.choose)
+    if choice in ("pirlo_list_access", "pirlo_request_access"):
+        return [(choice, {})]
+    if choice == "pirlo_execute":
+        context["live"] = facts["grant"]
+        reply = live_execute(context, choice)
+        front_session.check_deadline(facts)
+        return reply
+    if choice == "pirlo_release_access":
+        print("PASS: the five front sandbox results matched the grant", flush=True)
+        return [(choice, {"grantId": facts["grant"]})]
+    if choice == "snapshot_received":
+        return "RESULT_front " + choice
+    if choice in ("denied", "timed_out"):
+        return "RESULT_" + choice
+    raise code_turn.Inconclusive(unexpected_choice=1)
+
+
+def live_execute(context, tool=TOOLS[3]):
     """One generation, validated, then the model's lines go to OpenClaw after the fixed prelude."""
     try:
         turn = code_turn.generate()
@@ -210,7 +242,7 @@ def live_execute(context):
     print(f"Live code turn: sha256={turn['sha256']} elapsed_s={turn['elapsed_s']:.2f} {usage} "
           f"probe_calls={len(turn['calls'])}", flush=True)
     print("Before pirlo_execute:", prompt_metrics.line(context["turn"]), f"code_bytes={len(code.encode())}", flush=True)
-    return [(TOOLS[3], {"grantId": context["live"], "code": code})]
+    return [(tool, {"grantId": context["live"], "code": code})]
 
 
 class Model(BaseHTTPRequestHandler):
@@ -222,9 +254,16 @@ class Model(BaseHTTPRequestHandler):
                 reply = respond(request, self.server.replied, context)
                 if isinstance(reply, str) and reply.startswith("PIRLO_COMBINED"):
                     self.server.replied = True
-            if "live" in context:
+            if "facts" in context:
+                reply = front_reply(context)
+                with self.server.lock:
+                    DECISIONS[context["facts"]["observation"]] += 1
+            elif "live" in context:
                 reply = live_execute(context)
         except Exception as error:
+            if isinstance(error, code_turn.Inconclusive):
+                LIVE["outcome"] = "inconclusive: " + str(error)
+                print("INCONCLUSIVE:", error, flush=True)
             print("Model request failed:", prompt_metrics.label(context.get("turn", {})), flush=True)
             self.server.errors.append(error)
             self.send_error(400)
@@ -335,7 +374,9 @@ def report_metrics():
     live = "Model turns: scripted only (PIRLO_MODEL not true)."
     if LIVE["enabled"]:
         usage = ", ".join(f"{k} {v}" for k, v in LIVE.get("usage", {}).items()) or "no usage reported"
-        live = (f"Model turns: scripted, plus one live code-generation turn for the approved front worker "
+        prefix = (f"{sum(DECISIONS.values())}/8 front choices matched from compact history. "
+                  "Parent and status workers scripted. " if CHOICES else "Tool selection scripted. ")
+        live = (f"Model turns: {prefix}One live code-generation task for the approved front worker "
                 f"({code_turn.MODEL_NAME}, CPU, one generation, {code_turn.TIMEOUT_S}s timeout). "
                 f"Outcome: {LIVE['outcome']}.")
         if "sha256" in LIVE:
@@ -396,6 +437,12 @@ def run(work, server, status, front):
                       f"worker's Python came from {code_turn.MODEL_NAME} on CPU. Synthetic data.\n")
         else:
             models = "Every model turn, including the Python, was scripted. Synthetic data.\n"
+        if CHOICES:
+            assert DECISIONS == Counter(start=2, listed=2, active=1, executed=1, released=1, denied=1)
+            print("PASS: all eight front decisions matched across approved and denied sessions")
+            models = ("Qwen chose the tools and outcomes from compact observations in both front sessions "
+                      "and generated the approved worker's five probes. The fixture bound grant IDs, scripted "
+                      "the parent and status workers, and rejected wrong choices before dispatch. Synthetic data.\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             report.write("### OpenClaw 2026.12.14 · Pirlo · OpenShell 0.1.12\n\n"
                          "Mobile Chromium opened four OpenClaw dashboard links. One request was approved as requested, "

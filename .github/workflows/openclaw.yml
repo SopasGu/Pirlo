@@ -11,12 +11,13 @@ on:
         type: boolean
         default: false
       choices:
-        description: Check Qwen's tool choices alone on synthetic observations
+        description: Check Qwen's choices alone or use them in both front-door sessions (includes model)
         type: choice
         default: disabled
         options:
           - disabled
           - check
+          - front
 permissions:
   contents: read
 jobs:
@@ -74,7 +75,8 @@ jobs:
         env:
           PIRLO_OPENCLAW: "1"
           ISOLATED: ${{ inputs.isolated }}
-          PIRLO_MODEL: ${{ inputs.model }}
+          PIRLO_MODEL: ${{ inputs.model || inputs.choices == 'front' }}
+          PIRLO_CHOICES: ${{ inputs.choices }}
         run: |
           lab=(bash tests/openshell/probe.sh)
           if [[ "$ISOLATED" == true ]]; then
