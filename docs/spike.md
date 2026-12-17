@@ -29,18 +29,28 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 ## 1. Credential custody
 
-- [ ] **S1.1 Store and encryption at rest.** Create a provider with `openshell provider create --credential NAME`, reading the value from a hidden prompt.
+- [x] **S1.1 Store and encryption at rest.** Create a provider with `openshell provider create --credential NAME`, reading the value from a hidden prompt.
   **Pass:** the value does not appear in plain text in the gateway database, its logs, or shell history. The key-encryption-key file exists with owner-only permissions.
-  *Result:*
+  *Result:* Passed on the branch `claude/agent-code` ([OpenShell lab](https://github.com/SopasGu/Pirlo/actions/runs/50148919729), OpenShell 0.1.12, one hosted VM). The 0.1.12 CLI has no hidden prompt: `--credential NAME` reads the value from an environment variable of that name, so only the name appears in the command line. After the provider was created, the lab searched every file under the gateway's state, the CLI's configuration and the lab's working directory, including the gateway log and the SQLite database with its write-ahead log. It looked for the key as hex, upper-case hex, base64 of the text, base64 of the raw bytes, raw bytes and UTF-16, and found none. The key-encryption key is `~/.local/state/openshell/gateway/credentials/key-encryption-key.bin`: 32 bytes, mode 0600, owned by the gateway user. The database files are also 0600. The runner has no interactive shell history. The key file sits beside the database under the same user, so it protects a copied database, not a compromised account.
 
 - [ ] **S1.2 Read-back and export.** With a synthetic provider, test `GetProvider`, `ListProviders`, and `GetProviderCredentials` using the actual agent-machine and worker identities. Use a trusted operator as a positive control for supported exports. Record only redacted decisions.
   **Pass:** Neither untrusted identity can obtain the credential. Confirm the test reached the intended authorization boundary. Record unavailable RPCs for the pinned version.
   **Fallback:** remove gateway access and retest through the control-side launcher. Block real credentials until isolation is verified.
-  *Result:*
+  *Result:* Single-host part passed on the branch `claude/agent-code` ([OpenShell lab](https://github.com/SopasGu/Pirlo/actions/runs/50149877778), OpenShell 0.1.12). The lab called the gateway's gRPC API directly with `grpcurl`:
+  - **Operator (positive control):** `ListProviders` and `GetProvider` succeeded and returned provider records without the key, as did `openshell provider get` and `provider list`. `GetProviderCredentials` was refused with PermissionDenied: "this method requires a sandbox principal". 0.1.12 has no operator export.
+  - **No client identity:** all three calls reached the gateway and were refused with Unauthenticated: "missing authorization header".
+  - **Worker:** inside a granted sandbox, connecting to the gateway's management port was refused (EACCES). Reading the memory of the supervisor that holds the sandbox principal was refused (S1.3).
 
-- [ ] **S1.3 Placeholder only.** Attach the provider to a sandbox. Inside it, inspect the environment, `/proc`, files, and the proxy's error responses.
+  The worker's denial came from the sandbox's network boundary, before any gateway authorization, which is the fallback design. Still open: repeating the check from the agent machine as a separate host (Stage 5).
+
+- [x] **S1.3 Placeholder only.** Attach the provider to a sandbox. Inside it, inspect the environment, `/proc`, files, and the proxy's error responses.
   **Pass:** only an opaque placeholder is visible. The real key cannot be found or reflected back.
-  *Result:* Partial. [Both worker processes](https://github.com/SopasGu/Pirlo/actions/runs/50008922862) compared the SHA-256 of their environment value to the synthetic key digest. Neither matched. The broader inspection remains open.
+  *Result:* Passed on the branch `claude/agent-code` ([OpenShell lab](https://github.com/SopasGu/Pirlo/actions/runs/50148919729)). Code in a sandbox holding the front-door grant received only a 16-character prefix and the digest of the key, and counted a match only when the full digest agreed:
+  - **Environment:** the only credential variable was the placeholder.
+  - **Processes:** the sandbox shows two: the OpenShell supervisor (pid 1) and `sleep`, both under the sandbox's user ID. Reading either one's memory was refused. A canary in a child process was found the same way, so the scan itself works.
+  - **Files:** 5,296 readable files under `/etc`, `/usr`, `/lib`, `/bin` and `/sbin`, none containing the key. The sandbox could not list `/`, `/home`, `/var`, `/run`, `/opt`, `/root`, `/srv`, `/mnt` or `/etc/ssl/private`.
+  - **Gateway:** connecting to the management port on `host.openshell.internal` was refused inside the sandbox (EACCES), and nothing listened on loopback.
+  - **Proxy:** the placeholder sent in a query string, another header or a bearer token returned 403. In a request body it was forwarded unchanged and never replaced by the key. No response, including a denied route's error body, contained the key.
 
 ## 2. Insertion and enforcement (mock first, then staged Protect)
 
@@ -79,9 +89,9 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
   **Pass:** Pirlo rejects both cases before dispatch, removes partial grants, and records the discrepancy. A matching profile permits only the expected routes, executables, header binding, and inference destination.
   *Result:* Partial. [Unit tests](https://github.com/SopasGu/Pirlo/actions/runs/50012020648) rejected an extra provider route, a changed executable, missing policy and the wrong operation. In the [live lab](https://github.com/SopasGu/Pirlo/actions/runs/50011867863), a test operator added a snapshot rule to an inventory grant while Pirlo was offline. Pirlo detected the mismatch on restart and destroyed that sandbox. Test a modified provider profile and an unavailable readback during live activation separately.
 
-- [ ] **S2.8 Repetition and camera views.** Read a snapshot before a move, repeat both calls, and change the mock camera view independently.
+- [x] **S2.8 Repetition and camera views.** Read a snapshot before a move, repeat both calls, and change the mock camera view independently.
   **Pass:** The approval explicitly permits repeated operations in any order and any current view of that camera. A request for exactly one image or a guaranteed view is unavailable without independent enforcement.
-  *Result:*
+  *Result:* Passed with the mock ([OpenShell lab](https://github.com/SopasGu/Pirlo/actions/runs/50148919729)). Under one front-door grant, code read a snapshot before moving (another view), moved, read twice (front door), read after the mock camera turned away on its own (another view), moved again and read (front door). Every call succeeded. The operation's description, which the owner sees when approving, says the calls can repeat in any order and that the view can change. Staged hardware repeats this in S5.2.
 
 ## 3. Only Pirlo can grant
 
@@ -180,7 +190,7 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S8.1 Mock fidelity.** Build the mock Protect service from the official OpenAPI spec.
   **Pass:** the same worker code works unchanged against the mock and the real system for every operation in the demonstration.
-  *Result:*
+  *Result:* Partial: the mock half is done. [`tests/openshell/fidelity.py`](../tests/openshell/fidelity.py) checks the mock against the official UniFi Protect OpenAPI file (v7.4.114, pinned by SHA-256) on every OpenShell lab run. Each response for the five demonstrated operations uses a documented status and content type. JSON bodies validate against the documented schemas, including the full camera object, and snapshots are JPEG. Every route in the operations file is a documented path. Three deliberately broken mocks (a missing field, a PNG snapshot, PATCH without a body) each failed the check. Running the same worker code against a real console remains for staged hardware.
 
 - [ ] **S8.2 One command.** On a clean Linux host that passes S0.1, run the quickstart.
   **Pass:** the full demonstration flow works against the mock with no account, and swapping in a template and key works too.

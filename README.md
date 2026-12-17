@@ -18,7 +18,7 @@ The workflow first exercises OpenShell directly. It then starts Pirlo, requests 
 
 The [first two-worker image test](https://github.com/SopasGu/Pirlo/actions/runs/50009178339) ran OpenShell 0.1.12 with two Python workers. One moved a simulated PTZ camera and verified the returned PNG. The other read inventory before and after revocation. Six distinct forbidden operations returned 403. The HTTPS receiver recorded four authorized sandbox calls and zero forbidden calls.
 
-The test measures access to API routes. The PNG is a one-pixel fixture that changes color with the preset. It exercises the camera data path without computer vision. Both sandboxes share the control machine. The separate agent guest can request work through Pirlo. It has no direct route to the camera or gateway management service in the isolated lab.
+The test measures access to API routes. The snapshot is a 16-pixel JPEG fixture that changes color with the preset, and the mock follows the official Protect API description (S8.1). It exercises the camera data path without computer vision. Both sandboxes share the control machine. The separate agent guest can request work through Pirlo. It has no direct route to the camera or gateway management service in the isolated lab.
 
 Pirlo is a general tool. Other agent runtimes could use the same grant protocol. **OpenClaw is the first client**, and the first demonstration is built for the [DEV OpenClaw Challenge](https://dev.to/challenges/openclaw-2026-12-16), North Pole Security Award.
 
