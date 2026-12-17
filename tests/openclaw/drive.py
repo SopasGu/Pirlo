@@ -19,6 +19,7 @@ from pathlib import Path
 from controller_lab import OWNER, api, assert_removed, start, wait
 import code_turn
 import front_session
+import history_turn
 import native_trial
 import worker_choice
 import prompt_metrics
@@ -76,9 +77,11 @@ METRICS = prompt_metrics.PromptMetrics()
 # PIRLO_MODEL=true: the approved front worker's pirlo_execute code comes from one live
 # local-model generation. With choices=front the model also chooses actions on both front jobs.
 MODE = os.environ.get("PIRLO_CHOICES")
-HYBRID = MODE in ("hybrid", "hybrid-timeout")
+# History modes are hybrid runs whose discovery and request calls see OpenClaw's own messages.
+HISTORY = MODE in ("history", "history-timeout")
+HYBRID = HISTORY or MODE in ("hybrid", "hybrid-timeout")
 CHOICES = HYBRID or MODE in ("front", "front-timeout")
-FRONT_TIMEOUT = MODE in ("front-timeout", "hybrid-timeout")
+FRONT_TIMEOUT = MODE in ("front-timeout", "hybrid-timeout", "history-timeout")
 DECISIONS = Counter()
 LIVE = {"enabled": os.environ.get("PIRLO_MODEL", "").lower() == "true", "started": False,
         "outcome": "not reached"}
@@ -104,7 +107,7 @@ def config():
             "baseUrl": "http://127.0.0.1:18890/v1", "api": "openai-completions",
             "apiKey": "synthetic", "models": [model]}}},
         "agents": {"defaults": {"model": {"primary": "fixture/script"}, "skipBootstrap": True,
-                                "timeoutSeconds": 240, "memorySearch": {"enabled": False}},
+                                "timeoutSeconds": 480 if HISTORY else 240, "memorySearch": {"enabled": False}},
                    "list": [parent, *workers]},
     }
 
@@ -144,7 +147,8 @@ def respond(request, combined, context):
         if phase == "summary":
             return SUMMARY
         if phase == "start":
-            return [("sessions_spawn", {"agentId": r, "task": f"WORKER_{r} job {i}", "mode": "run"})
+            return [("sessions_spawn", {"agentId": r, "mode": "run", "task": history_turn.delegation(r, i)
+                                        if HISTORY else f"WORKER_{r} job {i}"})
                     for i, r in enumerate(JOBS)]
         assert "nothing_pending" not in str(results[-1:])
         return [("sessions_yield", {})]
@@ -155,6 +159,8 @@ def respond(request, combined, context):
         context["facts"] = facts
         if HYBRID:
             context["tools"] = request["tools"]
+        if HISTORY:
+            context["messages"] = messages
         if facts["observation"] == "active":
             if not LIVE["enabled"] or LIVE["started"]:
                 raise code_turn.Inconclusive(unexpected_execution=1)
@@ -218,7 +224,10 @@ def front_reply(context):
     facts = context["facts"]
     if HYBRID and facts["observation"] in ("start", "listed", "executed"):
         front_session.check_deadline(facts)
-        turn = native_trial.propose(context["tools"], facts)
+        if HISTORY and facts["observation"] in history_turn.EXPECTED:
+            turn = history_turn.propose(context["tools"], context["messages"], facts)
+        else:
+            turn = native_trial.propose(context["tools"], facts)
         front_session.check_deadline(facts)
         return [(turn["name"], turn["arguments"])]
     # Select the execution path before inference. Never retry a failed native call in another mode.
@@ -306,7 +315,8 @@ class Model(BaseHTTPRequestHandler):
 
 
 def authorize(cancel, work):
-    for _ in range(360):
+    # History turns run before approval, two cold CPU prompts per front session.
+    for _ in range(1200 if HISTORY else 360):
         pending = api("grants", token=OWNER)
         if len(pending) >= len(JOBS):
             break
@@ -393,6 +403,10 @@ def report_metrics():
         if HYBRID:
             prefix = (f"{sum(DECISIONS.values())}/8 front decisions matched with native discovery, request and release "
                       "and compact choices for execution and reports. Parent and status workers scripted. ")
+        if HISTORY:
+            prefix = (f"{sum(DECISIONS.values())}/8 front decisions matched. Discovery and request came from "
+                      "OpenClaw's own messages, release from a stage task, execution and reports from compact "
+                      "choices. Parent and status workers scripted. ")
         live = (f"Model turns: {prefix}One live code-generation task for the approved front worker "
                 f"({code_turn.MODEL_NAME}, CPU, {code_turn.TIMEOUT_S}s code timeout). "
                 f"Outcome: {LIVE['outcome']}.")
@@ -468,6 +482,12 @@ def run(work, server, status, front):
                       "the release grant ID copied from the task. The fixture supplied stage-specific tasks. "
                       "Execution and final reports used compact choices. A separate Qwen turn wrote the "
                       "five probes. The parent and status workers remained scripted. Synthetic data.\n")
+        if HISTORY:
+            models = ("Qwen returned the discovery and request calls from OpenClaw's own messages and tools, "
+                      "unchanged, in both front sessions. The scripted parent wrote the delegation text, which "
+                      "names no tool or order. Release used a stage task with the grant ID. Execution and final "
+                      "reports used compact choices, and a separate Qwen turn wrote the five probes. The parent "
+                      "and status workers remained scripted. Synthetic data.\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             report.write("### OpenClaw 2026.12.14 · Pirlo · OpenShell 0.1.12\n\n"
                          "Mobile Chromium opened four OpenClaw dashboard links. One request was approved as requested, "
@@ -526,7 +546,7 @@ def delegate(owner):
             # A fast denial can resume the parent before the other workers finish.
             # Keep the gateway alive across a second yield even if the CLI returns.
             assert result.returncode in (0, 75)
-            for _ in range(390):
+            for _ in range(900 if HISTORY else 390):
                 if owner.done():
                     owner.result()
                 if model.errors or model.combined.wait(0.5):

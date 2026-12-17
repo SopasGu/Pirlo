@@ -21,6 +21,8 @@ on:
           - native-rephrase
           - hybrid
           - hybrid-timeout
+          - history
+          - history-timeout
           - front
           - front-timeout
 permissions:
@@ -59,7 +61,7 @@ jobs:
   integration:
     if: inputs.choices != 'check' && inputs.choices != 'native-check' && inputs.choices != 'native-rephrase'
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
