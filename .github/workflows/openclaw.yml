@@ -17,6 +17,7 @@ on:
         options:
           - disabled
           - check
+          - native-check
           - front
           - front-timeout
 permissions:
@@ -34,8 +35,26 @@ jobs:
         env:
           PIRLO_MODEL: "true"
         run: bash tests/openclaw/model.sh python3 tests/openclaw/choice_check.py
+  native-check:
+    if: inputs.choices == 'native-check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Validate native model calls against registered plugin schemas without dispatch
+        env:
+          PIRLO_MODEL: "true"
+          PIRLO_CHOICES: native-check
+        shell: bash
+        run: node tests/openclaw/plugin_schemas.mjs | bash tests/openclaw/model.sh python3 tests/openclaw/native_trial.py
   integration:
-    if: inputs.choices != 'check'
+    if: inputs.choices != 'check' && inputs.choices != 'native-check'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:

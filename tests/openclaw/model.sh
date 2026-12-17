@@ -22,9 +22,13 @@ tar xzf "$runtime/llama.tar.gz" --strip-components=1 -C "$runtime"
 base=https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/f86cb2c1fa58255f8052cc32aeede1b7482d4361
 fetch "$base/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf" model.gguf \
     cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046
+flags=()
+if [[ ${PIRLO_CHOICES:-} == native* ]]; then
+    flags+=(--jinja)
+fi
 env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$runtime" "$runtime/llama-server" \
     -m "$runtime/model.gguf" --alias pirlo-code --host 127.0.0.1 --port 18893 \
-    -c 4096 -np 1 -t 2 --no-webui --no-warmup >"$runtime/server.log" 2>&1 &
+    "${flags[@]}" -c 4096 -np 1 -t 2 --no-webui --no-warmup >"$runtime/server.log" 2>&1 &
 server=$!
 for attempt in {1..90}; do
     kill -0 "$server" || { echo 'Model startup failed'; exit 1; }
