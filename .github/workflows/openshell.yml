@@ -1,0 +1,23 @@
+name: OpenShell qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/openshell-probe]
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify Docker and OpenShell
+        run: bash tests/openshell/probe.sh
+      - name: Runtime diagnostics
+        if: always()
+        run: |
+          docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}'
+          docker ps -a --format '{{.Names}} {{.Status}}'

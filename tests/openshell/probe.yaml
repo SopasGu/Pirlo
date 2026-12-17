@@ -1,0 +1,14 @@
+version: 1
+network_policies:
+  fixture:
+    endpoints:
+      - host: host.openshell.internal
+        port: 18765
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /allowed
+    binaries:
+      - path: /usr/local/bin/python3.12
