@@ -58,7 +58,7 @@ def config():
     }
 
 
-def respond(request):
+def respond(request, combined):
     assert not any(secret in json.dumps(request) for secret in [OWNER, *TOKENS.values()])
     messages = request["messages"]
     names = [tool["function"]["name"] for tool in request.get("tools", [])]
@@ -72,6 +72,9 @@ def respond(request):
         print("Latest tool result", str(results[-1])[:450], flush=True)
     if role == "main":
         assert set(names) == {"sessions_spawn", "sessions_yield"}
+        if combined:
+            # Concurrent completions may generate another parent wake.
+            return "NO_REPLY"
         if all("RESULT_" + r + " " + RESULTS[r] in prompt for r in ROLES) and "RESULT_denied" in prompt:
             return "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied"
         if "sessions_spawn" not in calls and "RESULT_" not in prompt:
@@ -103,7 +106,10 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         try:
-            reply = respond(request)
+            with self.server.lock:
+                reply = respond(request, self.server.replied)
+                if isinstance(reply, str) and reply.startswith("PIRLO_COMBINED"):
+                    self.server.replied = True
         except Exception as error:
             self.server.errors.append(error)
             self.send_error(400)
@@ -223,6 +229,8 @@ def delegate():
     with ThreadingHTTPServer(("127.0.0.1", 18890), Model) as model:
         model.errors = []
         model.combined = threading.Event()
+        model.lock = threading.Lock()
+        model.replied = False
         threading.Thread(target=model.serve_forever, daemon=True).start()
         gateway = subprocess.Popen(prefix + ["gateway", "run"], cwd="/tmp")
         try:
@@ -247,8 +255,9 @@ def delegate():
             history = subprocess.run(prefix + ["gateway", "call", "chat.history", "--params",
                                                json.dumps({"sessionKey": "agent:main:main", "limit": 10}), "--json"],
                                      timeout=30, cwd="/tmp", text=True, stdout=subprocess.PIPE, check=True)
-            assert "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied" in history.stdout
-            print("PASS: combined reply persisted in the OpenClaw parent session")
+            summary = "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied"
+            assert history.stdout.count(summary) == 1
+            print("PASS: one combined reply persisted in the OpenClaw parent session")
         finally:
             gateway.terminate()
             gateway.wait(timeout=20)
