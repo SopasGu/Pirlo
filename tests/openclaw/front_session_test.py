@@ -1,6 +1,7 @@
 import json
 import time
 import unittest
+from unittest.mock import patch
 
 import front_session
 from code_turn import Inconclusive, expected_lines
@@ -160,6 +161,16 @@ class DecideTest(unittest.TestCase):
                 with self.subTest(observation=observation, choice=choice):
                     with self.assertRaises(Inconclusive):
                         front_session.decide(self.FACTS[observation](), self.fake(choice, []))
+
+    def test_expiry_during_inference_prevents_dispatch_even_with_the_correct_choice(self):
+        facts = observe(2)
+        seen = []
+        deadline = facts["deadline"] / 1000
+        with patch("front_session.time.time", side_effect=[deadline - 1, deadline]):
+            with self.assertRaises(Inconclusive) as caught:
+                front_session.decide(facts, self.fake("pirlo_execute", seen))
+        self.assertEqual(seen, ["active"])
+        self.assertEqual(caught.exception.reasons, {"grant_expired": 1})
 
     def test_model_failure_propagates(self):
         def failing(observation):
