@@ -84,8 +84,23 @@ def apply_grant(role, routes):
     }
     network = {"endpoints": [endpoint], "binaries": [{"path": "/usr/local/bin/python3.12"}]}
     policy.write_text(json.dumps({"version": 1, "network_policies": {"camera": network}}))
-    cli("sandbox", "provider", "attach", role, "camera", "--wait", "--timeout", "30")
+    # The endpointless provider stays withheld until its explicit binding exists.
+    cli("sandbox", "provider", "attach", role, "camera")
+    verify_absent(role)
     cli("policy", "set", role, "--policy", policy, "--wait")
+    # A policy receipt can precede the next refresh of the process environment.
+    for _ in range(30):
+        result = subprocess.run([
+            "openshell", "sandbox", "exec", "-n", role, "--no-login-shell", "--",
+            "/usr/local/bin/python3.12", "-c",
+            "import os,sys; sys.exit(0 if os.environ.get('PROTECT_API_KEY') else 42)",
+        ], timeout=10)
+        if result.returncode == 0:
+            return
+        if result.returncode != 42:
+            result.check_returncode()
+        time.sleep(1)
+    raise TimeoutError(f"Provider never became available for {role}")
 
 
 def verify_absent(role):
