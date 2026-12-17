@@ -29,12 +29,17 @@ def messages(observation, grant):
 
 def propose(tools, facts, infer=native_call.infer):
     state, grant = facts["observation"], facts.get("grant")
+    if state not in TASKS:
+        raise code_turn.Inconclusive(unsupported_stage=1)
     turn = infer(tools, messages(state, grant))
     print(f"Native call: {state} selected={turn['name']} elapsed_s={turn['elapsed_s']:.2f}", flush=True)
     native_call.validate_call(turn, EXPECTED[state], grant)
     if state == "active":
         # The only accepted code is five literal calls. Never run it on the host.
-        turn["calls"] = code_turn.validate(turn["arguments"]["code"])
+        try:
+            turn["calls"] = code_turn.validate(turn["arguments"]["code"])
+        except UnicodeError:
+            raise code_turn.Inconclusive(invalid_encoding=1) from None
     return turn
 
 

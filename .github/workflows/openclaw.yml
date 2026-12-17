@@ -18,6 +18,8 @@ on:
           - disabled
           - check
           - native-check
+          - native
+          - native-timeout
           - front
           - front-timeout
 permissions:
@@ -95,7 +97,7 @@ jobs:
         env:
           PIRLO_OPENCLAW: "1"
           ISOLATED: ${{ inputs.isolated }}
-          PIRLO_MODEL: ${{ inputs.model || inputs.choices == 'front' || inputs.choices == 'front-timeout' }}
+          PIRLO_MODEL: ${{ inputs.model || inputs.choices != 'disabled' && inputs.choices != '' }}
           PIRLO_CHOICES: ${{ inputs.choices }}
         run: |
           lab=(bash tests/openshell/probe.sh)
