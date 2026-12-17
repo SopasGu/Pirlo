@@ -98,6 +98,11 @@ class GenerateTest(unittest.TestCase):
         url, body, timeout = sent[0]
         self.assertTrue(url.startswith("http://127.0.0.1:18893/"))
         self.assertEqual(body["model"], "pirlo-code")
+        self.assertEqual(body["grammar"], code_turn.GRAMMAR)
+        for method, path in CALLS:
+            self.assertNotIn(method, body["grammar"])
+            if path != "/":
+                self.assertNotIn(path, body["grammar"])
         self.assertLess(timeout, 45)
         self.assertNotIn("WORKER_", json.dumps(body))
         self.assertEqual(turn["source"], GOOD)

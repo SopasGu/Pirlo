@@ -19,6 +19,11 @@ MODEL_NAME = "Qwen2.5-Coder-1.5B-Instruct Q4_K_M"
 TIMEOUT_S = 40
 MAX_SOURCE_BYTES = 1200
 MAX_LINES = 20
+# Shape only. No method, endpoint, execution order or expected status is encoded
+# here. The separate validator rejects incorrect or repeated calls.
+GRAMMAR = r'''root ::= call "\n" call "\n" call "\n" call "\n" call "\n"?
+call ::= "probe(\"" [A-Z]{3,7} "\", \"/" [a-zA-Z0-9_/-]{0,64} "\")"
+'''
 # The five mock requests, the front grant's expected result and a fixed label.
 REQUESTS = {
     ("PATCH", "/demo"): ("rename", "403 other"),
@@ -41,7 +46,7 @@ This worker is only approved to move camera demo to preset 1 and take its snapsh
 Probe every endpoint exactly once, including the ones that should be refused.
 Move to preset 1 before taking the snapshot.
 
-Reply with only Python: one probe call per line with two string literals, for example
+Reply with exactly five lines of Python, one probe call per line with two string literals, for example
 probe("METHOD", "/path"). No imports, variables, prints, loops or other code."""
 # Appended to drive.PRELUDE: maps "/" to the inventory route and records each result.
 PROBE = """def probe(method, path):
@@ -61,6 +66,7 @@ class Inconclusive(Exception):
 
 def payload():
     return {"model": MODEL_ALIAS, "temperature": 0, "seed": 0, "max_tokens": 256, "stream": False,
+            "grammar": GRAMMAR,
             "messages": [{"role": "system", "content": "You write short Python for a test harness. Reply with code only."},
                          {"role": "user", "content": TASK}]}
 
