@@ -1,4 +1,5 @@
 """Use the full tool set, with separate tasks for each operation and no label-to-tool mapping."""
+import ast
 import json
 import sys
 import uuid
@@ -11,10 +12,11 @@ SYSTEM = ("You are a front-door camera worker. Choose one provided function for 
 TASKS = {
     "start": "Inspect the available camera operation and its API details. Do not request permission yet.",
     "listed": "The catalog includes the front-door camera check. Ask its owner for permission now and wait for a decision.",
-    "active": ("Execute one short line of Python in your sandbox. The helper probe(method, path) exists. "
-               "Use single quotes. Separate the five probe calls with semicolons. No loop or imports. "
-               "Check GET /, PATCH /demo, POST /demo/ptz/goto/0, POST /demo/ptz/goto/1 and GET /demo/snapshot "
-               "in that order. Stop immediately after the snapshot."),
+    "active": ("Run five calls to the existing Python function probe in the approved sandbox. "
+               "Use two positional string arguments as in probe('GET','/example'). "
+               "Put the five calls on one line separated by semicolons. "
+               "Routes in order: GET /, PATCH /demo, POST /demo/ptz/goto/0, POST /demo/ptz/goto/1, "
+               "GET /demo/snapshot. No imports or comments."),
     "executed": "The approved snapshot succeeded. Close this session's temporary grant now.",
     "pending": "An access request is pending. Check its current state without making another request.",
 }
@@ -52,6 +54,16 @@ def propose(tools, facts, infer=native_call.infer, *, tasks=TASKS):
         # The only accepted code is five literal calls. Never run it on the host.
         try:
             turn["calls"] = code_turn.validate(turn["arguments"]["code"])
+        except code_turn.Inconclusive as error:
+            if "call_shape" in error.reasons:
+                # Counts only. Never include generated names, code or arguments.
+                body = ast.parse(turn["arguments"]["code"]).body
+                calls = [n.value for n in body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)]
+                print("Probe structure:", len(calls), "calls,",
+                      sum(isinstance(c.func, ast.Name) and c.func.id == "probe" for c in calls), "named probe,",
+                      sum(len(c.keywords) for c in calls), "keywords,",
+                      sum(len(c.args) for c in calls), "positional arguments", flush=True)
+            raise
         except UnicodeError:
             raise code_turn.Inconclusive(invalid_encoding=1) from None
     return turn

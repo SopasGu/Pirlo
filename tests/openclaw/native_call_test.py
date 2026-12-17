@@ -195,6 +195,16 @@ class InferTest(unittest.TestCase):
         late = transport(completion([call("pirlo_list_access", "{}")]))[0]
         self.assertEqual(self.reason(send=late, clock=iter([0.0, 46.0]).__next__), "over_time")
 
+    def test_http_and_decoding_errors_hide_response_contents(self):
+        def http_failure(*args):
+            raise native_call.HTTPError("http://localhost/", 500, SECRET, {}, None)
+
+        def invalid_json(*args):
+            raise ValueError(SECRET)
+
+        self.assertEqual(self.reason(send=http_failure), "model_http_status")
+        self.assertEqual(self.reason(send=invalid_json), "model_json_error")
+
     def test_reasons_carry_no_model_output(self):
         body = completion([call("exec_" + SECRET, {"code": SECRET})], content=SECRET)
         self.assertEqual(self.reason(body), "unknown_tool")

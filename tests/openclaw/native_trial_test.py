@@ -80,6 +80,15 @@ class ProposeTest(unittest.TestCase):
                 fake = Fake("pirlo_execute", {"grantId": GRANT, "code": code})
                 self.assertIn(reason, self.reasons("active", fake))
 
+    def test_single_line_source_keeps_the_same_validation(self):
+        code = "; ".join(LINES)
+        turn = Fake("pirlo_execute", {"grantId": GRANT, "code": code})
+        result = native_trial.propose(TOOLS, facts("active", GRANT), infer=turn)
+        self.assertEqual(result["calls"], CALLS)
+        self.assertEqual(result["arguments"]["code"], code)
+        bad = Fake("pirlo_execute", {"grantId": GRANT, "code": code + "; import os"})
+        self.assertIn("statement", self.reasons("active", bad))
+
     def test_unsupported_stages_never_call_the_model(self):
         for state in ["denied", "timed_out", "released", "unknown"]:
             with self.subTest(state=state):
