@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
-import { catalog, digest, type Operation } from "./catalog.ts"
+import { catalog, digest, service, type Operation } from "./catalog.ts"
 import { Controller, fields } from "./controller.ts"
 import { Failure, Store } from "./store.ts"
 import { OpenShell } from "./openshell.ts"
@@ -58,7 +58,8 @@ async function route(req: IncomingMessage, verified: boolean) {
     return { grants, activity: controller.store.history(), operations: catalog,
       roles: [...workers.keys()], now: Date.now() }
   }
-  if (req.method === "GET" && url === "/v1/operations") return worker ? { [worker]: catalog[worker] } : catalog
+  if (req.method === "GET" && url === "/v1/operations")
+    return { service, operations: worker ? { [worker]: catalog[worker] } : catalog }
   if (req.method === "GET" && url === "/v1/activity" && isOwner) return controller.store.history()
   if (req.method === "GET" && url === "/v1/grants" && isOwner)
     return controller.store.all().map(g => controller.status(g.id))
@@ -75,8 +76,7 @@ async function route(req: IncomingMessage, verified: boolean) {
   if (req.method !== "POST" || !action) throw new Failure(405)
   if (action === "execute") {
     if (!worker) throw new Failure(403)
-    fields(await body(req), [])
-    return controller.execute(id, clientId)
+    return controller.execute(id, clientId, await body(req))
   }
   if (isOwner !== (action !== "release")) throw new Failure(403)
   const data = await body(req)

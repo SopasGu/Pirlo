@@ -10,7 +10,7 @@ import type { Runtime } from "./controller.ts"
 import type { Grant } from "./store.ts"
 
 const execute = promisify(execFile)
-const camera = readFileSync(new URL("./camera.py", import.meta.url), "utf8")
+const runner = readFileSync(new URL("./runner.py", import.meta.url), "utf8")
 
 class RuntimeFailure extends Error {
   name = "RuntimeFailure"
@@ -71,14 +71,29 @@ export function matchesPolicy(operation: Operation, applied: unknown) {
   } })
 }
 
+const marker = "PIRLO-RESULT "
+
+// Run the worker's code without treating its exit status as an OpenShell failure.
+async function exec(name: string, code: string) {
+  const { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR } = process.env
+  const args = ["sandbox", "exec", "-n", name, "--no-login-shell", "--", binary, "-I", "-c", runner, code]
+  const stdout = await new Promise<string>(resolve => execFile("openshell", args, {
+    env: { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR }, timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 1 << 20,
+  }, (_error, out) => resolve(String(out ?? ""))))
+  // The code can write to the real stdout too, but a forged line only misleads that same worker.
+  const line = stdout.split("\n").reverse().find(line => line.trimStart().startsWith(marker))
+  try {
+    const result = JSON.parse(line!.trimStart().slice(marker.length))
+    if (Number.isInteger(result.exit) && typeof result.output === "string" && typeof result.truncated === "boolean")
+      return { exit: result.exit as number, output: result.output.slice(-4000), truncated: result.truncated }
+  } catch {}
+  return { exit: null, output: "No result: the code timed out, exited abruptly or the sandbox was unreachable.",
+    truncated: false }
+}
+
 export class OpenShell implements Runtime {
-  async execute(grant: Grant) {
-    const operation = grant.scope.operation
-    const result = await cli("sandbox", "exec", "-n", grant.sandbox, "--no-login-shell", "--",
-      binary, "-I", "-c", camera, operation)
-    const expected = operation === "status" ? "camera_connected" : "snapshot_received"
-    if (result.trim() !== expected) throw new RuntimeFailure("Unexpected worker output")
-    return expected
+  async execute(grant: Grant, code: string) {
+    return exec(grant.sandbox, code)
   }
 
   async inventory() {

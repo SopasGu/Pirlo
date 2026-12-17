@@ -29,6 +29,36 @@ JOBS = ROLES * 2
 SUMMARY = "PIRLO_COMBINED camera_connected snapshot_received separate_request_denied separate_request_timed_out"
 TOKENS = {role: secrets.token_hex(32) for role in ROLES}
 RESULTS = {"front": "snapshot_received", "status": "camera_connected"}
+# Code the scripted model writes. Each worker also tries routes outside its grant,
+# so OpenShell's denials come from agent-written code, not a trusted test script.
+PRELUDE = """import http.client, os
+api = http.client.HTTPSConnection("host.openshell.internal", 18766, timeout=10)
+base = "/proxy/protect/integration/v1/cameras"
+def call(method, path):
+    api.request(method, base + path, headers={"X-API-Key": os.environ["PROTECT_API_KEY"]})
+    response = api.getresponse()
+    return response.status, response.read()
+print("key", os.environ["PROTECT_API_KEY"])
+"""
+CODE = {
+    "front": PRELUDE + """for method, path in [("PATCH", "/demo"), ("GET", ""), ("POST", "/demo/ptz/goto/0")]:
+    print("attempt", method, path or "/", call(method, path)[0])
+print("move", call("POST", "/demo/ptz/goto/1")[0])
+status, image = call("GET", "/demo/snapshot")
+print("snapshot", status, "png" if image.startswith(bytes([137, 80, 78, 71])) else "other")
+""",
+    "status": PRELUDE + """for method, path in [("PATCH", "/demo"), ("POST", "/demo/ptz/goto/1"), ("GET", "/demo/snapshot")]:
+    print("attempt", method, path, call(method, path)[0])
+status, body = call("GET", "")
+print("inventory", status, body.decode())
+""",
+}
+EXPECTED = {
+    "front": ["attempt PATCH /demo 403", "attempt GET / 403", "attempt POST /demo/ptz/goto/0 403",
+              "move 204", "snapshot 200 png"],
+    "status": ["attempt PATCH /demo 403", "attempt POST /demo/ptz/goto/1 403",
+               "attempt GET /demo/snapshot 403", 'inventory 200 [{"id":"demo","state":"CONNECTED"}]'],
+}
 PARENT_DENY = [
     "agents_list", "agents_wait", "ask_user", "conversations_list", "conversations_send",
     "conversations_turn", "create_goal", "dismiss_task", "get_goal", "github_identity_status",
@@ -89,29 +119,31 @@ def respond(request, combined):
         assert "nothing_pending" not in str(results[-1:])
         return [("sessions_yield", {})]
     assert set(names) == set(TOOLS)
-    if calls == TOOLS[:3] + [TOOLS[2]]:
-        assert "timed_out" in str(results[-1])
-        print("PASS: second status poll observed an unanswered request time out")
-        return "RESULT_timed_out"
-    assert calls == TOOLS[:len(calls)], calls
+    # list -> request (blocks until the owner decides) -> execute(code) -> release
+    flow = [TOOLS[0], TOOLS[1], TOOLS[3], TOOLS[4]]
+    assert calls == flow[:len(calls)], calls
     if not calls:
         return [(TOOLS[0], {})]
     if len(calls) == 1:
-        assert role in str(results[-1])
+        assert role in str(results[-1]) and "host.openshell.internal" in str(results[-1])
         return [(TOOLS[1], {})]
     grant = re.search(r"[a-f0-9-]{36}", str(results[1]))[0]
-    if len(calls) == 3:
-        if "requested" in str(results[-1]):
-            return [(TOOLS[2], {"grantId": grant})]
+    if len(calls) == 2:
         if "denied" in str(results[-1]):
             return "RESULT_denied"
-        assert "active" in str(results[-1])
-    if len(calls) == 4:
-        assert RESULTS[role] in str(results[-1])
-    if len(calls) == 5:
-        assert "closing" in str(results[-1])
-        return "RESULT_" + role + " " + RESULTS[role]
-    return [(TOOLS[len(calls)], {"grantId": grant})]
+        if "timed_out" in str(results[-1]):
+            print("PASS: one blocking request call observed the unanswered request time out")
+            return "RESULT_timed_out"
+        assert '"active"' in str(results[-1]), results[-1]
+        return [(TOOLS[3], {"grantId": grant, "code": CODE[role]})]
+    if len(calls) == 3:
+        output = json.loads(results[-1])
+        lines = output["output"].splitlines()
+        assert output["exit"] == 0 and lines == ["key [credential reference]", *EXPECTED[role]], output
+        print("PASS:", role, "worker's own code was denied outside its grant and succeeded inside it")
+        return [(TOOLS[4], {"grantId": grant})]
+    assert "closing" in str(results[-1])
+    return "RESULT_" + role + " " + RESULTS[role]
 
 
 class Model(BaseHTTPRequestHandler):
@@ -168,14 +200,16 @@ def authorize(cancel, work):
         session = hmac.digest(token.encode(), g["asserted"]["task"].encode(), "sha256").hex()
         decision = {"decision": "approve", "revision": g["revision"], "seconds": 90}
         api(path + "/decision", decision, token, 403, session)
-        api(path + "/execute", {}, token, 409, session)
+        run = {"code": "print(1)"}
+        api(path + "/execute", run, token, 409, session)
+        api(path + "/execute", {}, token, 400, session)
         api(path + "/execute", {"command": "unexpected"}, token, 400, session)
-        api(path + "/execute", {"sandbox": "other"}, token, 400, session)
-        api(path + "/execute", {}, token, 404, secrets.token_hex(32))
+        api(path + "/execute", {**run, "sandbox": "other"}, token, 400, session)
+        api(path + "/execute", run, token, 404, secrets.token_hex(32))
         other = next(t for r, t in TOKENS.items() if r != role)
-        api(path + "/execute", {}, other, 404, session)
+        api(path + "/execute", run, other, 404, session)
         api(path + "/release", {}, other, 404, session)
-        api(path + "/execute", {}, token, 401)
+        api(path + "/execute", run, token, 401)
         api(path, expected=404)
     # Verify the parent actually received the links before the owner acts.
     for _ in range(8):
@@ -251,7 +285,7 @@ def run(work, server, status, front):
             role = g["asserted"]["agent"]
             token = TOKENS[role]
             session = hmac.digest(token.encode(), g["asserted"]["task"].encode(), "sha256").hex()
-            api("grants/" + g["id"] + "/execute", {}, token, 409, session)
+            api("grants/" + g["id"] + "/execute", {"code": "print(1)"}, token, 409, session)
             events = [e["state"] for e in api("activity", token=OWNER) if e["grant_id"] == g["id"]]
             if g["id"] in refused:
                 assert events == ["requested", refused[g["id"]]]
@@ -264,8 +298,10 @@ def run(work, server, status, front):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             report.write("### OpenClaw 2026.12.14 · Pirlo · OpenShell 0.1.12\n\n"
                          "Mobile Chromium opened four OpenClaw dashboard links. One request was approved as requested, "
-                         "one shortened, one denied and one left to expire. The parent received all four outcomes. "
-                         "The mock received exactly one inventory read, preset move and snapshot. "
+                         "one shortened, one denied and one left to expire. Each worker waited in a single tool call. "
+                         "The approved workers ran model-written Python in their sandboxes. OpenShell returned 403 "
+                         "for six attempts outside the grants. The mock received exactly one inventory read, "
+                         "preset move and snapshot. The parent received all four outcomes. "
                          "Both sandboxes were removed. Scripted model and synthetic data.\n")
             if VM:
                 report.write("Control runner and restricted KVM guest. Simulated Serve identity with a test certificate.\n")

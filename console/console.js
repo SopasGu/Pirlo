@@ -171,9 +171,7 @@ function scopeInfo(g) {
   const endpoint = g.scope.policy.network_policies.camera.endpoints[0]
   const requested = g.state === "requested"
   const presets = [15, 30, 60, 90, 120, 180, 240].filter(s => s < g.requestedSeconds)
-  const output = g.client.startsWith("openclaw/")
-    ? (g.scope.operation === "front" ? "Snapshot confirmation only" : "Connectivity result only")
-    : g.scope.output
+  const output = g.scope.output
   return `<details id="scope-${g.id}"><summary><span class="show">See details</span><span class="hide">Hide details</span> ${icon("chevron")}</summary>
     ${requested && presets.length ? `<label class="shorten">Allow for
       <select id="duration-${g.id}">
@@ -185,7 +183,7 @@ function scopeInfo(g) {
     <dl>
     <dt>Service</dt><dd>Home Protect · simulated</dd>
     <dt>Purpose</dt><dd>${escapeText(g.asserted.purpose)}</dd>
-    <dt>Result</dt><dd>${escapeText(output)}</dd>
+    <dt>How it runs</dt><dd>${escapeText(output)}</dd>
     <dt>Requested</dt><dd>${duration(g.requestedSeconds)}</dd>
     ${requested ? `<dt>Decide in</dt><dd data-until="${g.decisionDue}"></dd>` : ""}
     </dl>

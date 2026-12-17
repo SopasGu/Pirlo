@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto"
 import { catalog, digest, scope, type Operation } from "./catalog.ts"
 import { Failure, Store, type Grant } from "./store.ts"
 
+export interface Execution { exit: number | null, output: string, truncated: boolean }
+
 export interface Runtime {
   inventory(): Promise<Map<string, string>>
   provision(grant: Grant, check: () => void): Promise<string>
   verify(grant: Grant): Promise<void>
-  execute(grant: Grant): Promise<string>
+  execute(grant: Grant, code: string): Promise<Execution>
   remove(name: string, operation?: Operation): Promise<void>
 }
 
@@ -62,7 +64,11 @@ export class Controller {
     return this.status(id)
   }
 
-  async execute(id: string, client: string) {
+  async execute(id: string, client: string, data: unknown) {
+    fields(data, ["code"])
+    // The code is untrusted. OpenShell's policy, not this check, limits what it can do.
+    if (typeof data.code !== "string" || !data.code.trim() || data.code.length > 8192 || data.code.includes("\0"))
+      throw new Failure(400)
     const grant = this.assigned(id, client)
     if (grant.state !== "active" || this.executing.has(id)) throw new Failure(409)
     this.executing.add(id)
@@ -74,10 +80,11 @@ export class Controller {
         throw new Failure(409)
       }
       if (this.status(id).state !== "active") throw new Failure(409)
-      const result = await this.runtime.execute(grant)
+      const result = await this.runtime.execute(grant, data.code)
+      // Record every run, including one whose output is withheld because the grant closed.
+      this.store.executed(id, this.now(), "exit " + result.exit)
       if (this.status(id).state !== "active") throw new Failure(409)
-      this.store.executed(id, this.now())
-      return { result }
+      return result
     } finally {
       this.executing.delete(id)
     }

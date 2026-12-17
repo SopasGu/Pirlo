@@ -7,12 +7,27 @@ import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
 const tools = {
-  pirlo_list_access: "List the operation available to this worker.",
-  pirlo_request_access: "Request the assigned camera operation for up to two minutes. Owner approval is separate.",
-  pirlo_access_status: "Wait for a decision and verified activation of this session's grant.",
-  pirlo_execute: "Use the approved camera operation. Returns a status marker only.",
+  pirlo_list_access: "Show the camera API operation this worker may request and how its code reaches the API.",
+  pirlo_request_access: "Request this worker's camera operation for up to two minutes. Waits while the owner decides "
+    + "in Pirlo and returns the outcome: active, denied or timed_out.",
+  pirlo_access_status: "Check this session's grant again, waiting up to 90 seconds for a pending decision.",
+  pirlo_execute: "Run your own Python 3.12 code in this worker's OpenShell sandbox while the grant is active. "
+    + "Read the base URL, routes, header and environment variable from pirlo_list_access. The variable holds a placeholder; "
+    + "OpenShell inserts the real key only on routes the owner approved, and other routes return 403. "
+    + "Print what you need: up to 4,000 characters of output come back.",
   pirlo_release_access: "Close this session's grant.",
 }
+const params = {
+  pirlo_list_access: {},
+  pirlo_request_access: {},
+  pirlo_access_status: { grantId: { type: "string", description: "Pirlo grant ID from the request" } },
+  pirlo_execute: {
+    grantId: { type: "string", description: "Pirlo grant ID from the request" },
+    code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters" },
+  },
+  pirlo_release_access: { grantId: { type: "string", description: "Pirlo grant ID from the request" } },
+}
+const pending = ["requested", "approved", "provisioning"]
 
 const run = promisify(execFile)
 const ownerOrigin = process.env.PIRLO_OWNER_ORIGIN ?? "http://127.0.0.1:18767"
@@ -51,42 +66,52 @@ export function reviewLinks(api, execute = run) {
 
 function tool(ctx, name, notify) {
   const role = ctx.agentId
-  const needsId = !["pirlo_list_access", "pirlo_request_access"].includes(name)
+  const properties = params[name]
   return {
     name, label: name, description: tools[name],
-    parameters: {
-      type: "object", additionalProperties: false,
-      properties: needsId ? { grantId: { type: "string", description: "Pirlo grant ID from the request" } } : {},
-      required: needsId ? ["grantId"] : [],
-    },
-    async execute(_id, params, signal) {
+    parameters: { type: "object", additionalProperties: false, properties, required: Object.keys(properties) },
+    async execute(_id, input, signal) {
       if (!["front", "status"].includes(role) || !ctx.sessionKey?.startsWith("agent:" + role + ":subagent:"))
         throw new Error("Only delegated camera workers may call Pirlo")
       const task = createHash("sha256").update(ctx.sessionKey).digest("hex")
-      if (Object.keys(params).length !== Number(needsId)
-          || (needsId && !/^[a-f0-9-]{36}$/.test(params.grantId))) throw new Error("Invalid grant arguments")
+      const keys = Object.keys(input)
+      if (keys.length !== Object.keys(properties).length || keys.some(key => !Object.hasOwn(properties, key))
+          || ("grantId" in input && !/^[a-f0-9-]{36}$/.test(input.grantId))
+          || ("code" in input && (typeof input.code !== "string" || input.code.length > 8192)))
+        throw new Error("Invalid grant arguments")
       const token = readFileSync(join(homedir(), ".pirlo-" + role), "utf8").trim()
       const session = createHmac("sha256", token).update(task).digest("hex")
-      const path = "grants/" + params.grantId
+      const path = "grants/" + input.grantId
 
-      async function call(route, data) {
+      async function call(route, data, timeout = 25_000) {
         const response = await fetch("http://127.0.0.1:18767/v1/" + route, {
           method: data ? "POST" : "GET", redirect: "error",
           headers: { Authorization: "Bearer " + token, "X-Pirlo-Session": session, "Content-Type": "application/json" },
           body: data && JSON.stringify(data),
-          signal: AbortSignal.any([AbortSignal.timeout(25_000), ...(signal ? [signal] : [])]),
+          signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
         })
         if (!response.ok) throw new Error("Pirlo rejected request: " + response.status)
         return response.json()
       }
 
+      // Poll Pirlo, not the model: one tool call covers the owner's decision and activation.
+      async function settle(grant, seconds) {
+        const until = Date.now() + seconds * 1000
+        while (pending.includes(grant.state) && Date.now() < until) {
+          await sleep(500, undefined, { signal })
+          grant = await call("grants/" + grant.id)
+        }
+        return grant
+      }
+
       let details
       if (name === "pirlo_list_access") {
-        const catalog = await call("operations")
-        details = { operation: role, description: catalog[role].description }
+        const { service, operations } = await call("operations")
+        const { description, routes } = operations[role]
+        details = { operation: role, description, routes, baseUrl: service.url, header: service.header,
+          credentialVariable: service.reference }
       } else if (name === "pirlo_execute") {
-        const { result } = await call(path + "/execute", {})
-        details = { result }
+        details = await call(path + "/execute", { code: input.code }, 90_000)
       } else {
         let grant
         if (name === "pirlo_request_access") {
@@ -95,15 +120,12 @@ function tool(ctx, name, notify) {
             purpose: role === "front" ? "Check simulated front door" : "Check simulated camera status",
           })
           await notify(ctx, grant)
+          // The request expires after two minutes; activation can take another minute.
+          grant = await settle(grant, 190)
         } else if (name === "pirlo_release_access") {
           grant = await call(path + "/release", {})
         } else {
-          const until = Date.now() + 90_000
-          do {
-            grant = await call(path)
-            if (!["requested", "approved", "provisioning"].includes(grant.state)) break
-            await sleep(500, undefined, { signal })
-          } while (Date.now() < until)
+          grant = await settle(await call(path), 90)
         }
         details = { grantId: grant.id, state: grant.state, deadline: grant.deadline }
       }

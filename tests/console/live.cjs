@@ -19,6 +19,17 @@ async function api(path, key, payload, expected = 200) {
   return response.json()
 }
 
+// Worker-written code: move to the approved preset and read the snapshot.
+const code = [
+  "import http.client, os",
+  "api = http.client.HTTPSConnection('host.openshell.internal', 18766, timeout=10)",
+  "headers = {'X-API-Key': os.environ['PROTECT_API_KEY']}",
+  "for method, path in [('POST', '/demo/ptz/goto/1'), ('GET', '/demo/snapshot')]:",
+  "    api.request(method, '/proxy/protect/integration/v1/cameras' + path, headers=headers)",
+  "    response = api.getresponse()",
+  "    print(method, response.status, len(response.read()) > 0)",
+].join("\n")
+
 async function login(page, key) {
   await page.locator("#token").fill(key)
   await page.getByRole("button", {name:"Unlock console"}).click()
@@ -107,15 +118,15 @@ async function run() {
     await page.locator("#back").click()
     await page.locator('a[href="#active"]').click()
     await page.locator(".pill.active").waitFor({timeout:75000})
-    const result = await api("grants/" + door.id + "/execute", front, {})
-    assert.equal(result.result,"snapshot_received")
-    console.log("PASS: real activation, snapshot marker and status readback")
+    const result = await api("grants/" + door.id + "/execute", front, {code})
+    assert.deepEqual(result, {exit:0, output:"POST 204 false\nGET 200 true\n", truncated:false})
+    console.log("PASS: real activation, worker-written code and status readback")
     // Make only this disposable controller lose its CLI, while the gateway keeps running.
     renameSync(cli, cli + ".offline")
     await page.locator('[data-action="revoke"]').tap()
     await page.locator("#confirm").tap()
     await page.getByText("Cleanup unconfirmed",{exact:true}).waitFor()
-    await api("grants/" + door.id + "/execute", front, {}, 409)
+    await api("grants/" + door.id + "/execute", front, {code}, 409)
     renameSync(cli + ".offline", cli)
     await page.getByText("No open grants").waitFor({timeout:80000})
     assert.equal((await api("grants/" + door.id, owner)).state,"closed")
