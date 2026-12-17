@@ -25,9 +25,9 @@ That includes requested, approved, active, closing, closed, and cleanup-unconfir
 
 ## Architecture
 
-**D6. The demonstration runs on two LXD virtual machines on one host.**
+**D6. Staged hardware testing runs on two LXD virtual machines on one host after remote acceptance.**
 `pirlo-agent` runs OpenClaw and the Pirlo plugin. `pirlo-control` runs the Pirlo controller and console, an OpenShell gateway with Docker sandboxes, and the credential store.
-*Why:* The machine boundary is the trust boundary and reads clearly in the architecture diagram. They are full VMs, not containers, so Docker runs cleanly inside `pirlo-control`. LXD is already installed on the demo host.
+*Why:* Separate machines let us verify which services the client can reach. First prove the layout remotely with synthetic data using the [build plan](build-plan.md). Qualify the local VMs separately before connecting hardware.
 
 **D7. Use the latest OpenShell and OpenClaw releases, pinned at the start of the spike.**
 *Why:* The execution handoff, provider bindings, and visibility of the final policy are version-sensitive. **Spike:** record a working combination in S0.2 and test the restricted execution path in S3 before choosing the backend.
@@ -128,7 +128,7 @@ It walks through the demonstration table in the README: delegation, two independ
 
 ## Packaging and submission
 
-**D32. Judges get a one-command quickstart on any Linux host with Docker.**
+**D32. Judges get a one-command quickstart on Linux hosts that pass OpenShell runtime qualification.**
 It includes OpenShell, Pirlo, a fresh OpenClaw with an orchestrator and two workers, and a mock Protect-compatible service. A second step swaps in their own service and key. It is documented as less isolated than the two-VM layout.
 
 **D33. The repository becomes public at submission under Apache-2.0,** after checking that no hostnames, network names, camera identifiers, or keys appear in the code or the history.

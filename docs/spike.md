@@ -2,15 +2,15 @@
 
 Use synthetic credentials and the mock service until the authorization and enforcement checks pass. Record results, dates, and versions below. An unchecked item is an open question. If a required property fails, keep that integration disabled until its fallback passes the same check.
 
-**Run order** — S0 environment → S3 management isolation → S1 custody → S2 enforcement → S4 OpenClaw and approval → S7 lifecycle → S5 staged camera → S6 models → S8 packaging. Prepare the mock from S8.1 before S1. Repeat the relevant S2 checks on the staged system after S5.1. Section numbers remain stable for decision references.
+Follow the [remote-first build plan](build-plan.md). Start with S0.1 and prepare the mock from S8.1. Run S3, S1, S2, S7, and S4 remotely as the components become available. Repeat them across two machines before the [hardware gate](build-plan.md#hardware-gate). Reserve home-network S0.3, S5, and local S6 for staged acceptance. Repeat the relevant S2 checks after S5.1, then finish S8.
 
 Use a scratch gateway for anything that changes gateway configuration. Never run these checks against another OpenShell or OpenClaw installation.
 
 ## 0. Environment
 
-- [ ] **S0.1 LXD virtual machines.** Run `lxd init` on the demo host. Create `pirlo-control` and `pirlo-agent` with `lxc launch ubuntu:24.04 <name> --vm`.
-  **Pass:** Docker runs on `pirlo-control`. Only the required service ports are reachable. The agent VM can reach Pirlo's client interface without direct access to Protect or gateway administration.
-  **Fallback:** adjust the LXD network (bridged instead of NAT). Use libvirt only if LXD VMs cannot run Docker.
+- [ ] **S0.1 Remote host qualification.** Run the [clean-host probe](build-plan.md#stage-0--qualify-a-clean-host) on GitHub Actions. Repeat on any candidate Codex Cloud or disposable Linux control VM.
+  **Pass:** A real OpenShell sandbox starts and the paired allow/deny probe agrees with the receiver ledger. Record the platform, pinned versions, and evidence for each host separately.
+  **Fallback:** move enforcement to a qualified disposable Linux VM. Keep portable tests on hosted runners.
   *Result:*
 
 - [ ] **S0.2 Versions.** Install the latest OpenShell gateway and CLI on `pirlo-control`. Install the latest OpenClaw and `@openclaw/openshell-sandbox` on `pirlo-agent`.
@@ -20,6 +20,11 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S0.3 Console identity.** Expose a test page on `pirlo-control` with Tailscale Serve.
   **Pass:** Pirlo accepts the configured owner's verified identity, rejects another tailnet user, and refuses direct requests that supply their own identity headers.
+  *Result:*
+
+- [ ] **S0.4 Two-machine boundary.** For remote acceptance, use two disposable machines with a private route. Repeat on isolated LXD VMs for staged hardware after the hardware gate.
+  **Pass:** Docker runs on `pirlo-control`. The agent VM reaches Pirlo's client interface without direct access to the mock or real Protect service, the vault, or gateway administration. Verify the boundary in both deployments.
+  **Fallback:** if two hosted tasks cannot provide that boundary, use a private pair of Linux VMs. Record single-host results separately.
   *Result:*
 
 ## 1. Credential custody
@@ -173,7 +178,7 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
   **Pass:** the same worker code works unchanged against the mock and the real system for every operation in the demonstration.
   *Result:*
 
-- [ ] **S8.2 One command.** On a clean Linux host with Docker, run the quickstart.
+- [ ] **S8.2 One command.** On a clean Linux host that passes S0.1, run the quickstart.
   **Pass:** the full demonstration flow works against the mock with no account, and swapping in a template and key works too.
   *Result:*
 

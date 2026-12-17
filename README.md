@@ -4,6 +4,8 @@
 
 > **Status — design proposal.** Pirlo is a self-hosted credential broker. The workflows and security properties below are targets. The [validation checklist](docs/spike.md) describes how to test them, and the [decision log](docs/decisions.md) explains the tradeoffs.
 
+The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux environment, synthetic credentials, and a simulated camera. It defines what must pass before testing on a home network.
+
 Pirlo is a general tool. Other agent runtimes could use the same grant protocol. **OpenClaw is the first client**, and the first demonstration is built for the [DEV OpenClaw Challenge](https://dev.to/challenges/openclaw-2026-12-16), North Pole Security Award.
 
 Imagine asking your home assistant, *“Is there a package at the front door, and are my cameras all online?”* Your assistant splits the job between two helper agents. One needs to point the camera at the door and take a picture. The other only needs to read camera status. Your camera system's API key would let either of them do anything, including change settings. How do you give each helper just enough access?
@@ -243,7 +245,7 @@ Afterward the owner should be able to answer three questions. **Who used my acco
 
 ## Planned quickstart
 
-The repository will include a one-command quickstart for any Linux host with Docker. It brings up an OpenShell gateway, Pirlo, a fresh OpenClaw with one orchestrator and two workers, and a mock Protect-compatible service, so it works without any account. To use your own service, add a template and enter your key when prompted. The quickstart runs everything on one host, so it is less isolated than the two-machine layout.
+The planned one-command quickstart targets Linux hosts that pass OpenShell's runtime checks. It brings up an OpenShell gateway, Pirlo, a fresh OpenClaw with one orchestrator and two workers, and a mock Protect-compatible service with synthetic accounts. The quickstart runs everything on one host, so it is less isolated than the two-machine layout.
 
 ## Scope
 
