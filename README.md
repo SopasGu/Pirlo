@@ -167,7 +167,9 @@ operations:
     max_duration: 5m
 ```
 
-Method and path rules allow repeated calls in any order. A PTZ snapshot captures **whatever the camera sees at that moment**. The permission covers this camera, including other views if it moves. The console must disclose that scope. A guarantee of one image or one view requires a trusted operation that verifies the view and enforces an atomic usage limit before forwarding.
+UniFi Protect has a [dedicated move-to-preset endpoint](https://developer.ui.com/protect/v7.4.112/post-v1camerasidptzgotoslot). In this example, Front Door is preset 2 in Protect and slot 1 in the API. Pirlo pins the approved move to `POST …/ptz/goto/1`. A move to another preset, including home (`-1`), falls outside the grant. Each installation must verify its own preset mapping.
+
+The [snapshot endpoint](https://developer.ui.com/protect/v7.4.114/get-v1camerasidsnapshot) takes a camera ID and captures the current view. The workflow moves first, waits for the camera to settle, then takes a snapshot. The two allowed routes can still be called repeatedly in either order, and auto-tracking can change the view. A strict single-use or view-specific grant would require a trusted operation that enforces the count or verifies the view before releasing the image.
 
 Planned templates include UniFi Protect, GitHub, a generic bearer-token API, and an OpenAI-compatible API. When a profile cannot express an operation safely, a trusted adapter can expose fixed operations and hold the upstream key. OpenShell then limits the worker to that adapter.
 
@@ -185,7 +187,7 @@ Planned templates include UniFi Protect, GitHub, a generic bearer-token API, and
 2. **Request.** Each worker requests access through the plugin. Pirlo verifies the client and the assigned sandbox and records the requested scope.
 3. **Approve.** Follow the two dashboard links to Pirlo. Review each operation and approve the grants independently.
 4. **Activate.** Pirlo keeps worker execution gated while it installs the policy, attaches the provider, and checks the resulting effective rules against the approved scope. It waits for the sandbox to apply that revision and rechecks the deadline before releasing the worker. A mismatch triggers cleanup.
-5. **Work.** The Front-Door Checker calls the preset and snapshot endpoints. The proxy inserts the key only on those requests. The worker sends the image to the local vision model. The Camera Status worker reads the camera list.
+5. **Work.** The Front-Door Checker moves to the approved preset, waits for the camera to settle, and retrieves a snapshot for local vision. If the doorway is out of frame, it reports that it could not verify the delivery. The Camera Status worker independently reads the camera list.
 6. **Answer.** Each worker reports back. The orchestrator replies with what it sees and when the image was captured. A current image shows whether a package is visible now, not when it arrived.
 7. **Close.** On completion, revocation, or the deadline, Pirlo detaches the provider, verifies the same placeholder no longer works, records the outcome, and recreates the sandbox.
 

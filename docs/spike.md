@@ -130,8 +130,8 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
   **Fallback:** use the narrowest role that works, and state it in the post (D28).
   *Result:*
 
-- [ ] **S5.2 Camera behavior.** Run preset slot 1 then a snapshot, with the existing patrol paused.
-  **Pass:** the snapshot shows the front door. Note the effect of auto-tracking and the 30-second return home.
+- [ ] **S5.2 Camera behavior.** With the patrol paused, verify Front Door maps to API slot 1 on the demo camera. Start from a different view, call `POST …/ptz/goto/1`, wait for the camera to settle, then call `GET …/snapshot`. Record the delay. Repeat with a staged off-target frame.
+  **Pass:** The first image shows the front door. The worker reports an inconclusive result for the off-target frame. Record the effect of auto-tracking and the 30-second return home. Verify OpenShell denies moves to other slots, including home.
   *Result:*
 
 ## 6. Models
