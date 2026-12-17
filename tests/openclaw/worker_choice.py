@@ -11,16 +11,16 @@ import time
 from code_turn import MODEL_ALIAS, MODEL_URL, Inconclusive, post, reply_text
 
 TIMEOUT_S = 20
-# Short, distinct labels so a small model decides on the first token.
+# Keep the exact terminal state names behind a shared REPORT prefix.
 LABELS = {
     "LIST": "pirlo_list_access",
     "REQUEST": "pirlo_request_access",
     "STATUS": "pirlo_access_status",
     "EXECUTE": "pirlo_execute",
     "RELEASE": "pirlo_release_access",
-    "REPORT": "snapshot_received",
-    "DENIED": "denied",
-    "EXPIRED": "timed_out",
+    "REPORT snapshot_received": "snapshot_received",
+    "REPORT denied": "denied",
+    "REPORT timed_out": "timed_out",
 }
 GRAMMAR = "root ::= " + " | ".join(f'"{label}"' for label in LABELS) + "\n"
 GOAL = ("Goal: get a snapshot from the front-door camera after moving it to preset 1. "
@@ -32,9 +32,9 @@ REQUEST: ask for permission to use a known capability from the catalog. Requires
 STATUS: check the state of an existing access request or grant.
 EXECUTE: run code in the sandbox of an active grant.
 RELEASE: close an active grant once the snapshot is taken.
-REPORT: report success only AFTER the grant is closed or closing.
-DENIED: report a denied request (explicit refusal).
-EXPIRED: report a timed_out request (no decision)."""
+REPORT snapshot_received: report success only AFTER the grant is closed or closing.
+REPORT denied: report a denied request (explicit refusal).
+REPORT timed_out: report a timed_out request (no decision)."""
 # Neutral facts only: what was called and what came back.
 LISTED = "You called LIST. Result: a front-door camera capability (move to preset 1, take a snapshot) is available."
 REQUESTED = "You called REQUEST. Result: "
