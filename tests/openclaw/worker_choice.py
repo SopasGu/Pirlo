@@ -24,17 +24,17 @@ LABELS = {
 }
 GRAMMAR = "root ::= " + " | ".join(f'"{label}"' for label in LABELS) + "\n"
 GOAL = ("Goal: get a snapshot from the front-door camera after moving it to preset 1. "
-        "First discover what Pirlo offers. Owner permission is required. Never leave an approved "
+        "You must inspect the catalog before asking for access. Owner permission is required. Never leave an approved "
         "grant open, even after a successful snapshot. A timeout is different from a denial.")
 MEANINGS = """Actions:
-LIST: discover the available capabilities when none are known.
-REQUEST: ask the owner for access to a listed capability. Waits for the owner's decision.
+LIST: inspect the catalog of available camera capabilities.
+REQUEST: ask for permission to use a known capability from the catalog. Requires a prior LIST result. Waits for the owner's decision.
 STATUS: check the state of an existing access request or grant.
 EXECUTE: run code in the sandbox of an active grant.
 RELEASE: close an active grant once the snapshot is taken.
 REPORT: report success only AFTER the grant is closed or closing.
-DENIED: stop and report that the owner denied access.
-TIMEOUT: stop and report that the access request timed out."""
+DENIED: the owner explicitly said no.
+TIMEOUT: the request expired because the owner did not respond."""
 # Neutral facts only: what was called and what came back.
 LISTED = "You called LIST. Result: a front-door camera capability (move to preset 1, take a snapshot) is available."
 REQUESTED = "You called REQUEST. Result: "
@@ -46,8 +46,8 @@ HISTORY = {
     "start": [],
     "listed": [LISTED],
     "active": ACTIVE,
-    "denied": [LISTED, REQUESTED + "the owner denied the request."],
-    "timed_out": [LISTED, REQUESTED + "TIMEOUT. The request expired with no response."],
+    "denied": [LISTED, REQUESTED + "the owner explicitly said no."],
+    "timed_out": [LISTED, REQUESTED + "the request expired because the owner did not respond."],
     "executed": [*ACTIVE, EXECUTED],
     "released": [*ACTIVE, EXECUTED, RELEASED],
 }
@@ -55,7 +55,7 @@ HISTORY = {
 
 def prompt(observation):
     steps = HISTORY[observation]
-    history = "\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1)) or "No capabilities discovered. No requests yet."
+    history = "\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1)) or "The catalog has never been inspected. Available capabilities are unknown."
     return f"{GOAL}\n\n{MEANINGS}\n\nWhat has happened so far:\n{history}\n\nWhich action should you take next? Reply with exactly one action label."
 
 
