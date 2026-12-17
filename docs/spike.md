@@ -146,6 +146,8 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 In the [explicit denial run](https://github.com/SopasGu/Pirlo/actions/runs/50163037575) and the [timeout run](https://github.com/SopasGu/Pirlo/actions/runs/50163031823), Qwen selected all eight expected front-worker actions or reports in each run. The parent and status role remained scripted. The [lab guide](../tests/openclaw/README.md) records the prompt tuning and which decisions still belong to the fixture. S4.6 and the full real-model acceptance trial remain open.
 
+The [hybrid denial run](https://github.com/SopasGu/Pirlo/actions/runs/50179814629) and [hybrid timeout run](https://github.com/SopasGu/Pirlo/actions/runs/50179819400) passed with native function calls for discovery, requesting access and release. Qwen generated five such calls per run using the complete set of OpenClaw tool definitions. The lab provided short tasks and used a separate constrained turn for Python. Generating the Python directly inside a native execution call remains unreliable.
+
 ## 5. Camera system account
 
 - [ ] **S5.1 Dedicated account.** Create a local Protect account for Pirlo with the narrowest role that still allows camera moves.

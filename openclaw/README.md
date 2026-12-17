@@ -1,6 +1,6 @@
 # Pirlo for OpenClaw
 
-A real OpenClaw gateway delegates each of two camera checks twice. The plugin posts a **Review in Pirlo** link for each request in the parent chat. A mobile Chromium test opens the links from the OpenClaw dashboard and makes decisions in the owner console. By default a Chat Completions fixture scripts tool selection and replies. The [optional CPU model](../tests/openclaw/README.md) can generate the approved front worker’s five Python calls and choose tools and reports for both front sessions. The fixture summarizes tool results and supplies grant IDs. The camera is a synthetic HTTPS service.
+A real OpenClaw gateway delegates each of two camera checks twice. The plugin posts a **Review in Pirlo** link for each request in the parent chat. A mobile Chromium test opens the links from the OpenClaw dashboard and makes decisions in the owner console. By default a Chat Completions fixture scripts tool selection and replies. The [optional CPU model](../tests/openclaw/README.md) can generate the approved front worker’s five Python calls and choose tools and reports for both front sessions. In the hybrid modes Qwen gets the actual OpenClaw tool schemas for discovery, requesting access and release. The release call must copy the exact grant ID from the task. A separate constrained turn generates the Python, and the fixture supplies the execution grant ID. The camera is a synthetic HTTPS service.
 
 Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) on the branch under test. The default [isolated lab](../tests/vm/README.md) boots OpenClaw in a restricted Ubuntu guest on the disposable control runner. Turn off **isolated** for the single-host test with two Linux accounts. Neither mode needs repository secrets or home services.
 
@@ -34,7 +34,7 @@ The [native OpenShell backend](https://docs.openclaw.ai/gateway/openshell) expec
 | Second front door session | Deny | Only requested and denied events |
 | Second status session | Leave unanswered | Timed out, decision buttons removed and no execution |
 
-With `choices=front-timeout`, the second front session expires and the second status session receives an explicit denial. Both must stop without execution.
+With `choices=front-timeout` or `choices=hybrid-timeout`, the second front session expires and the second status session receives an explicit denial. Both must stop without execution.
 
 ## What remains unproven
 
