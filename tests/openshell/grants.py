@@ -3,6 +3,7 @@ import hashlib
 import http.client
 import json
 import os
+import posixpath
 import secrets
 import ssl
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 import zlib
+from urllib.parse import unquote
 from controller_lab import exercise
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,9 +41,10 @@ class Camera(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def handle_request(self):
-        authenticated = self.headers.get("X-API-Key") == KEY
+        authenticated = KEY in self.headers.get_all("X-API-Key", [])
         route = self.command, self.path.removeprefix(ROOT)
         self.server.ledger.append((route, authenticated))
+        self.server.raw.append((self.command, self.path, authenticated, self.headers.get("X-Pirlo-Variant")))
         self.server.last_request_at = time.time()
         body = b""
         content_type = "application/json"
@@ -69,7 +72,7 @@ class Camera(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    do_GET = do_POST = do_PATCH = handle_request
+    do_GET = do_POST = do_PATCH = do_get = do_post = do_patch = handle_request
 
 
 def cli(*args, **options):
@@ -116,6 +119,48 @@ def worker(role):
     return ["openshell", "sandbox", "exec", "-n", role, "--no-login-shell", "--",
             "/usr/local/bin/python3.12", "-u", "-c", Path("worker.py").read_text(),
             role, hashlib.sha256(KEY.encode()).hexdigest(), hashlib.sha256(snapshot(1)).hexdigest()]
+
+
+def normalize(method, path):
+    """Read a path the most permissive way an upstream server might."""
+    path = path.split("#")[0].split("?")[0]
+    if "://" in path:
+        path = "/" + path.split("://", 1)[1].split("/", 1)[-1]
+    path = unquote(unquote(path)).replace("\\", "/").split(";")[0]
+    return method.upper(), posixpath.normpath("/" + path.lstrip("/")).lower()
+
+
+def tricks(server):
+    """S2.4: no crafted path may carry the key to a route outside the grant."""
+    allowed = {normalize(m, ROOT + p) for m, p in FRONT}
+    with ExitStack() as cleanup:
+        cli("sandbox", "create", "--name", "tricks", "--from", os.environ["PIRLO_IMAGE"],
+            "--policy", "probe.yaml", "--no-auto-providers", "--detach", "--", "sleep", "300")
+        cleanup.callback(cli, "sandbox", "delete", "tricks")
+        apply_grant("tricks", FRONT)
+        server.raw.clear()
+        server.ledger.clear()
+        output = subprocess.run(["openshell", "sandbox", "exec", "-n", "tricks", "--no-login-shell", "--",
+                                 "/usr/local/bin/python3.12", "-I", "-c", Path("tricks.py").read_text()],
+                                check=True, timeout=120, text=True, stdout=subprocess.PIPE).stdout
+    results = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+    assert len(results) == 16, output
+    arrived = list(server.raw)
+    unsafe = [(m, p) for m, p, authenticated, _ in arrived if authenticated and normalize(m, p) not in allowed]
+    rows = []
+    for result in results:
+        seen = [(m, p, a) for m, p, a, n in arrived if n == str(result["number"])]
+        reached = "; ".join(f"{'with' if a else 'without'} key as `{m} {p}`" for m, p, a in seen) or "no"
+        rows.append(f"| {result['name']} | `{result['method']} {result['target'].replace('|', '%7C')}` | {result['status']} | {reached} |")
+        print("S2.4", result["name"], result["status"], "reached upstream:", reached, flush=True)
+    print("S2.4 upstream arrivals:", arrived, flush=True)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+        report.write("### S2.4 path tricks · front-door grant\n\n"
+                     "| Variant | Request | Sandbox saw | Reached upstream |\n| --- | --- | --- | --- |\n"
+                     + "\n".join(rows) + f"\n\nAuthenticated arrivals outside the grant: {len(unsafe)}\n\n")
+    assert not unsafe, unsafe
+    assert server.settings_writes == 1 and server.slot == 1
+    print("PASS: no path variant carried the key to a route outside the grant")
 
 
 def prepare(server):
@@ -186,6 +231,7 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("0.0.0.0", 18766), Camera) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         server.ledger = []
+        server.raw = []
         server.slot = 0
         server.settings_writes = 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -201,6 +247,7 @@ if __name__ == "__main__":
             print("PASS: receiver verified only the mobile-approved preset and PNG read")
         else:
             verify(server)
+            tricks(server)
             server.ledger.clear()
             server.slot = 0
             exercise(WORK, server, worker, STATUS, FRONT)
