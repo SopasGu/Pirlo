@@ -30,7 +30,6 @@ const icon = name => `<svg class="${name}" aria-hidden="true" viewBox="0 0 24 24
 const escapeText = value => String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c])
 const count = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many)
 const roleName = name => name === "front" ? "Front Door Checker" : name === "status" ? "Camera Status" : name
-const operationName = op => op === "front" ? "Front door snapshot" : "Camera inventory"
 const time = ms => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })
 const stamp = ms => new Date(ms).toLocaleDateString([], {month:"short",day:"numeric"}) + " · " + time(ms)
 const route = () => (location.hash.slice(1) || (preview ? "approvals" : "home")).split("/")
@@ -181,7 +180,7 @@ function scopeInfo(g) {
     <p>${escapeText(g.scope.description)}</p>
     ${requested ? `<p>Time starts at approval. Access may continue during a controller outage.</p>` : ""}
     <dl>
-    <dt>Service</dt><dd>Home Protect · simulated</dd>
+    <dt>Service</dt><dd>${escapeText(g.scope.service)}</dd>
     <dt>Purpose</dt><dd>${escapeText(g.asserted.purpose)}</dd>
     <dt>How it runs</dt><dd>${escapeText(output)}</dd>
     <dt>Requested</dt><dd>${duration(g.requestedSeconds)}</dd>
@@ -229,7 +228,7 @@ function grantCard(g) {
     <div class="meta">${pill(g.state)}
     ${running ? `<span>Scheduled close in <strong data-until="${g.deadline}"></strong></span>` : ""}</div>
     <h2>${escapeText(roleName(g.asserted.agent))}</h2>
-    <p>Home Protect · ${operationName(g.scope.operation)}</p>
+    <p>${escapeText(g.scope.service)} · ${escapeText(g.scope.title)}</p>
     <small>${requester(g)} · #${g.id.slice(-6)}</small>
     ${warning ? `<p class="warn">${warning}</p>` : ""}
     ${!running && !warning && g.reason ? `<p>${labels[g.state]} · ${escapeText(g.reason.replaceAll("_", " "))}</p>` : ""}
@@ -241,10 +240,10 @@ function grantCard(g) {
 
 function vault() {
   return `<article class="panel"><span class="eyebrow">OpenShell provider</span>
-    <h2>Home Protect</h2><p>Simulated UniFi Protect · Managed by OpenShell</p>
+    <h2>${escapeText(data.service)}</h2><p>Managed by OpenShell</p>
     <p>The key stays with OpenShell. Each operation requires a separate owner decision.</p></article>
     ${Object.entries(data.operations).map(([op, item]) => `<article class="panel">
-    <h3>${operationName(op)}</h3><p>${escapeText(item.description)}</p>
+    <h3>${escapeText(item.title)}</h3><p>${escapeText(item.description)}</p>
     <details><summary>Allowed routes</summary>${item.routes.map(r => `<p><code>${escapeText(r.method)} ${escapeText(r.path)}</code></p>`).join("")}</details>
     </article>`).join("")}`
 }
@@ -258,7 +257,7 @@ function agentList(agents) {
 }
 
 function grantLink(g) {
-  return `<a class="line" href="#grant/${g.id}"><span><strong>${operationName(g.scope.operation)}</strong>
+  return `<a class="line" href="#grant/${g.id}"><span><strong>${escapeText(g.scope.title)}</strong>
     <small>${g.sandbox}</small></span>${pill(g.state)}</a>`
 }
 
@@ -335,7 +334,7 @@ main.addEventListener("change", event => {
 
 function confirmRevoke(g) {
   modal.innerHTML = `<h2 id="dialog-title">Revoke access?</h2>
-    <p>${escapeText(roleName(g.asserted.agent))} · ${operationName(g.scope.operation)} · #${g.id.slice(-6)}</p>
+    <p>${escapeText(roleName(g.asserted.agent))} · ${escapeText(g.scope.title)} · #${g.id.slice(-6)}</p>
     <p>Pirlo will start cleanup immediately. Access may persist until removal is confirmed.</p>
     <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
     <button class="danger" id="confirm">Revoke</button></div>`

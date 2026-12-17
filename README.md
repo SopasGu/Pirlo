@@ -141,7 +141,7 @@ Each registered client gets a Pirlo credential and an isolated workspace managed
 
 A service is two short files. Neither contains a secret. The schema below is illustrative until the spike fixes it.
 
-The [test provider profile](tests/openshell/protect.yaml) declares the credential and header. Each sandbox policy binds the provider to its own approved endpoint through `credential_binding.provider`. This lets two workers share one provider with different route permissions.
+The [test provider profile](services/protect-mock/profile.yaml) declares the credential and header. Each sandbox policy binds the provider to its own approved endpoint through `credential_binding.provider`. This lets two workers share one provider with different route permissions.
 
 ```yaml
 # services/protect/profile.yaml

@@ -19,7 +19,7 @@ const hash = (s: string) => createHash("sha256").update(s).digest()
 const credentials = { owner: owner && hash("Bearer " + owner), client: hash("Bearer " + client) }
 const workers = new Map<Operation, Buffer>()
 const used = new Set([owner, client])
-for (const role of ["front", "status"] as const) {
+for (const role of Object.keys(catalog)) {
   const token = process.env["PIRLO_" + role.toUpperCase() + "_TOKEN"]
   if (!token) continue
   if (!/^[a-f0-9]{64}$/.test(token) || used.has(token)) throw new Error("Invalid worker credential")
@@ -55,7 +55,7 @@ async function route(req: IncomingMessage, verified: boolean) {
   if (req.method === "GET" && url === "/v1/console") {
     if (!isOwner) throw new Failure(403)
     const grants = controller.store.all().map(g => controller.status(g.id))
-    return { grants, activity: controller.store.history(), operations: catalog,
+    return { grants, activity: controller.store.history(), operations: catalog, service: service.title,
       roles: [...workers.keys()], now: Date.now() }
   }
   if (req.method === "GET" && url === "/v1/operations")

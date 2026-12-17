@@ -46,7 +46,8 @@ export class Controller {
     const asserted = { agent: label(data.agent), task: label(data.task), purpose: label(data.purpose, true) }
     const operation = label(data.operation)
     if (!Object.hasOwn(catalog, operation)) throw new Failure(400)
-    const request = { client, asserted, requestedSeconds: seconds(data.seconds), scope: scope(operation as Operation) }
+    const request = { client, asserted, requestedSeconds: seconds(data.seconds, catalog[operation].maxSeconds),
+      scope: scope(operation as Operation) }
     const old = this.store.byTask(request.client, asserted.task)
     if (old) {
       if (digest([old.asserted, old.requestedSeconds, old.scope]) !== digest([asserted, request.requestedSeconds, request.scope]))

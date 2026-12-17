@@ -180,8 +180,8 @@ def prepare(server):
     assert server.slot == 0 and server.settings_writes == 1
     server.ledger.clear()
 
-    cli("profile", "lint", "-f", "protect.yaml")
-    cli("profile", "import", "-f", "protect.yaml")
+    cli("profile", "lint", "-f", str(Path(__file__).resolve().parents[2] / "services/protect-mock/profile.yaml"))
+    cli("profile", "import", "-f", str(Path(__file__).resolve().parents[2] / "services/protect-mock/profile.yaml"))
     cli("provider", "create", "--name", "camera", "--type", "pirlo-protect",
         "--credential", "PROTECT_API_KEY", env={**os.environ, "PROTECT_API_KEY": KEY})
 

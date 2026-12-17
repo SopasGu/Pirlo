@@ -1,41 +1,33 @@
 import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { loadService } from "./service.ts"
 
-export const image = "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
-export const binary = "/usr/local/bin/python3.12"
-const base = "/proxy/protect/integration/v1/cameras"
+// One service per controller, read once at startup. PIRLO_SERVICE selects another file.
+const file = process.env.PIRLO_SERVICE ?? new URL("../services/protect-mock/operations.yaml", import.meta.url)
+export const config = loadService(readFileSync(file, "utf8"))
+export const { image, binary } = config
 // What a worker's code needs to reach the service. The key itself never leaves OpenShell.
 export const service = {
-  url: "https://host.openshell.internal:18766", header: "X-API-Key", reference: "PROTECT_API_KEY",
+  title: config.title, url: `https://${config.host}:${config.port}`, header: config.header, reference: config.variable,
 }
-export const catalog = {
-  status: {
-    description: "Read the simulated camera inventory and status repeatedly.",
-    routes: [{ method: "GET", path: base }],
-  },
-  front: {
-    description: "Move to preset 1 and read current snapshots repeatedly, in any order. The view can change.",
-    routes: [
-      { method: "POST", path: base + "/demo/ptz/goto/1" },
-      { method: "GET", path: base + "/demo/snapshot" },
-    ],
-  },
-}
-export type Operation = keyof typeof catalog
+export const catalog = Object.fromEntries(Object.entries(config.operations).map(([id, op]) =>
+  [id, { title: op.title, description: op.description, routes: op.routes, maxSeconds: op.maxSeconds }]))
+export type Operation = string
 
 export function policy(operation: Operation, bound = true) {
   const endpoint = {
-    host: "host.openshell.internal", port: 18766, protocol: "rest", enforcement: "enforce",
-    rules: catalog[operation].routes.map(allow => ({ allow })),
-    ...(bound ? { credential_binding: { provider: "camera" } } : {}),
+    host: config.host, port: config.port, protocol: "rest", enforcement: "enforce",
+    rules: catalog[operation].routes.map(allow => ({ allow: { method: allow.method, path: allow.path } })),
+    ...(bound ? { credential_binding: { provider: config.provider } } : {}),
   }
-  const camera = { endpoints: [endpoint], binaries: [{ path: binary }] }
-  return { version: 1, network_policies: { camera } }
+  const rules = { endpoints: [endpoint], binaries: [{ path: binary }] }
+  return { version: 1, network_policies: { [config.provider]: rules } }
 }
 
 export function scope(operation: Operation) {
   return {
-    operation, description: catalog[operation].description, image,
-    policy: policy(operation), profile: "pirlo-protect", header: "X-API-Key",
+    operation, service: config.title, title: catalog[operation].title, description: catalog[operation].description, image,
+    policy: policy(operation), profile: config.profile, header: config.header,
     output: "The agent's own Python code runs in this sandbox. It sees a placeholder, not the key. "
       + "Up to 4,000 characters of output return to the agent.",
     expiry: "Controller timer. Access may continue during an outage.",

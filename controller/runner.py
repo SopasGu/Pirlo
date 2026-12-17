@@ -14,8 +14,8 @@ import sys
 import traceback
 
 LIMIT = 4000
-code, = sys.argv[1:]
-reference = os.environ.get("PROTECT_API_KEY", "")
+code, variable = sys.argv[1:]
+reference = os.environ.get(variable, "")
 captured = io.StringIO()
 status = 0
 signal.alarm(30)

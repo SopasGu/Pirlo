@@ -18,6 +18,8 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Install the controller's pinned dependency
+        run: npm ci --prefix controller --ignore-scripts --no-audit --no-fund
       - name: Type check controller and tests
         run: |
           npm install --prefix "$RUNNER_TEMP/check" --ignore-scripts --no-audit --no-fund --no-save typescript@5.9.3 @types/node@24

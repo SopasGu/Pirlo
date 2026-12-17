@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs"
-import { catalog, scope } from "../../controller/catalog.ts"
+import { catalog, scope, service } from "../../controller/catalog.ts"
 
 mkdirSync("artifacts", { recursive: true })
 const read = path => readFileSync("console/" + path,"utf8")
@@ -10,6 +10,7 @@ const styles = read("console.css").replace(/url\((assets\/[a-z.-]+[0-9]?)\)/g, (
 })
 const scripts = [
   "const sampleCatalog = " + JSON.stringify(catalog),
+  "const sampleService = " + JSON.stringify(service.title),
   "const sampleScopes = " + JSON.stringify({status:scope("status"),front:scope("front")}),
   readFileSync("tests/console/sample.js","utf8"), read("console.js"),
 ].join("\n")
