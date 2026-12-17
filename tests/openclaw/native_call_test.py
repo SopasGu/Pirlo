@@ -132,6 +132,19 @@ class InferTest(unittest.TestCase):
             with self.subTest(reason=reason, body=json.dumps(body)[:100]):
                 self.assertEqual(self.reason(body), reason)
 
+    def test_non_streaming_llama_objects_are_checked_as_strictly_as_strings(self):
+        raw = call("pirlo_release_access", {})
+        raw["function"]["arguments"] = {"grantId": GRANT}
+        turn = infer(TOOLS, MESSAGES, send=transport(completion([raw]))[0])
+        self.assertEqual(turn["arguments"], {"grantId": GRANT})
+        self.assertEqual(self.reason({"choices": completion([raw])["choices"] * 2}), "response_shape")
+        raw["function"]["arguments"]["extra"] = 1
+        self.assertEqual(self.reason(completion([raw])), "unexpected_argument")
+        with self.assertRaises(ValueError):
+            native_call.strict_json(b'{"function":{"arguments":{"grantId":"one","grantId":"two"}}}')
+        with self.assertRaises(ValueError):
+            native_call.strict_json(b'{"function":{"arguments":{"code":NaN}}}')
+
     def test_argument_strings_are_strict_json_objects(self):
         for text in ["", " ", "null", "[]", '"{}"', "{", '{"grantId": "' + GRANT + '"',
                      '{"grantId": "' + GRANT + '", "grantId": "' + OTHER + '"}', '{"a": NaN}', '{"a": Infinity}']:

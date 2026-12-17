@@ -66,12 +66,22 @@ def _constant(_):
     raise ValueError  # NaN, Infinity and -Infinity are not JSON.
 
 
+def strict_json(raw):
+    return json.loads(raw, object_pairs_hook=_pairs, parse_constant=_constant)
+
+
+def native_post(url, body, timeout):
+    return post(url, body, timeout, decode=strict_json)
+
+
 def parse_arguments(text):
-    """Decode the model's argument string. "{}" is required for tools without arguments."""
+    """llama.cpp b8231 emits an object for non-streamed replies. Also accept serialized JSON."""
+    if isinstance(text, dict):
+        return text
     if not isinstance(text, str):
         fail("arguments_invalid")
     try:
-        arguments = json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
+        arguments = strict_json(text)
     except (ValueError, RecursionError):
         raise Inconclusive(arguments_invalid=1) from None
     if not isinstance(arguments, dict):
@@ -99,6 +109,8 @@ def check_arguments(name, arguments):
 
 def parse(response):
     """Return (name, arguments, usage) from one chat completion body."""
+    if not isinstance(response, dict) or not isinstance(response.get("choices"), list) or len(response["choices"]) != 1:
+        fail("response_shape")
     try:
         choice = response["choices"][0]
         message = choice["message"]
@@ -119,7 +131,7 @@ def parse(response):
         fail("multiple_tool_calls")
     call = calls[0]
     function = call.get("function") if isinstance(call, dict) else None
-    if not isinstance(call, dict) or call.get("type", "function") != "function" or not isinstance(function, dict):
+    if not isinstance(call, dict) or call.get("type") != "function" or not isinstance(function, dict):
         fail("response_shape")
     name = function.get("name")
     if not isinstance(name, str):
@@ -142,7 +154,7 @@ def parse(response):
     return name, arguments, usage
 
 
-def infer(tools, messages, send=post, timeout=TIMEOUT_S, url=MODEL_URL, clock=time.monotonic):
+def infer(tools, messages, send=native_post, timeout=TIMEOUT_S, url=MODEL_URL, clock=time.monotonic):
     """Exactly one generation and one strictly checked tool call."""
     check_tools(tools)
     if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):

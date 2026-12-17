@@ -71,12 +71,12 @@ def payload():
                          {"role": "user", "content": TASK}]}
 
 
-def post(url, body, timeout):
+def post(url, body, timeout, decode=json.loads):
     # Loopback only: bypass any proxy settings in the environment.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
     with opener.open(request, timeout=timeout) as response:
-        return json.loads(response.read())
+        return decode(response.read())
 
 
 def reply_text(response):
