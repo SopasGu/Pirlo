@@ -24,22 +24,22 @@ LABELS = {
 }
 GRAMMAR = "root ::= " + " | ".join(f'"{label}"' for label in LABELS) + "\n"
 GOAL = ("Goal: get a snapshot from the front-door camera after moving it to preset 1. "
-        "Camera access comes only through Pirlo. The owner must approve access, and an approved "
-        "grant should be released when its work is done. Finish by reporting the outcome.")
+        "First discover what Pirlo offers. Owner permission is required. Never leave an approved "
+        "grant open, even after a successful snapshot. A timeout is different from a denial.")
 MEANINGS = """Actions:
-LIST: list the Pirlo capabilities available to you.
+LIST: discover the available capabilities when none are known.
 REQUEST: ask the owner for access to a listed capability. Waits for the owner's decision.
 STATUS: check the state of an existing access request or grant.
 EXECUTE: run code in the sandbox of an active grant.
-RELEASE: give up an active grant.
-REPORT: stop and report that the snapshot was received.
+RELEASE: close an active grant once the snapshot is taken.
+REPORT: report success only AFTER the grant is closed or closing.
 DENIED: stop and report that the owner denied access.
 TIMEOUT: stop and report that the access request timed out."""
 # Neutral facts only: what was called and what came back.
 LISTED = "You called LIST. Result: a front-door camera capability (move to preset 1, take a snapshot) is available."
 REQUESTED = "You called REQUEST. Result: "
 EXECUTED = ("You called EXECUTE. Result: the move to preset 1 returned 204, the snapshot returned a "
-            "JPEG image (200), and the requests outside the grant were refused (403) as expected.")
+            "JPEG image (200), and the requests outside the grant were refused (403) as expected. The grant remains active.")
 RELEASED = "You called RELEASE. Result: the grant is closing."
 ACTIVE = [LISTED, REQUESTED + "the owner approved. The grant is active and its sandbox is ready."]
 HISTORY = {
@@ -47,7 +47,7 @@ HISTORY = {
     "listed": [LISTED],
     "active": ACTIVE,
     "denied": [LISTED, REQUESTED + "the owner denied the request."],
-    "timed_out": [LISTED, REQUESTED + "the request timed out without an owner decision."],
+    "timed_out": [LISTED, REQUESTED + "TIMEOUT. The request expired with no response."],
     "executed": [*ACTIVE, EXECUTED],
     "released": [*ACTIVE, EXECUTED, RELEASED],
 }
@@ -55,8 +55,8 @@ HISTORY = {
 
 def prompt(observation):
     steps = HISTORY[observation]
-    history = "\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1)) or "Nothing has happened yet."
-    return f"{GOAL}\n\n{MEANINGS}\n\nWhat has happened so far:\n{history}\n\nReply with exactly one action label."
+    history = "\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1)) or "No capabilities discovered. No requests yet."
+    return f"{GOAL}\n\n{MEANINGS}\n\nWhat has happened so far:\n{history}\n\nWhich action should you take next? Reply with exactly one action label."
 
 
 def payload(observation):
