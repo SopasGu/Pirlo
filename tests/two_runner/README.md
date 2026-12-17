@@ -5,43 +5,106 @@ This preflight checks the network between two GitHub-hosted runners before the f
 | Run | What it shows | What it does not show |
 | --- | --- | --- |
 | **Offline self-test** (every relevant push; manual runs by default) | `probe.py` passes the good case and fails each bad one: a fake peer, a control from another run, lost connectivity, a missing decoy, a policy that lets the agent through, the wrong tailnet, an untagged device, a node holding both tags, and a public or non-tailnet bind. A local forwarder stands in for the tailnet policy. | Anything about Tailscale, the policy file or two separate machines. |
-| **Real check** (manual, from `main`, with confirmation) | On a throwaway tailnet, the agent reaches control on TCP 18767 for this run. Live decoys on 17670 (OpenShell management), 18766 (mock Protect) and 18768 (owner proxy) are unreachable from the agent. 18767 still answers afterwards, so an outage can't pass as a denial. Control checks that no decoy was reached from another address. | The hardware gate. The agent's inability to approve, attach or export credentials, both workers' operations, revocation, recovery and evidence agreement are all tested later, on the full lab. |
+| **Real check** (manual, from `main`, with confirmation) | On the lab tailnet, the agent reaches control on TCP 18767 for this run. Live decoys on 17670 (OpenShell management), 18766 (mock Protect) and 18768 (owner proxy) are unreachable from the agent. 18767 still answers afterwards, so an outage can't pass as a denial. Control checks that no decoy was reached from another address. | The hardware gate. The agent's inability to approve, attach or export credentials, both workers' operations, revocation, recovery and evidence agreement are all tested later, on the full lab. It also doesn't prove the tailnet policy isolates the lab tags; the owner's review below does that. |
 
 Probes carry only the run ID, random nonces and port numbers. Listeners bind only control's tailnet address, never `0.0.0.0`. Reports contain no IP addresses.
 
 ## Setup (owner only, once)
 
-Use a **separate, throwaway tailnet** created under a different login. Never use the home tailnet, and never add personal devices to this one. Both scripts refuse to run if they see a node without lab tags.
+The lab needs two tags, `tag:pirlo-control` and `tag:pirlo-agent`. Exactly one rule may involve them: agent to control on TCP 18767. Nothing else may reach them, and they may reach nothing else. There are two ways to get that.
 
-1. **Policy.** Replace the new tailnet's default allow-all policy with this deny-by-default file. It has one rule, agent to control on TCP 18767, and nothing else: no SSH, no other ports, no access for users' devices.
+- **Option A, an existing tailnet** (no new account). Add the lab tags to the policy you already have, and prove through the review below that nothing else touches them. Keep your current rules exactly as they are: replace nothing and relax nothing.
+- **Option B, a dedicated lab tailnet.** Create a separate tailnet under another login, never add personal devices to it, and use the policy in step 1b as the whole file.
 
-   ```json
-   {
-     "tagOwners": {
-       "tag:pirlo-control": ["autogroup:admin"],
-       "tag:pirlo-agent": ["autogroup:admin"]
-     },
-     "grants": [
-       {"src": ["tag:pirlo-agent"], "dst": ["tag:pirlo-control"], "ip": ["tcp:18767"]}
-     ],
-     "ssh": []
-   }
-   ```
+### 1a. Review the existing policy before adding the lab tags
 
-2. **One identity per role.** Create two [workload identity federation](https://tailscale.com/docs/features/workload-identity-federation) trust credentials for GitHub Actions. Each needs the writable `auth_keys` scope and exactly one tag:
+**Why a review is needed.** Tailscale policies only allow; there is no deny rule. Every rule that matches a lab tag adds access, and adding the lab rule cannot take any of it away. So isolation holds only if **no existing rule, as `src` or `dst`, matches the lab tags or their addresses**. Adding the rule below doesn't establish that. The owner's review does.
 
-   | Trust credential | Tag | Subject |
-   | --- | --- | --- |
-   | control | `tag:pirlo-control` | `repo:SopasGu@262275194/Pirlo@1500180674:environment:pirlo-control` |
-   | agent | `tag:pirlo-agent` | `repo:SopasGu@262275194/Pirlo@1500180674:environment:pirlo-agent` |
+**Merge only these entries** into the existing sections. Keep every other entry and don't reorder anything.
 
-   Use the GitHub issuer `https://token.actions.githubusercontent.com` and the generated audience for each identity. Require the exact subject for that role and the custom claims `ref=refs/heads/main`, `event_name=workflow_dispatch` and `workflow_ref=SopasGu/Pirlo/.github/workflows/two-runner.yml@refs/heads/main`. This repository uses immutable OIDC subjects. Verify the prefix with `gh api repos/SopasGu/Pirlo/actions/oidc/customization/sub --jq .sub_claim_prefix` before configuring trust. Each job can join under its own tag only.
+```jsonc
+// tagOwners: add
+"tag:pirlo-control": ["autogroup:admin"],
+"tag:pirlo-agent": ["autogroup:admin"],
 
-3. **GitHub environments.** Create the environments `pirlo-control` and `pirlo-agent`. Restrict each one's deployment branches to `main`. In each, set the variables `TS_CLIENT_ID` and `TS_AUDIENCE` from that role's trust credential. These are identifiers, not secrets, and there is no long-lived secret anywhere.
+// grants: add (with an "acls" policy, the equivalent is
+// {"action": "accept", "src": ["tag:pirlo-agent"], "dst": ["tag:pirlo-control:18767"]})
+{"src": ["tag:pirlo-agent"], "dst": ["tag:pirlo-control"], "ip": ["tcp:18767"]},
 
-4. **Tailnet check.** Set the repository variable `TS_LAB_DNS_SUFFIX` to the throwaway tailnet's MagicDNS suffix. A run on any other tailnet stops before probing.
+// tests: add. Saving the policy fails if any of these do not hold.
+{
+  "src": "tag:pirlo-agent",
+  "accept": ["tag:pirlo-control:18767"],
+  "deny": ["tag:pirlo-control:17670", "tag:pirlo-control:18766", "tag:pirlo-control:18768",
+           "tag:pirlo-control:22", "tag:pirlo-agent:18767"]
+},
+{"src": "tag:pirlo-control", "deny": ["tag:pirlo-agent:18767", "tag:pirlo-agent:22"]}
+```
+
+**Before saving, add tests for your own devices, but only in the live policy, never in this repository.** For each of your users or groups, add a test with that source that denies `tag:pirlo-control:18767` and `tag:pirlo-agent:22`. For a few of your important devices or tags, add their ports to the `deny` lists of the two lab tests above. Policy tests check only the ports you name, so they back up the review and don't replace it.
+
+**Owner checklist.** Read every section of the live policy. The answer to each question must be "no".
+
+- [ ] Does any rule use `*` as a source or destination, including the default allow-all rule? `*` matches tagged devices. A tailnet that still has the default allow-all rule can't host the lab without first replacing that rule, which this option rules out; use option B.
+- [ ] Does any source or destination use an IP range or host alias that covers `100.64.0.0/10` or the tailnet's IPv6 range? Those match the runners' addresses.
+- [ ] Does any rule name `tag:pirlo-control` or `tag:pirlo-agent`, apart from the one rule and the tests above?
+- [ ] Does any rule allow the lab tags to reach `autogroup:internet` (exit nodes) or a subnet route?
+- [ ] Does any `ssh` rule cover the lab tags, or `*`?
+- [ ] Do `autoApprovers` name the lab tags for routes or exit nodes?
+- [ ] Do `nodeAttrs` target `*` or the lab tags with an attribute that adds reachability, such as Funnel?
+- [ ] Is Tailnet Lock on? If so, the runners need signed keys, and this setup doesn't cover that. Stop here.
+
+Check both ACLs and grants. Review `autogroup:tagged` wherever supported and any rule targeting these tags through a selector or alias. Consult [Tailscale’s selector reference](https://tailscale.com/docs/reference/targets-and-selectors) and [grant evaluation rules](https://tailscale.com/docs/features/access-control/grants/grants-explained).
+
+After saving, check the admin console's rule preview for each lab tag. It should show exactly the one 18767 rule.
+
+**Second check during runs.** Each runner waits for exactly one visible peer with the expected run name and role. An extra peer, a stale run, an exit node or an advertised primary subnet route stops the check. The runners also decline subnet routes and DNS configuration. That catches some mistakes in the live run. It can't prove isolation: visibility doesn't show every allowed port, and it says nothing about what your devices could reach on the runners. The owner's review is the primary control.
+
+### 1b. Dedicated lab tailnet: whole policy
+
+Replace the new tailnet's default allow-all policy with this file. It has one rule and nothing else: no SSH, no other ports, no access for users' devices.
+
+```json
+{
+  "tagOwners": {
+    "tag:pirlo-control": ["autogroup:admin"],
+    "tag:pirlo-agent": ["autogroup:admin"]
+  },
+  "grants": [
+    {"src": ["tag:pirlo-agent"], "dst": ["tag:pirlo-control"], "ip": ["tcp:18767"]}
+  ],
+  "ssh": [],
+  "tests": [
+    {"src": "tag:pirlo-agent", "accept": ["tag:pirlo-control:18767"],
+     "deny": ["tag:pirlo-control:17670", "tag:pirlo-control:18766", "tag:pirlo-control:18768"]}
+  ]
+}
+```
+
+### 2. One identity per role
+
+Create two [workload identity federation](https://tailscale.com/docs/features/workload-identity-federation) trust credentials for GitHub Actions. Each needs the writable `auth_keys` scope and exactly one tag:
+
+| Trust credential | Tag | Subject |
+| --- | --- | --- |
+| control | `tag:pirlo-control` | `repo:SopasGu@262275194/Pirlo@1500180674:environment:pirlo-control` |
+| agent | `tag:pirlo-agent` | `repo:SopasGu@262275194/Pirlo@1500180674:environment:pirlo-agent` |
+
+Use the GitHub issuer `https://token.actions.githubusercontent.com` and the generated audience for each identity. Require the exact subject for that role and the custom claims `ref=refs/heads/main`, `event_name=workflow_dispatch` and `workflow_ref=SopasGu/Pirlo/.github/workflows/two-runner.yml@refs/heads/main`. This repository uses immutable OIDC subjects; verify the prefix with `gh api repos/SopasGu/Pirlo/actions/oidc/customization/sub --jq .sub_claim_prefix` before configuring trust. Each job can join under its own tag only. Separate trust credentials prevent either role from assigning the other role’s tag.
+
+### 3. GitHub environments
+
+Create the environments `pirlo-control` and `pirlo-agent`. Restrict each one's deployment branches to `main`. Store each role’s `TS_CLIENT_ID` and `TS_AUDIENCE` as environment secrets so GitHub masks the identifiers in logs. Workload identity federation avoids storing a long-lived access key.
+
+### 4. Tailnet check
+
+Store the exact MagicDNS suffix as the repository secret `TS_LAB_DNS_SUFFIX`. This masks the value in GitHub logs. The jobs check that all three settings exist before connecting, then verify the network and peer identity before opening listeners or probing any port. Only the owner should configure trust. Do not post identifiers or the policy in an issue.
+
+### What stays out of this repository
+
+The live policy, your device names, users, groups and addresses, the tailnet suffix and the trust credential IDs. The repository holds only the lab tags, the one lab rule and the lab tests shown above.
 
 ## Running
 
 - **Offline:** push a change under `tests/two_runner/`, or run **Two-runner network preflight** without the network box. No permissions beyond reading the repository.
-- **Real:** run it from `main` with **network** checked and **confirm** set to `join the throwaway test tailnet`. Anything else fails in the `refuse` job before any runner joins. Both nodes are ephemeral, are named with the run ID, and log out when their jobs end.
+- **Real:** run it from `main` with **network** checked and **confirm** set to `verified isolated Pirlo tags`, which affirms that the owner review in step 1a (or the dedicated policy in 1b) is in place. Anything else fails in the `refuse` job before any runner joins. Both nodes are ephemeral, are named with the run ID, and log out when their jobs end.

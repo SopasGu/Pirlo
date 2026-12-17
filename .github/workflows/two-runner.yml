@@ -1,6 +1,6 @@
 name: Two-runner network preflight
-# Offline self-test on every relevant push and by default. Joining the throwaway test
-# tailnet happens only on a manual run from main with the exact confirmation text.
+# Offline self-test on every relevant push and by default. A live check requires manual
+# dispatch from main after verifying the tag policy on the configured tailnet.
 on:
   push:
     paths:
@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       network:
-        description: Join the throwaway test tailnet (main only). Off runs only the offline self-test.
+        description: Use verified, isolated Pirlo tags on the configured tailnet (main only).
         type: boolean
         default: false
       confirm:
-        description: 'To join, type exactly: join the throwaway test tailnet'
+        description: 'To join, type exactly: verified isolated Pirlo tags'
         type: string
         default: ''
 permissions:
@@ -34,7 +34,7 @@ jobs:
     name: Refuse unconfirmed networking
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.network &&
-      (github.ref != 'refs/heads/main' || inputs.confirm != 'join the throwaway test tailnet')
+      (github.ref != 'refs/heads/main' || inputs.confirm != 'verified isolated Pirlo tags')
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:
@@ -47,10 +47,10 @@ jobs:
     needs: offline
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.network &&
-      github.ref == 'refs/heads/main' && inputs.confirm == 'join the throwaway test tailnet'
+      github.ref == 'refs/heads/main' && inputs.confirm == 'verified isolated Pirlo tags'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    # The environment fixes the OIDC subject, so only this job can use the control identity.
+    # Each role has its own OIDC subject. The trust policy also pins this workflow and main.
     environment: pirlo-control
     permissions:
       contents: read
@@ -61,28 +61,29 @@ jobs:
           persist-credentials: false
       - name: Verify the lab identity configuration before joining
         env:
-          LAB_CLIENT: ${{ vars.TS_CLIENT_ID }}
-          LAB_AUDIENCE: ${{ vars.TS_AUDIENCE }}
-          LAB_SUFFIX: ${{ vars.TS_LAB_DNS_SUFFIX }}
+          LAB_CLIENT: ${{ secrets.TS_CLIENT_ID }}
+          LAB_AUDIENCE: ${{ secrets.TS_AUDIENCE }}
+          LAB_SUFFIX: ${{ secrets.TS_LAB_DNS_SUFFIX }}
         run: |
           if [[ -z "$LAB_CLIENT" || -z "$LAB_AUDIENCE" || -z "$LAB_SUFFIX" ]]; then
             echo "::error::Missing lab identity or expected network. See tests/two_runner/README.md."
             exit 1
           fi
-      - name: Join the throwaway test tailnet as tag:pirlo-control
+      - name: Join with verified isolation as tag:pirlo-control
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
-          audience: ${{ vars.TS_AUDIENCE }}
+          oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:pirlo-control
           hostname: pirlo-control-${{ github.run_id }}-${{ github.run_attempt }}
           version: 1.104.4
           sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
+          args: --accept-routes=false --accept-dns=false
           log-mode: quiet
           use-cache: false
       - name: Serve the permitted channel and live decoys on the tailnet address only
         env:
-          TS_LAB_DNS_SUFFIX: ${{ vars.TS_LAB_DNS_SUFFIX }}
+          TS_LAB_DNS_SUFFIX: ${{ secrets.TS_LAB_DNS_SUFFIX }}
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: python3 tests/two_runner/probe.py control --real --run "$RUN" --wait 480
 
@@ -91,7 +92,7 @@ jobs:
     needs: offline
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.network &&
-      github.ref == 'refs/heads/main' && inputs.confirm == 'join the throwaway test tailnet'
+      github.ref == 'refs/heads/main' && inputs.confirm == 'verified isolated Pirlo tags'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     environment: pirlo-agent
@@ -104,27 +105,28 @@ jobs:
           persist-credentials: false
       - name: Verify the lab identity configuration before joining
         env:
-          LAB_CLIENT: ${{ vars.TS_CLIENT_ID }}
-          LAB_AUDIENCE: ${{ vars.TS_AUDIENCE }}
-          LAB_SUFFIX: ${{ vars.TS_LAB_DNS_SUFFIX }}
+          LAB_CLIENT: ${{ secrets.TS_CLIENT_ID }}
+          LAB_AUDIENCE: ${{ secrets.TS_AUDIENCE }}
+          LAB_SUFFIX: ${{ secrets.TS_LAB_DNS_SUFFIX }}
         run: |
           if [[ -z "$LAB_CLIENT" || -z "$LAB_AUDIENCE" || -z "$LAB_SUFFIX" ]]; then
             echo "::error::Missing lab identity or expected network. See tests/two_runner/README.md."
             exit 1
           fi
-      - name: Join the throwaway test tailnet as tag:pirlo-agent
+      - name: Join with verified isolation as tag:pirlo-agent
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
-          audience: ${{ vars.TS_AUDIENCE }}
+          oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:pirlo-agent
           hostname: pirlo-agent-${{ github.run_id }}-${{ github.run_attempt }}
           version: 1.104.4
           sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
+          args: --accept-routes=false --accept-dns=false
           log-mode: quiet
           use-cache: false
       - name: "Probe control: permitted, three live decoys denied, permitted again"
         env:
-          TS_LAB_DNS_SUFFIX: ${{ vars.TS_LAB_DNS_SUFFIX }}
+          TS_LAB_DNS_SUFFIX: ${{ secrets.TS_LAB_DNS_SUFFIX }}
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: python3 tests/two_runner/probe.py agent --real --run "$RUN" --wait 240

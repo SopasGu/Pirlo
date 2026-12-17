@@ -68,7 +68,7 @@ def identity(status, role, run, suffix):
     problems = []
     tailnet = status.get("CurrentTailnet") or {}
     if not suffix or tailnet.get("MagicDNSSuffix") != suffix:
-        problems.append("not the throwaway test tailnet named by TS_LAB_DNS_SUFFIX")
+        problems.append("unexpected tailnet, check TS_LAB_DNS_SUFFIX")
     me = status.get("Self") or {}
     if me.get("Tags") != [TAGS[role]]:
         problems.append(f"this node is not tagged exactly {TAGS[role]}")
@@ -80,18 +80,24 @@ def identity(status, role, run, suffix):
                      if ipaddress.ip_address(a).version == 4 and ipaddress.ip_address(a) in TAILNET), None)
 
     other = "agent" if role == "control" else "control"
+    # Wait for one partner only. Even another correctly tagged job must not
+    # accidentally make a shared tailnet look isolated. Never report peer names.
     peer = None
-    for node in (status.get("Peer") or {}).values():
-        tags = node.get("Tags") or []
-        if not tags or not set(tags) <= set(TAGS.values()):
-            problems.append("a node without lab tags is visible: refusing to use this tailnet")
-        elif node.get("HostName") == f"pirlo-{other}-{run}" and tags == [TAGS[other]]:
-            if peer is not None:
-                problems.append("multiple peers claim the same role and run")
+    peers = list((status.get("Peer") or {}).values())
+    if len(peers) > 1:
+        problems.append("unexpected peers are visible")
+    elif peers:
+        node = peers[0]
+        if (node.get("HostName") != f"pirlo-{other}-{run}" or node.get("Tags") != [TAGS[other]]
+                or node.get("ExitNodeOption") or node.get("PrimaryRoutes")):
+            problems.append("unexpected peer identity or routes")
+        else:
             peer = ipv4(node)
     own = ipv4(me)
     if not own:
         problems.append("this node has no tailnet IPv4 address")
+    if own and peer == own:
+        problems.append("the peer address matches this runner")
     return sorted(set(problems)), own, peer
 
 
@@ -248,7 +254,7 @@ def agent(host, run, timeout=5.0, wait=240.0, final_wait=15.0):
 
 
 def summarize(report, real):
-    label = ("REAL network check on the throwaway test tailnet (two GitHub-hosted runners)" if real
+    label = ("REAL network check with isolated Pirlo tags (two GitHub-hosted runners)" if real
              else "OFFLINE run on one machine: no tailnet and no network policy tested")
     lines = [f"### Two-runner preflight · {report['role']} · {report['verdict'].upper()}", "",
              f"**{label}.** Run `{report['run']}`.", ""]
@@ -286,7 +292,7 @@ def main():
                 sys.exit("Refusing to probe: the peer for this run never appeared on the tailnet")
             time.sleep(3)
         address = own if args.role == "control" else peer
-        print(f"Identity checked: tagged {TAGS[args.role]} on the throwaway tailnet for run {args.run}.")
+        print(f"Identity checked: tagged {TAGS[args.role]} with only the expected peer for run {args.run}.")
 
     check_bind(address, args.real)
     if args.role == "control":
@@ -294,6 +300,13 @@ def main():
                          peer=peer if args.real else None).serve()
     else:
         report = agent(address, args.run, wait=args.wait)
+    if args.real:
+        # Agent actions may finish before the second check on control. An
+        # already logged-out peer is OK, but a different visible peer is not.
+        problems, _, last_peer = identity(tailscale_status(), args.role, args.run, suffix)
+        if problems or (last_peer and last_peer != peer):
+            report["verdict"] = "fail"
+            report["problems"].append("unexpected network identity at cleanup")
     summarize(report, args.real)
     sys.exit(0 if report["verdict"] == "pass" else 1)
 
