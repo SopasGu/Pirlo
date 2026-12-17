@@ -10,7 +10,7 @@ The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux
 
 For an interactive preview, open a successful [Mobile console](https://github.com/SopasGu/Pirlo/actions/workflows/console.yml) run, download **Pirlo-console** and open the extracted `Pirlo-preview.html` in a browser. It uses sample data and works offline. The same workflow tests a mobile browser against the real controller and OpenShell.
 
-Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) for the scripted demonstration. A real OpenClaw gateway delegates to two child sessions. The scripted model supplies tool calls, a test owner handles approvals, and Pirlo launches a fixed camera program inside each worker's OpenShell sandbox. The only results sent back are camera connectivity and snapshot receipt. No model sees the image.
+Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) for the scripted demonstration. A real OpenClaw gateway delegates four requests across two camera roles. The plugin posts review links in the parent chat. Mobile Chromium opens the dashboard links, approves one request, shortens another, denies a third and lets the last one time out. Pirlo launches a fixed camera program in each approved worker’s OpenShell sandbox. A scripted model receives camera connectivity and snapshot receipt, never the image.
 
 Open [Actions → OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml), select **Run workflow**, and choose `main`. The job uses a fresh GitHub-hosted Ubuntu runner and generates its own key and test CA. It requires no home network, model account, or repository secrets.
 
@@ -129,7 +129,7 @@ A Pirlo plugin gives OpenClaw a small set of tools.
 
 The owner talks to an **orchestrator** agent in the OpenClaw dashboard chat. The orchestrator holds no upstream keys and cannot call Pirlo's tools. It delegates to **worker** agents with `sessions_spawn`. Only worker sessions can request access. The plugin submits the request while Pirlo holds the sandbox assignment in reserve. Execution inside that sandbox starts after activation.
 
-When a worker calls `pirlo_request_access`, OpenClaw pauses the task and shows a link to the pending request. The owner signs in to Pirlo independently. Pirlo shows the worker, the operation and the requested duration. The owner can tap **Approve** or **Deny** immediately. **See details** reveals the destination, limits and data flow and lets the owner choose a shorter duration. A link, chat reply, or client-reported approval carries no authority.
+When a worker calls `pirlo_request_access`, the plugin posts a review link in the originating lab chat. The worker polls Pirlo while the owner decides. The owner signs in to Pirlo independently. Pirlo shows the worker, the operation and the requested duration. The owner can tap **Approve** or **Deny** immediately. **See details** reveals the destination, limits and data flow and lets the owner choose a shorter duration. A link, chat reply, or client-reported approval carries no authority.
 
 The plugin correlates the OpenClaw agent, session, and parent task using hook context. Pirlo authenticates the client and checks its own sandbox assignment. It accepts a single owner decision for the current request revision. A stale or replayed decision cannot widen a narrowed grant. OpenClaw resumes only when Pirlo reports the grant active.
 

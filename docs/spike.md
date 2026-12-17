@@ -116,9 +116,9 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
   **Pass:** Hook identities are available and correlate with Pirlo's recorded assignments. Pirlo verifies the client and sandbox independently. A mismatched session cannot claim another sandbox.
   *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) recorded parent and child session keys in the spawn hook and worker identity in the tool hook. Pirlo rejected a different session proof, another role and the generic client. Session attribution still trusts the OpenClaw process.
 
-- [ ] **S4.5 Independent approval.** Pause both requests and open each dashboard link in Pirlo. Approve one and deny the other. Repeat with a timeout.
+- [x] **S4.5 Independent approval.** Pause both requests and open each dashboard link in Pirlo. Approve one and deny the other. Repeat with a timeout.
   **Pass:** Only the assigned worker resumes after verified activation. A link alone grants nothing. Record the worker timeout and fallback polling behavior.
-  *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) used an independent API owner to shorten two requests to 90 seconds and deny another request for the same operation. Workers polled while awaiting activation. Dashboard and end-to-end timeout tests remain open.
+  *Result:* [Combined OpenClaw and browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50100830219). Four child requests remained pending after the dashboard displayed their links. Mobile Chromium opened those URLs in an independent Pirlo context and verified the unlock screen. The owner accepted 120 seconds, shortened a second request to 90 seconds, denied a third and left the fourth unanswered. After the first 90-second poll, the worker polled again and observed the two-minute decision timeout. The console removed the buttons and a late approval returned HTTP 409. Denied and timed-out requests had no activation events. Only the two approved workers reached the receiver, both released access, and the parent recorded one reply with all four outcomes.
 
 - [ ] **S4.6 Approval authenticity.** Test a client-reported approval, a native dashboard approval without a Pirlo decision, and a changed operation or camera after approval.
   **Pass:** None can activate or expand a grant. Pirlo requires an authenticated owner decision for the exact request revision.
@@ -126,7 +126,7 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [x] **S4.7 Concurrent decisions.** Shorten a grant in one console tab and submit the original decision from another. Replay the original after closure.
   **Pass:** Only one atomic decision succeeds. The narrower scope persists, the stale decision is rejected, and replay cannot reopen access.
-  *Result:* [Mobile browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50085367842). The first tab shortened 180 seconds to 120. A second tab holding the original confirmation received HTTP 409. After revocation and confirmed removal the original decision again returned 409. [SQLite tests](https://github.com/SopasGu/Pirlo/actions/runs/50020207438) also covered concurrent decisions.
+  *Result:* [Mobile browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50085367842). The first tab shortened 180 seconds to 120. A second tab holding the original request received HTTP 409. After revocation and confirmed removal the original decision again returned 409. [SQLite tests](https://github.com/SopasGu/Pirlo/actions/runs/50020207438) also covered concurrent decisions.
 
 ## 5. Camera system account
 

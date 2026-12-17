@@ -1,6 +1,6 @@
 # Pirlo for OpenClaw
 
-The lab asks a real OpenClaw gateway to delegate two camera checks and repeat one request in a different session. A scripted Chat Completions endpoint supplies the model's tool calls and replies. OpenClaw owns the sessions, tool dispatch and completion delivery. An independent test owner reviews requests through Pirlo's HTTP API. The upstream is a synthetic HTTPS service.
+A real OpenClaw gateway delegates each of two camera checks twice. The plugin posts a **Review in Pirlo** link for each request in the parent chat. A mobile Chromium test opens the links from the OpenClaw dashboard and makes decisions in the owner console. A scripted Chat Completions endpoint supplies the model’s tool calls and replies. The camera is a synthetic HTTPS service.
 
 Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) on `main`. The job uses one disposable Ubuntu runner with two Linux accounts. It requires no repository secrets or home services.
 
@@ -21,10 +21,21 @@ The [native OpenShell backend](https://docs.openclaw.ai/gateway/openshell) expec
 
 1. The parent calls `sessions_spawn` for `front` and `status`. Its own policy denies the five Pirlo tools. OpenClaw's [`delegateToolsTo`](https://docs.openclaw.ai/tools/subagents/tool-policy) lets the named children use their own tool lists. Global restrictions on shell and file tools remain in place. The lab disables [Tool Search](https://docs.openclaw.ai/tools/tool-search) so the scripted model can check the direct tool list.
 2. Each child calls `pirlo_list_access` and `pirlo_request_access`. The plugin fixes the operation, purpose and 120-second requested duration. It derives the task by hashing the session key. An HMAC using the worker credential binds subsequent calls to the same session. Pirlo stores a digest of the session proof.
-3. The owner harness checks all three requests and tests unauthorized calls. It denies one front-door request and approves the other two for 90 seconds each. Each child calls `pirlo_access_status`, which polls for up to 90 seconds. A still-pending result can be polled again.
-4. The explicit `pirlo_execute` tool submits an empty body to the assigned grant. Pirlo verifies identity and live policy again, checks the deadline before dispatch and withholds results if the grant closes during execution. No operation runs as a side effect of a status check.
-5. Each approved child calls `pirlo_release_access`. The harness checks the receiver ledger, activity records and sandbox removal. The parent receives both results and the denial through OpenClaw's completion mechanism.
+3. The plugin records the originating parent in `subagent_spawned`. For the lab’s `agent:main:main` conversation, it calls `openclaw gateway call chat.inject` with a fixed message and a link to `http://127.0.0.1:18767/console/#grant/<id>`. The six-character reference distinguishes parallel requests. The child cannot set a recipient or URL. A failed notification leaves the request in **Approvals**. The plugin drops its mapping when the child ends.
+4. The harness checks that the parent history contains the links, every grant is still pending and worker credentials cannot approve. It reads the rendered dashboard links, matches them to the four request IDs and opens the URLs in a separate mobile browser context. The first link requires the owner token. The lab uses loopback URLs on the runner, so these links only work there.
+5. Each child calls `pirlo_access_status`, which waits up to 90 seconds. The unanswered child polls again and observes the controller’s two-minute decision timeout. A late approval must return HTTP 409.
+6. The explicit `pirlo_execute` tool submits an empty body to the assigned grant. Pirlo verifies identity and live policy again, checks the deadline before dispatch and withholds results if the grant closes during execution. No operation runs as a side effect of a status check.
+7. Each approved child calls `pirlo_release_access`. The harness checks the receiver ledger, activity records and sandbox removal. The parent receives one combined reply with all four outcomes.
+
+| Worker | Mobile decision | Expected result |
+| --- | --- | --- |
+| Camera Status | Approve the requested two minutes | `camera_connected` |
+| Front Door Checker | Shorten to 90 seconds and approve | `snapshot_received` |
+| Second front door session | Deny | Only requested and denied events |
+| Second status session | Leave unanswered | Timed out, decision buttons removed and no execution |
 
 ## What remains unproven
 
-Both client tokens are readable by the same OpenClaw process. The plugin and its session mapping are trusted. Compromise of that process could impersonate a worker. Pirlo still requires an owner decision for new access. These tests do not establish two-machine isolation, a secure owner UI, native execution tokens, real-model reliability, package detection or live UniFi compatibility. A timed grant can also outlive its deadline during a controller outage. Use synthetic credentials only.
+The [combined run](https://github.com/SopasGu/Pirlo/actions/runs/50100830219) used one hosted VM. OpenClaw reported that its systemd agent execution isolation was unavailable. The fixed camera programs ran inside real OpenShell sandboxes. The OpenClaw process ran under its own Linux account on the same host as Pirlo.
+
+Both client tokens are readable by the same OpenClaw process. The plugin and its session mapping are trusted. Compromise of that process could impersonate a worker. Pirlo still requires an owner decision for new access. These tests do not establish two-machine isolation, production owner authentication, native execution tokens, real-model reliability, package detection or live UniFi compatibility. A timed grant can also outlive its deadline during a controller outage. Use synthetic credentials only.

@@ -28,7 +28,7 @@ The browser refreshes the authenticated snapshot every five seconds while visibl
 
 Chromium and WebKit exercise the offline sample at widths from 320 to 1280 pixels. Both pending requests fit on the 390 × 844 test screen with their action buttons visible. A separate mobile Chromium test uses the actual TypeScript controller, SQLite, OpenShell and simulated HTTPS camera. It opens a grant link, checks owner authentication, races two browser tabs, shortens one grant, denies another, exercises the approved operation, temporarily takes the CLI offline at revocation and checks that cleanup succeeds after recovery. No real camera credentials, screenshots of token entry, Playwright traces or browser profiles are uploaded.
 
-The console is still a single-owner lab prototype. Vault and agent registration are read-only. The active provider is defined by the lab catalog, with no live credential health check. Tailscale owner identity, a combined OpenClaw-to-browser approval handoff and real-device testing remain open. Keep the controller on loopback.
+The console is still a single-owner lab prototype. Vault and agent registration are read-only. The active provider is defined by the lab catalog, with no live credential health check. The [OpenClaw integration](../openclaw/README.md) also exercises the handoff from rendered chat links to mobile browser decisions. Tailscale owner identity and real-device testing remain open. Keep the controller on loopback.
 
 ## Assets
 

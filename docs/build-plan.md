@@ -1,6 +1,6 @@
 # Remote-first build and test plan
 
-**Status — mobile console in remote validation.** The GitHub Actions lab exercises the [controller API](../controller/README.md), [OpenClaw delegation](../openclaw/README.md) and [mobile console](../console/README.md) in separate workflows. The [checklist](spike.md) tracks remaining acceptance work. Keep dependencies, test credentials and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
+**Status — single-host integration.** The GitHub Actions lab exercises the [controller API](../controller/README.md), [OpenClaw delegation](../openclaw/README.md) and [mobile console](../console/README.md) together. Separate workflows cover the controller and browser recovery cases. The [checklist](spike.md) tracks remaining acceptance work. Keep dependencies, test credentials and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
 
 The [decision log](decisions.md) describes the intended design. The [spike checklist](spike.md) holds individual tests, fallbacks, and result fields. The stages below define the order of work and the evidence needed to advance. A passed mock test establishes behavior only for the components that actually ran.
 
@@ -61,7 +61,7 @@ Use a fresh OpenClaw instance and the [Pirlo tools](../README.md#openclaw-is-the
 
 ## Stage 4 — Build and exercise the console
 
-The [browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50085367842) covered Chromium and WebKit navigation, then used mobile Chromium against the controller and real OpenShell. It exercised a direct grant link, owner and client tokens, a stale second tab, denial, narrowing, revocation, failed cleanup and recovery. Joining the actual OpenClaw conversation to browser approval and verifying the owner's tailnet identity remain separate tests.
+The [browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50085367842) covered Chromium and WebKit navigation, then used mobile Chromium against the controller and real OpenShell. It exercised a direct grant link, owner and client tokens, a stale second tab, denial, narrowing, revocation, failed cleanup and recovery. The [combined lab](https://github.com/SopasGu/Pirlo/actions/runs/50100830219) also opens links from the OpenClaw dashboard in a separate Chromium context. The owner approves a request at its original duration, shortens another, denies one and leaves one unanswered. Owner identity over the tailnet remains untested.
 
 Build the vault, agents, approvals, active grants, and activity views. Use Playwright to follow the dashboard link, authenticate as the owner, narrow one request, deny another, and revoke a running grant. Include stale tabs, missing owner identity, and failed cleanup.
 
