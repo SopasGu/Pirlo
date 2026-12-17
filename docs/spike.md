@@ -1,0 +1,182 @@
+# Spike checklist
+
+Use synthetic credentials and the mock service until the authorization and enforcement checks pass. Record results, dates, and versions below. An unchecked item is an open question. If a required property fails, keep that integration disabled until its fallback passes the same check.
+
+**Run order** — S0 environment → S3 management isolation → S1 custody → S2 enforcement → S4 OpenClaw and approval → S7 lifecycle → S5 staged camera → S6 models → S8 packaging. Prepare the mock from S8.1 before S1. Repeat the relevant S2 checks on the staged system after S5.1. Section numbers remain stable for decision references.
+
+Use a scratch gateway for anything that changes gateway configuration. Never run these checks against another OpenShell or OpenClaw installation.
+
+## 0. Environment
+
+- [ ] **S0.1 LXD virtual machines.** Run `lxd init` on the demo host. Create `pirlo-control` and `pirlo-agent` with `lxc launch ubuntu:24.04 <name> --vm`.
+  **Pass:** Docker runs on `pirlo-control`. Only the required service ports are reachable. The agent VM can reach Pirlo's client interface without direct access to Protect or gateway administration.
+  **Fallback:** adjust the LXD network (bridged instead of NAT). Use libvirt only if LXD VMs cannot run Docker.
+  *Result:*
+
+- [ ] **S0.2 Versions.** Install the latest OpenShell gateway and CLI on `pirlo-control`. Install the latest OpenClaw and `@openclaw/openshell-sandbox` on `pirlo-agent`.
+  **Pass:** Record the pinned versions and confirm the controller can create, use, and delete a scratch sandbox. Check the agent-side integration separately in S3.
+  **Fallback:** step back to the newest OpenShell release the backend supports, and record the version matrix in the README (D7).
+  *Result:*
+
+- [ ] **S0.3 Console identity.** Expose a test page on `pirlo-control` with Tailscale Serve.
+  **Pass:** Pirlo accepts the configured owner's verified identity, rejects another tailnet user, and refuses direct requests that supply their own identity headers.
+  *Result:*
+
+## 1. Credential custody
+
+- [ ] **S1.1 Store and encryption at rest.** Create a provider with `openshell provider create --credential NAME`, reading the value from a hidden prompt.
+  **Pass:** the value does not appear in plain text in the gateway database, its logs, or shell history. The key-encryption-key file exists with owner-only permissions.
+  *Result:*
+
+- [ ] **S1.2 Read-back and export.** With a synthetic provider, test `GetProvider`, `ListProviders`, and `GetProviderCredentials` using the actual agent-machine and worker identities. Use a trusted operator as a positive control for supported exports. Record only redacted decisions.
+  **Pass:** Neither untrusted identity can obtain the credential. Confirm the test reached the intended authorization boundary. Record unavailable RPCs for the pinned version.
+  **Fallback:** remove gateway access and retest through the control-side launcher. Block real credentials until isolation is verified.
+  *Result:*
+
+- [ ] **S1.3 Placeholder only.** Attach the provider to a sandbox. Inside it, inspect the environment, `/proc`, files, and the proxy's error responses.
+  **Pass:** only an opaque placeholder is visible. The real key cannot be found or reflected back.
+  *Result:*
+
+## 2. Insertion and enforcement (mock first, then staged Protect)
+
+- [ ] **S2.1 Custom profile.** Import a provider profile that puts the credential in the `X-API-KEY` header for the camera system's host.
+  **Pass:** `openshell provider profile lint` accepts it, and a sandbox request to `GET …/v1/meta/info` succeeds with the key inserted.
+  **Fallback:** trusted adapter (D15).
+  *Result:*
+
+- [ ] **S2.2 TLS inspection with a self-signed upstream.** The camera system presents a self-signed certificate.
+  **Pass:** the proxy inspects the request (method and path rules apply) and trusts only the pinned upstream certificate. It does not disable verification globally.
+  **Fallback:** trusted adapter.
+  *Result:*
+
+- [ ] **S2.3 Path rules.** Apply the Front-Door Checker policy.
+  **Pass:** `POST …/ptz/goto/1` and `GET …/snapshot` for the approved camera succeed. `GET …/cameras`, `POST …/ptz/goto/0`, any other slot, and `PATCH …/cameras/{camera}` are denied. Each denial is logged with the route, and the upstream receives nothing.
+  *Result:*
+
+- [ ] **S2.4 Path tricks.** Try URL-encoded slashes, `..` segments, a trailing slash, duplicate slashes, case changes, method-override headers, and an upstream redirect.
+  **Pass:** each is denied or normalized to an allowed route. No variant reaches a denied endpoint.
+  *Result:*
+
+- [ ] **S2.5 Revocation from the same process.** Start a long-running process in the sandbox that succeeds once, then detach the provider and retry from the same process, including over an already-open connection.
+  **Pass:** the retry is refused, and the upstream receives no authorized request. Record how long detach takes to apply.
+  **Fallback:** recreate the sandbox at revocation instead of relying on detach alone. Also note the limitation.
+  *Result:*
+
+- [ ] **S2.6 Activation ordering.** Hold worker execution while installing policy and attaching the provider. Delay acknowledgment, then repeat with a failed attachment and a deadline that passes while waiting.
+  **Pass:** No untrusted work can use the credential before verification. Only a fully applied and still-valid grant becomes active. Every failed or expired attempt enters cleanup.
+  *Result:*
+
+- [ ] **S2.7 Effective policy comparison.** Compare the applied policy including all provider layers against the approved scope. Use a mock profile with an extra allowed route and a second case with an unreadable effective policy.
+  **Pass:** Pirlo rejects both cases before dispatch, removes partial grants, and records the discrepancy. A matching profile permits only the expected routes, executables, header binding, and inference destination.
+  *Result:*
+
+- [ ] **S2.8 Repetition and camera views.** Read a snapshot before a move, repeat both calls, and change the mock camera view independently.
+  **Pass:** The approval explicitly permits repeated operations in any order and any current view of that camera. A request for exactly one image or a guaranteed view is unavailable without independent enforcement.
+  *Result:*
+
+## 3. Only Pirlo can grant
+
+- [ ] **S3.1 Scoped execution.** Pirlo creates two empty scratch sandboxes. Give the agent only short-lived execution authority for one sandbox. Test the OpenClaw backend without gateway management credentials.
+  **Pass:** The assigned job runs, access to the other sandbox is refused, and expired authority cannot start a new session.
+  **Fallback:** S3.2.
+  *Result:*
+
+- [ ] **S3.2 Control-side launcher.** If needed, run the assigned task through a launcher on `pirlo-control`. Verify the launcher derives the sandbox from the authenticated assignment and accepts no caller-supplied management commands.
+  **Pass:** S3.1's isolation checks pass through the launcher. If neither path works, block the integration.
+  *Result:*
+
+- [ ] **S3.3 Self-granting is refused.** With the chosen client path and a synthetic provider, verify the agent cannot attach or detach a provider, provision a sandbox with one, change policy, or select another task's sandbox.
+  **Pass:** Each operation is unavailable or denied. Record which boundary enforced it. Repeat with Pirlo unavailable and confirm that no new access can be granted.
+  *Result:*
+
+- [ ] **S3.4 No management credentials.** Review the agent VM's runtime configuration, mounted files, and worker environment for gateway operator credentials.
+  **Pass:** Management credentials remain on the control machine. An execution token cannot perform management operations. Repeat S1.2 after provisioning the test credential.
+  *Result:*
+
+## 4. OpenClaw client
+
+- [ ] **S4.1 Per-agent configuration.** Configure the orchestrator with no exec and workers with the restricted execution path verified in S3.
+  **Pass:** Confirm per-session isolation, automatic provider attachment disabled, and no host execution fallback. Record whether the native backend or launcher handled the job.
+  *Result:*
+
+- [ ] **S4.2 Delegation.** Spawn both workers through OpenClaw and wait for their results using the selected execution path. Test `sandbox: "require"` for native sandbox sessions.
+  **Pass:** each worker gets its own sandbox, and both results return to the orchestrator.
+  *Result:*
+
+- [ ] **S4.3 Tool policy.** Deny `pirlo_*` to the orchestrator and allow it to the workers.
+  **Pass:** workers see and call `pirlo_request_access` inside sandboxed turns. The orchestrator cannot. Check whether `group:plugins` is needed in the sandbox tool list.
+  *Result:*
+
+- [ ] **S4.4 Identity and sandbox mapping.** In the `before_tool_call` hook, read `agentId` and `sessionKey`. In `subagent_spawned`, read the parent session.
+  **Pass:** Hook identities are available and correlate with Pirlo's recorded assignments. Pirlo verifies the client and sandbox independently. A mismatched session cannot claim another sandbox.
+  *Result:*
+
+- [ ] **S4.5 Independent approval.** Pause both requests and open each dashboard link in Pirlo. Approve one and deny the other. Repeat with a timeout.
+  **Pass:** Only the assigned worker resumes after verified activation. A link alone grants nothing. Record the worker timeout and fallback polling behavior.
+  *Result:*
+
+- [ ] **S4.6 Approval authenticity.** Test a client-reported approval, a native dashboard approval without a Pirlo decision, and a changed operation or camera after approval.
+  **Pass:** None can activate or expand a grant. Pirlo requires an authenticated owner decision for the exact request revision.
+  *Result:*
+
+- [ ] **S4.7 Concurrent decisions.** Shorten a grant in one console tab and submit the original decision from another. Replay the original after closure.
+  **Pass:** Only one atomic decision succeeds. The narrower scope persists, the stale decision is rejected, and replay cannot reopen access.
+  *Result:*
+
+## 5. Camera system account
+
+- [ ] **S5.1 Dedicated account.** Create a local Protect account for Pirlo with the narrowest role that still allows camera moves.
+  **Pass:** that account can create an API key, and the key can call the preset move and the snapshot.
+  **Fallback:** use the narrowest role that works, and state it in the post (D28).
+  *Result:*
+
+- [ ] **S5.2 Camera behavior.** Run preset slot 1 then a snapshot, with the existing patrol paused.
+  **Pass:** the snapshot shows the front door. Note the effect of auto-tracking and the 30-second return home.
+  *Result:*
+
+## 6. Models
+
+- [ ] **S6.1 Vision from the sandbox.** Allow only the vision model's endpoint in the worker's policy, and send it the 640×360 snapshot.
+  **Pass:** the model describes the image. No other inference destination is reachable.
+  *Result:*
+
+- [ ] **S6.2 Tool-calling reliability.** Run the full orchestrator and two-worker flow ten times on the local model.
+  **Pass:** at least nine clean runs.
+  **Fallback:** a hosted Claude model for the agents (D25), disclosed in the post.
+  *Result:*
+
+## 7. Lifecycle
+
+- [ ] **S7.1 Close and recreate.** End a grant by completion, by revocation, and by deadline.
+  **Pass:** each one detaches, verifies the placeholder fails, records the reason, and recreates the sandbox. Record the time each step takes.
+  *Result:*
+
+- [ ] **S7.2 Independent grants.** Revoke the Front-Door Checker while Camera Status is active.
+  **Pass:** the Front-Door Checker's retry fails, and Camera Status keeps succeeding.
+  *Result:*
+
+- [ ] **S7.3 Cleanup unconfirmed.** Make detach fail, for example by stopping the gateway mid-close.
+  **Pass:** Pirlo shows *Cleanup unconfirmed*, alerts the owner, and retries.
+  *Result:*
+
+- [ ] **S7.4 Outage across expiry.** Stop Pirlo while a mock grant is active, wait past its deadline, and retry from the existing worker. Restart Pirlo with the grant still recorded.
+  **Pass:** Record the real exposure window. Timer-based grants disclose delayed closure before approval. Any integration claiming a hard cutoff must refuse the request during the outage. After restart, verify closure before admitting new work.
+  *Result:*
+
+- [ ] **S7.5 Recovery and reconciliation.** Simulate an orphaned attachment, interrupted provisioning, policy mismatch, failed cleanup, and a valid second grant sharing the same provider. Restart twice.
+  **Pass:** Pirlo reconciles managed resources before new dispatch, closes stale assignments, preserves the unrelated grant and original deadlines, and retries cleanup without duplicating grants. Any unverifiable worker remains blocked and visible.
+  *Result:*
+
+## 8. Quickstart
+
+- [ ] **S8.1 Mock fidelity.** Build the mock Protect service from the official OpenAPI spec.
+  **Pass:** the same worker code works unchanged against the mock and the real system for every operation in the demonstration.
+  *Result:*
+
+- [ ] **S8.2 One command.** On a clean Linux host with Docker, run the quickstart.
+  **Pass:** the full demonstration flow works against the mock with no account, and swapping in a template and key works too.
+  *Result:*
+
+- [ ] **S8.3 No leaks.** Run `gitleaks` across the repository and its full history, and search for hostnames, addresses, and camera identifiers.
+  **Pass:** nothing found.
+  *Result:*

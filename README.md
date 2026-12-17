@@ -1,195 +1,262 @@
 # Pirlo
 
-**A self-hosted credential manager for AI agents.** Pirlo would let you give an OpenClaw agent permission to use an account for a specific task while keeping the underlying API key out of the agent's hands.
+**Pirlo lets you share what your AI agents can do without sharing the keys that let them do it.** Give two agents access to the same account, grant each different permissions, and revoke either independently. NVIDIA OpenShell enforces the boundaries.
 
-> **Status — design proposal.** This repository captures the product concept. All screens, workflows, and security properties below are proposed. There is no implementation or tested integration yet.
+> **Status — design proposal.** Pirlo is a self-hosted credential broker. The workflows and security properties below are targets. The [validation checklist](docs/spike.md) describes how to test them, and the [decision log](docs/decisions.md) explains the tradeoffs.
 
-Imagine asking your home assistant, *“Can you check whether there's a package by the front door?”* You want it to see one camera, briefly. Your Protect API key might also unlock every other camera in the house. How do you share just enough access to get an answer?
+Pirlo is a general tool. Other agent runtimes could use the same grant protocol. **OpenClaw is the first client**, and the first demonstration is built for the [DEV OpenClaw Challenge](https://dev.to/challenges/openclaw-2026-12-16), North Pole Security Award.
 
-Pirlo would show you a request like this.
+Imagine asking your home assistant, *“Is there a package at the front door, and are my cameras all online?”* Your assistant splits the job between two helper agents. One needs to point the camera at the door and take a picture. The other only needs to read camera status. Your camera system's API key would let either of them do anything, including change settings. How do you give each helper just enough access?
 
-> **Camera Reviewer wants to use Home Protect**<br>
+Pirlo would show you a request like this for each helper.
+
+> **Front-Door Checker wants to use Home Protect**<br>
 > **Purpose** — Check for a delivery<br>
-> **Allowed** — Read the front-door snapshot for the next five minutes<br>
+> **Allowed** — Move the camera to the Front Door preset and fetch snapshots. Either action may repeat in any order. Snapshots show the camera’s current view, even if it moves.<br>
 > **Processing** — Approved local vision model<br>
 > **Returns** — A short answer and capture time<br>
-> **Expires** — When this task ends or the five minutes elapse, whichever comes first
+> **Scheduled close** — Task completion or five minutes, whichever comes first. A controller outage can delay closure.<br>
 >
-> **Approve for 5 minutes** · **Shorten access** · **Deny**
+> **Approve** · **Approve narrower** · **Deny**
 
-You approve. OpenClaw resumes the task, retrieves the snapshot through NVIDIA OpenShell, and reports what it can see. You can end access early. The activity history records which worker used the grant, what OpenShell denied, and when revocation was verified.
+You approve both. OpenClaw resumes. The Front-Door Checker gets its snapshot through NVIDIA OpenShell, and the Camera Status worker reads the camera list. Neither can do the other's job, and neither can change a setting. You can end either grant early. The activity history records which worker used which grant, what OpenShell denied, and when revocation was verified.
+
+## Concepts
+
+| Term | Meaning |
+| --- | --- |
+| **Service** | An upstream API, described by an OpenShell provider profile and a Pirlo operations file. Neither file contains a secret. |
+| **Vault item** | One credential for one service, held encrypted by OpenShell. Pirlo refers to it by name and never reads it. |
+| **Operation** | A named, owner-readable action, such as *Check the front door*. It maps to an exact set of allowed HTTP methods and paths. |
+| **Grant** | One approved operation for one agent in one sandbox, with an absolute expiry. Revoking it leaves other grants on the same vault item intact. |
+| **Client** | An agent runtime registered with Pirlo, such as OpenClaw. Each client has its own Pirlo credential and its own OpenShell workspace. |
+| **Approval channel** | An owner-authenticated way to authorize a grant. In the first release only the Pirlo console can record approval. |
 
 ## What gets shared
 
-The product borrows the familiar idea of a shared vault. The owner organizes accounts, chooses who can use each one, and reviews activity. The unit of sharing is a **grant**. A grant ties one authenticated worker to a set of permitted operations, resources, and time limits.
-
-| Vault item | Agent | What the owner could share | When access ends |
+| Vault item | Agent | What the owner shares | Scheduled close |
 | --- | --- | --- | --- |
-| Home Protect | Camera Reviewer | Fetch the front-door snapshot and run local vision | Five minutes or task completion |
-| Home Network | Device Onboarding | Read connected clients to identify a newly powered device | End of the onboarding session |
+| Home Protect | Front-Door Checker | Move to the Front Door preset and fetch snapshots repeatedly | Five minutes or task completion |
+| Home Protect | Camera Status | Read the camera list and status | Five minutes or task completion |
 | GitHub | Release Writer | Read merged pull requests in one repository | When the release draft is complete |
-| Model registry | Research Assistant | Download an approved model artifact | At the end of the download window |
+| Compatible HTTP API | Your agent | Operations you define in a short YAML file | The duration you approve |
 
-These are candidate integrations. Each needs an enforceable mapping from the owner's wording to the actual API. For example, if a client-list endpoint returns every device, the approval must say so. Showing only the new device would require a trusted service that filters the response before the worker sees it.
+The first two rows are the demonstration. They share one vault item through two independent grants. The other rows show the intended range. Each operation needs an enforceable mapping from the owner's wording to the real API. If an endpoint returns more than the wording promises, the approval must say so.
 
-### The owner's view
+## Architecture
 
-- **Vault** — Store a credential in an encrypted backend, name it, identify its issuer, and define which operations may be delegated. Offer rotation and recovery through the backend.
-- **Agents** — Register a trusted OpenClaw identity, review its permitted requests, and see which isolated workers currently have access.
-- **Inbox** — Inspect the exact resource, operation, duration, and output destination. Approve a narrower request, deny it, or create a standing rule for a recurring job.
-- **Active access** — Revoke one grant, suspend an agent, or stop all managed access. Show pending enforcement separately from verified revocation.
-- **Activity** — Follow one task from the original request through approval, allowed and denied operations, completion, and cleanup.
-
-## Proposed architecture
-
-OpenClaw coordinates the work. Pirlo decides what the owner has authorized and keeps track of its lifetime. OpenShell enforces restrictions around the process that makes the request. The upstream service still applies its own account permissions.
+OpenClaw coordinates the work. Pirlo decides what the owner has authorized and tracks each grant's lifetime. In the direct integration, OpenShell holds the secret, enforces the policy around each worker's sandbox, and inserts the credential at its proxy. The upstream service still applies its own account permissions.
 
 ```mermaid
 flowchart TD
-    Owner["You · Vault Owner"] --> UI["Pirlo Dashboard"]
-    UI --> Vault["Encrypted Credential Vault"]
-    UI --> Permissions["Agent Permissions & Approvals"]
+    Owner["You · Vault Owner"] -->|approve or narrow| Console["Pirlo Console"]
+    Owner -->|ask| OC["OpenClaw · Orchestrator"]
+    OC -->|delegate| Plugin["Pirlo Plugin"]
+    Plugin -->|request access| Broker["Pirlo Controller"]
+    Plugin -.->|link to request| Console
+    Console --> Broker
 
-    Vault --> Broker["Trusted Credential Controller"]
-    Permissions --> Broker
+    Broker -->|manage grants| Gateway["OpenShell Gateway"]
+    Gateway --> Vault["OpenShell Credential Store"]
+    Gateway -->|apply policy and bindings| OS["NVIDIA OpenShell · Enforcement"]
 
-    Broker --> OS["NVIDIA OpenShell"]
-
-    OC["OpenClaw · Chente"] --> A
-    OC --> B
-    OC --> C
-
-    subgraph Sandboxes["Isolated Agent Environments"]
-        A["Camera Agent"]
-        B["Network Agent"]
-        C["Coding Agent"]
+    subgraph Sandboxes["Isolated Worker Sandboxes"]
+        A["Front-Door Checker"]
+        B["Camera Status"]
     end
-
+    Plugin -->|scoped execution| A
+    Plugin -->|scoped execution| B
     A --> OS
     B --> OS
-    C --> OS
 
-    OS -->|Approved requests| Protect["UniFi Protect"]
-    OS -->|Approved requests| Network["UniFi Network"]
-    OS -->|Approved requests| Git["GitHub"]
-
+    OS -->|approved requests with key| Protect["UniFi Protect"]
+    OS -->|front-door worker only| Vision["Local Vision Model"]
     OS --> Audit["Access History"]
-    Audit --> UI
+    Broker --> Audit
+    Audit --> Console
 
     style OS fill:#76b900,color:#000
     style Vault fill:#1e40af,color:#fff
     style Broker fill:#1e40af,color:#fff
 ```
 
-The diagram shows logical responsibilities. The trusted proxy sits outside the worker's authority. The deployment could run on a single machine or split the controller, sandbox hosts, and inference service across a private network.
+The demo uses two virtual machines. `pirlo-agent` runs OpenClaw and its plugin. It holds a Pirlo client credential and can request work. `pirlo-control` hosts the controller, console, OpenShell gateway, credential store, and isolated workers. Only the control machine holds gateway management credentials and the upstream key.
 
-### Pirlo owns the approval decision
+### Pirlo owns the decision
 
-The controller would resolve an owner-defined operation such as **Read front-door snapshot** into a reviewed policy template. The model may explain why it wants access. Its text cannot select a different destination, supply an arbitrary policy, or authenticate the requester.
+The controller resolves an owner-defined operation such as **Check the front door** into a reviewed policy: the exact methods and paths, with parameters such as the camera fixed at approval time. The model may explain why it wants access. Its text cannot select a different destination, supply its own policy, or authenticate the requester.
 
-Each grant would record the owner, verified agent and task identities, sandbox ID, vault item reference, normalized operation and resource, approved output destination, policy revision, approval time, and absolute expiry. An approval would bind to that exact request. Changing the camera, adding an operation, or extending the deadline requires a new decision.
+Each grant records the owner, client, agent, task, sandbox, vault item, operation and parameters, policy revision, approval channel, approval time, and absolute expiry. An approval binds to that exact request. A different camera, an added operation, or a longer deadline needs a new decision.
 
-The controller alone would hold management rights for the vault and OpenShell. Before approving a template, Pirlo would check whether the chosen deployment can enforce every promised restriction. Unsupported operations stay unavailable.
+**Pirlo provisions the sandbox.** OpenClaw receives only short-lived execution access to the assigned worker. The first test is whether the backend can run a session with a sandbox-scoped token alone. Otherwise a launcher on `pirlo-control` will execute the job for OpenClaw. If neither path isolates the worker, activation stays disabled. An mTLS operator can [retrieve real provider credentials](https://docs.nvidia.com/openshell/how-it-works/providers/overview#retrieve-runtime-credentials), so filtering attachment calls alone would leave a gap.
 
-### OpenClaw owns the conversation and task
+### OpenShell owns custody and enforcement
 
-A proposed Pirlo plugin would expose a small set of tools to OpenClaw. These names illustrate the interface.
-
-| Tool | Intended behavior |
+| OpenShell mechanism | How Pirlo uses it |
 | --- | --- |
-| `pirlo.list_access` | Return the operations this agent may request, with safe display names and limits. |
-| `pirlo.request_access` | Submit the desired operation, resource, purpose, and duration. Return a request ID. |
-| `pirlo.access_status` | Report pending, denied, active, expired, or cleanup status so the conversation can resume. |
-| `pirlo.release_access` | End the task's own grant early. |
+| Credential store | Holds each vault item encrypted at rest. You enter the key once. Pirlo only refers to it by name. |
+| Provider profiles | Describe where the credential goes: the destination and the header, here `X-API-KEY`. |
+| Proxy credential substitution | The worker gets an opaque placeholder. The proxy replaces it with the real key only on a request that matches policy. |
+| Network policy | Allows only the methods and paths of the granted operation, plus the approved vision endpoint. Everything else is denied and logged. |
+| Sandbox isolation | Each worker runs in its own sandbox with no management credentials and a disposable workspace. |
+| Provider attach and detach | Pirlo attaches the provider when a grant becomes active and detaches it at close. The sandbox is then recreated. |
+| Effective policy | Pirlo verifies the rules OpenShell actually applies, including any rules introduced by attaching a provider. A broader or unverifiable policy blocks activation. |
 
-OpenClaw would retain the original question while approval is pending, launch the task in the assigned sandbox, select the relevant evidence, and answer the owner. A Discord notification could link to an authenticated approval screen. The owner would approve in Pirlo, keeping an ordinary chat reply from becoming an authorization mechanism.
+An executable rule for Python would authorize the interpreter, so any script run through it could try the same permissions. Narrow path rules and one sandbox per task matter even when the program is known.
 
-The integration must bind the actual OpenClaw execution to the sandbox Pirlo approved. A dedicated task workspace would contain only the inputs for that job. Host execution, elevated tools, automatic provider attachment, and unrelated host-side connectors must be disabled for the restricted worker. A tool running on the OpenClaw host sits outside the sandbox's controls.
+### OpenClaw is the first client
 
-### OpenShell owns runtime enforcement
+A Pirlo plugin gives OpenClaw a small set of tools.
 
-The design targets OpenShell capabilities across releases. An implementation would select and test a specific gateway, sandbox runtime, and OpenClaw plugin combination before enabling an integration.
-
-| OpenShell mechanism | How Pirlo would use it |
+| Tool | Behavior |
 | --- | --- |
-| Sandbox isolation and process controls | Run a worker without management credentials, host control sockets, or elevated privileges. Use separate sandboxes for tasks with different permissions. |
-| Filesystem policy | Give the worker read-only inputs and a disposable writable work area. Keep vault files and other jobs out of reach. |
-| Network policy | Permit reviewed executables and destinations. For inspected HTTP traffic, constrain methods and paths to the approved operations. Check the effective policy, including rules contributed by providers. |
-| Provider profiles and bindings | Describe where a credential may be inserted, including the destination and supported header placement. Attach only the provider required by the grant. |
-| Proxy credential substitution | Supply an opaque placeholder to the worker. Resolve it at the trusted proxy for a matching request immediately before forwarding. |
-| Provider lifecycle and policy updates | Apply access to the assigned sandbox, observe enforcement, and remove access when the grant ends. Recreate the sandbox when a required boundary cannot change live. |
+| `pirlo_list_access` | Return the operations this agent may request, with display names and limits. |
+| `pirlo_request_access` | Ask for an operation, its parameters, a purpose, and a duration. The agent's turn pauses until the owner answers. |
+| `pirlo_access_status` | Report the grant state, including the interval between owner approval and activation. |
+| `pirlo_release_access` | End the agent's own grant early. |
 
-An executable rule for Python would authorize the interpreter. Any script running through that interpreter could try to use the same permissions. Narrow endpoint rules and separate task sandboxes are essential even when the approved program is known.
+The owner talks to an **orchestrator** agent in the OpenClaw dashboard chat. The orchestrator holds no upstream keys and cannot call Pirlo's tools. It delegates to **worker** agents with `sessions_spawn`. Only worker sessions can request access. The plugin submits the request while Pirlo holds the sandbox assignment in reserve. Execution inside that sandbox starts after activation.
+
+When a worker calls `pirlo_request_access`, OpenClaw pauses the task and shows a link to the pending request. The owner signs in to Pirlo independently. Pirlo displays its stored operation, destination, limits, and data flow. The owner can approve, shorten the duration, or deny. A link, chat reply, or client-reported approval carries no authority.
+
+The plugin correlates the OpenClaw agent, session, and parent task using hook context. Pirlo authenticates the client and checks its own sandbox assignment. It accepts a single owner decision for the current request revision. A stale or replayed decision cannot widen a narrowed grant. OpenClaw resumes only when Pirlo reports the grant active.
+
+### Other clients
+
+Each registered client gets a Pirlo credential and an isolated workspace managed by the controller. Pirlo checks the sandbox against its own assignment and OpenShell's record. The activity history labels agent and task names supplied by the client as client-asserted. A planned `pirlo` command-line client exercises the same protocol.
+
+## Adding a service
+
+A service is two short files. Neither contains a secret. The schema below is illustrative until the spike fixes it.
+
+An OpenShell provider profile says where the credential goes.
+
+```yaml
+# services/protect/profile.yaml
+id: unifi-protect
+credentials:
+  - env_var: PROTECT_API_KEY      # a name, never a value
+    auth_style: header
+    header_name: X-API-KEY
+endpoints:
+  - host: ${PROTECT_HOST}         # set at install time, never committed
+    port: 443
+    protocol: rest
+```
+
+A Pirlo operations file names what an owner can grant.
+
+```yaml
+# services/protect/operations.yaml
+service: unifi-protect
+operations:
+  front_door_check:
+    title: Check the front door
+    summary: Allow repeated moves to the Front Door preset and snapshot reads
+    params:
+      camera: { fixed_at_approval: true }
+    allow:
+      - POST /proxy/protect/integration/v1/cameras/{camera}/ptz/goto/1
+      - GET  /proxy/protect/integration/v1/cameras/{camera}/snapshot
+    max_duration: 5m
+  camera_status:
+    title: Read camera status
+    summary: List cameras and whether they are online
+    allow:
+      - GET /proxy/protect/integration/v1/cameras
+    max_duration: 5m
+```
+
+Method and path rules allow repeated calls in any order. A PTZ snapshot captures **whatever the camera sees at that moment**. The permission covers this camera, including other views if it moves. The console must disclose that scope. A guarantee of one image or one view requires a trusted operation that verifies the view and enforces an atomic usage limit before forwarding.
+
+Planned templates include UniFi Protect, GitHub, a generic bearer-token API, and an OpenAI-compatible API. When a profile cannot express an operation safely, a trusted adapter can expose fixed operations and hold the upstream key. OpenShell then limits the worker to that adapter.
+
+## Keeping secrets out of files
+
+- **Configuration names secrets and never holds them.** Pirlo's loader uses a strict schema with no field for a credential value. It rejects any string that looks like a token.
+- **You enter each key once.** On the control machine, setup passes the value through a temporary environment variable to `openshell provider create --credential PROTECT_API_KEY`. Only the variable name appears in the command line. The setup process and its environment are trusted.
+- **OpenShell encrypts it at rest.** The encryption key is a separate, permission-restricted file on `pirlo-control`. This protects a copied database or backup. It does not protect against root on that machine.
+- **Repository safeguards.** The planned commit and CI checks use `gitleaks`. Local environment files and keys will be excluded.
+- **Logs and the audit store never hold values,** placeholders, or raw headers.
 
 ## One request, end to end
 
-1. **Ask.** The owner asks OpenClaw about the front door. OpenClaw selects the snapshot operation and requests a five-minute grant. Pirlo derives the requester identity from the authenticated integration.
-2. **Approve.** Pirlo shows the exact camera and data flow. The owner approves. The controller binds the approval to one isolated task and records the deadline.
-3. **Prepare.** Pirlo configures the restricted policy and the provider binding. It waits for the sandbox to acknowledge the intended state before launching the worker process with its placeholder.
-4. **Read.** The worker requests `GET /v1/cameras/{approvedCameraId}/snapshot` under the configured Protect integration base URL. The proposed profile places the placeholder in `X-API-Key`. The proxy checks the request and substitutes the real credential only on a match.
-5. **Analyze.** The worker sends the image to the approved local vision endpoint. OpenClaw returns an answer with the capture time. A current image can establish that a package is visible now. Establishing when it arrived would require a separate recording-review grant.
-6. **Finish.** Pirlo closes the grant on completion, manual revocation, or timeout. The controller verifies enforcement, records the outcome, and discards the task workspace.
+1. **Ask.** You ask the orchestrator about the front door and the cameras. It delegates two tasks. Pirlo reserves an isolated sandbox for each.
+2. **Request.** Each worker requests access through the plugin. Pirlo verifies the client and the assigned sandbox and records the requested scope.
+3. **Approve.** Follow the two dashboard links to Pirlo. Review each operation and approve the grants independently.
+4. **Activate.** Pirlo keeps worker execution gated while it installs the policy, attaches the provider, and checks the resulting effective rules against the approved scope. It waits for the sandbox to apply that revision and rechecks the deadline before releasing the worker. A mismatch triggers cleanup.
+5. **Work.** The Front-Door Checker calls the preset and snapshot endpoints. The proxy inserts the key only on those requests. The worker sends the image to the local vision model. The Camera Status worker reads the camera list.
+6. **Answer.** Each worker reports back. The orchestrator replies with what it sees and when the image was captured. A current image shows whether a package is visible now, not when it arrived.
+7. **Close.** On completion, revocation, or the deadline, Pirlo detaches the provider, verifies the same placeholder no longer works, records the outcome, and recreates the sandbox.
 
-Direct integration depends on trusted TLS inspection, custom header placement, and precise route matching. If a release or service cannot support these safely, a narrow trusted adapter could expose a fixed snapshot operation and hold the upstream key. In that design OpenShell limits access to the adapter, and the adapter enforces camera selection. The activity record should identify which component made each decision.
+Direct insertion depends on TLS inspection of the camera system's self-signed certificate, the custom header, and precise path matching. If a release cannot do this safely, the Protect template switches to the adapter design, and the activity history names the component that made each decision.
 
 ## Revocation is a state the owner can verify
 
-An approved request can still fail to activate. Likewise, a click on **Revoke** starts cleanup. Pirlo should show what has actually happened.
-
 | State | Evidence required |
 | --- | --- |
-| Requested | An authenticated task submitted a valid request. It has no new authority. |
-| Approved | The owner or a standing rule authorized the exact scope. Provisioning may still be pending. |
-| Active | The assigned sandbox acknowledged the expected access and policy revision. |
-| Closing | Pirlo has stopped new dispatch and requested removal of the grant. |
-| Closed | The runtime has confirmed removal or termination. Record how closure was verified and why it ended. |
-| Cleanup unconfirmed | Enforcement could not be verified. Isolate the worker where possible, alert the owner, and retry reconciliation. |
+| Requested | An authenticated client submitted a valid request. It has no new authority. |
+| Approved | Pirlo recorded an authenticated owner decision for the exact scope and request revision. |
+| Active | The sandbox applied the provider binding and verified effective policy. The deadline has not passed. |
+| Closing | Pirlo stopped new grants for this task and asked OpenShell to detach. |
+| Closed | OpenShell confirmed removal, the placeholder no longer works, and the sandbox was recreated. The record says why it ended. |
+| Cleanup unconfirmed | Pirlo could not verify enforcement. It isolates the worker where possible, alerts the owner, and retries. |
 
-An existing process may retain its placeholder after detachment. The important test is whether that same placeholder can still authorize a new request. The demo should retry the previously successful operation from the same process and check that the upstream service receives no new authorized request.
+The key test is whether a process that already holds the placeholder can still use it after revocation. The demonstration retries the previously successful request from the same process and shows the camera system receives no authorized request.
 
-For a hard deadline, the enforcement point must independently reject access after expiry, even if Pirlo crashes. Prefer short-lived upstream credentials or a trusted adapter that checks the deadline on every call. A scheduled detach alone can be delayed. Pirlo must disclose that distinction for each integration. On restart it should reconcile active sandboxes against durable grants, remove orphaned access, and make repeated cleanup safe.
+**A scheduled close can be late.** In the first release Pirlo initiates closure with a timer. A worker may retain access during a controller outage. On startup, before admitting work, Pirlo compares durable grants with live sandbox assignments, provider attachments, and effective policies. It closes expired, orphaned, interrupted, or inconsistent grants and retries unfinished cleanup. The original deadline never resets. Unverified workers stay blocked from new dispatch and visible to the owner.
 
-Revoking a grant stops future authorized use through that path. It cannot retract an image already returned, undo completed actions, or invalidate a separate session issued by the upstream service. The first integration should exclude session creation and streaming.
+Only integrations with independently expiring credentials or an enforcement point that checks the deadline on every request can promise a hard cutoff during an outage.
+
+Revoking a grant stops future use through that path. It cannot recall an image already returned or undo a completed action. The first integration excludes session creation and streaming.
 
 ## Security and privacy boundaries
 
-- **Secret custody.** Use an established encrypted secret store with a documented unlock, backup, and recovery process. Inventory any copies held by the gateway, proxy, adapter, or backups. Verify their persistence and deletion behavior before importing real household credentials.
-- **Least privilege.** Start with a dedicated read-only upstream account where available. Share one vault item through independent grants so revoking one worker leaves another authorized worker usable.
-- **Trusted destinations.** A permitted service could reflect a credential in its response. Exclude arbitrary proxies, debug routes, redirects to unapproved hosts, and endpoints that mint broader credentials.
-- **Private results.** A worker allowed to read an image can potentially disclose its contents through model calls, answers, logs, or attachments. Keep vision processing local for the camera workflow, constrain the return format, and review the OpenClaw model route and retention settings as part of the data path.
-- **Audit.** Record identities, grant IDs, operation names, policy revisions, decisions, and timestamps. Exclude secret values, placeholders, raw headers, footage, and full request bodies. Agents should have no write access to the audit store.
-- **Trust assumptions.** The owner, management host, vault, and enforcement services are trusted. A compromised administrator or upstream service is outside the initial threat model. Worker code, model output, camera content, and external instructions are untrusted.
+- **Trusted.** The owner, the `pirlo-control` machine, the Pirlo controller, and the OpenShell gateway.
+- **Untrusted.** Worker code, model output, camera content, and external instructions. The agent machine is not trusted to grant access: it cannot attach credentials or change policy.
+- **Client-asserted.** Agent and task names come from the client, including the OpenClaw plugin's hook context. Pirlo independently verifies the client identity and sandbox assignment.
+- **Least privilege.** Test a dedicated Protect account with the narrowest working role. If the PTZ operation requires admin rights, disclose that scope. Demonstrate a denied camera rename against the mock first.
+- **Trusted destinations.** A permitted service could reflect a credential in a response. Templates exclude arbitrary proxies, debug routes, redirects to other hosts, and endpoints that mint broader credentials.
+- **Private results.** A worker that can read an image could leak it through model calls or answers. Only the front-door worker gets a vision route, restricted to the local model. The launcher returns a bounded text result and capture time to OpenClaw.
+- **Audit.** Pirlo records identities, grant IDs, operations, policy revisions, decisions, approval channels, and timestamps. It excludes secret values, placeholders, raw headers, images, and request bodies. Agents have no write access to the audit store.
+- **Console access.** On the demonstration machines the console is reachable only through the owner's tailnet, and Tailscale identifies the owner. The quickstart binds it to localhost behind a one-time admin token.
 
-## First demonstration
+## Demonstration
 
-Use a mock Protect-compatible service, a synthetic key, two staged camera views, and a local vision model. The demonstration should be reproducible without a home network or real credentials.
+The planned demonstration uses a real UniFi Protect system with one PTZ camera, a local vision model, and a staged scene. No camera identifiers, hostnames, or addresses are published. The recording shows the following.
 
-| Moment | What the viewer should see | What proves it |
+| Moment | What the viewer sees | What proves it |
 | --- | --- | --- |
-| OpenClaw asks for access | A request for one camera with an expiry | The owner sees the exact scope before approving. |
-| The worker reads the approved view | A timestamped answer about the package | The mock service confirms valid authentication. A diagnostic confirms the worker received a placeholder without displaying it. |
-| The worker tries a second camera | A real request denied by OpenShell | The policy decision names the blocked route and the second camera receives no request. |
-| The worker tries a settings change | A denied write against the mock service | OpenShell records the denial and the settings remain intact. |
-| The owner revokes access | The same process retries the original read | The original placeholder no longer authorizes the request. The audit history links both attempts to one grant. |
+| Delegation | The orchestrator spawns two workers | Each worker has its own sandbox. The orchestrator has no Pirlo tools. |
+| Two requests | Two dashboard links open independently authenticated Pirlo decisions | The owner sees both scopes. A client assertion alone cannot activate either grant. |
+| Front-door check | The camera moves, and the answer names what is visible | Protect accepts the request. A diagnostic shows the worker holds only a placeholder. |
+| Camera status | A list of cameras and their state | A separate grant on the same vault item. |
+| Cross-use | Each worker tries the other's operation | OpenShell denies both and names the blocked route. |
+| Settings change | A worker tries to rename the camera | OpenShell denies the write, and the name is unchanged. |
+| Self-granting | The agent machine tries to attach the Protect provider itself | Its execution authority cannot manage providers or retrieve the raw key. |
+| Revocation | The owner revokes the Front-Door Checker, and it retries | The placeholder no longer works. The Camera Status worker still succeeds. |
+| Activity | Pirlo's history for the task | Every attempt links to its grant, decision, and enforcing component. |
 
-The owner should be able to answer three questions afterward. **Who used my account? What could they do? How do I know access ended?**
+Afterward the owner should be able to answer three questions. **Who used my account? What could they do? How do I know access ended?**
 
-## Scope and open decisions
+## Planned quickstart
 
-The first milestone would cover one owner, one OpenClaw workflow, one inspected HTTP integration, a manual approval, revocation, and an audit view. Later candidates include multiple owners, recurring grants, emergency suspension of all workers, credential rotation, and a second integration for UniFi Network device onboarding.
+The repository will include a one-command quickstart for any Linux host with Docker. It brings up an OpenShell gateway, Pirlo, a fresh OpenClaw with one orchestrator and two workers, and a mock Protect-compatible service, so it works without any account. To use your own service, add a template and enter your key when prompted. The quickstart runs everything on one host, so it is less isolated than the two-machine layout.
 
-Before implementation, resolve these questions.
+## Scope
 
-1. Which secret backend provides the desired self-hosted unlock and recovery experience? What material persists in OpenShell after a grant closes?
-2. Can the chosen OpenClaw backend reliably bind a task to a specific sandbox and prevent alternate host execution? Would a dedicated worker launcher be simpler?
-3. Can the chosen OpenShell release inspect the target's TLS connection, bind the custom API header, and restrict the exact camera route? What happens with redirects and encoded paths?
-4. Which integrations can guarantee expiry during a controller outage? What happens to in-flight requests and active connections?
-5. How can the owner verify that private results stayed on approved model and messaging routes? What minimum audit data should survive a task?
+The first milestone covers one owner, OpenClaw and CLI clients, one inspected HTTP service, console approval and narrowing, independent revocation, startup reconciliation, and an activity view.
+
+Later candidates include hard deadlines, atomic per-operation usage limits, standing rules for recurring jobs, emergency suspension of all workers, credential rotation, multiple owners, independently signed approval cards, and more service templates.
 
 ## Design references
 
 - [NVIDIA OpenShell architecture](https://docs.nvidia.com/openshell/about/architecture) and [sandbox policies](https://docs.nvidia.com/openshell/how-it-works/policies/overview)
 - [OpenShell credential injection](https://docs.nvidia.com/openshell/how-it-works/providers/overview) and [provider profiles, bindings, and lifecycle](https://docs.nvidia.com/openshell/how-it-works/providers/profiles)
-- [OpenClaw's OpenShell sandbox integration](https://docs.openclaw.ai/gateway/openshell)
-- [UniFi Protect camera snapshots](https://developer.ui.com/protect/v7.4.114/get-v1camerasidsnapshot) and [UniFi Network client inventory](https://developer.ui.com/network/v10.6.106/getconnectedclientoverviewpage)
-- [DEV OpenClaw Challenge, North Pole Security Award](https://dev.to/challenges/openclaw-2026-12-16) — the original motivation for exploring Pirlo
+- [OpenClaw's OpenShell sandbox backend](https://docs.openclaw.ai/gateway/openshell)
+- [UniFi Protect Integration API (OpenAPI 7.2.105)](https://developer.ui.com/protect/v7.2.105/openapi.json)
+- [DEV OpenClaw Challenge, North Pole Security Award](https://dev.to/challenges/openclaw-2026-12-16)
+
+## License
+
+Apache-2.0, added when the repository becomes public.

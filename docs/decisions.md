@@ -1,0 +1,147 @@
+# Design decisions
+
+This log records the proposed design from the 2026-12-16 review. Decisions marked **Spike** depend on the named checks in [spike.md](spike.md).
+
+Private infrastructure details such as hostnames, addresses, and camera identifiers are deliberately left out. They belong in local configuration.
+
+## Goal and scope
+
+**D1. Pirlo is a general credential broker built on OpenShell. OpenClaw is its first client.**
+Any agent runtime can be a client. The contest entry focuses on OpenClaw.
+*Why:* Owners can delegate account access across runtimes while keeping the underlying credentials under their control.
+
+**D2. The first release is a contest entry for the DEV OpenClaw Challenge (Round 2), submitted solo by Dec 23, 2026, 11:59 PM PT.**
+It enters the *A Clawmas Miracle* track and opts into the North Pole Security Award.
+*Why:* The award asks for exactly this: an OpenClaw workflow that uses OpenShell to complete a real task while blocking actions outside its approved permissions. The track rewards novelty and technical ingenuity, which fits a broker better than a convenience tool.
+
+**D3. Scope is not trimmed for time.** Real technical risk is called out instead.
+
+**D4. The first milestone builds the full grant lifecycle.**
+That includes requested, approved, active, closing, closed, and cleanup-unconfirmed states, a same-process retry after revocation, startup reconciliation, and an append-only audit log. Hard deadlines during outages, standing rules, and multiple owners remain future work.
+*Why:* The README's revocation story is the heart of the security claim, so it must be real. The rest can be stated honestly as roadmap.
+
+**D5. The demonstration uses a fresh OpenClaw instance, not any existing setup.**
+*Why:* It is a proof of concept. A clean instance with one orchestrator and two workers keeps the trust story simple and reproducible.
+
+## Architecture
+
+**D6. The demonstration runs on two LXD virtual machines on one host.**
+`pirlo-agent` runs OpenClaw and the Pirlo plugin. `pirlo-control` runs the Pirlo controller and console, an OpenShell gateway with Docker sandboxes, and the credential store.
+*Why:* The machine boundary is the trust boundary and reads clearly in the architecture diagram. They are full VMs, not containers, so Docker runs cleanly inside `pirlo-control`. LXD is already installed on the demo host.
+
+**D7. Use the latest OpenShell and OpenClaw releases, pinned at the start of the spike.**
+*Why:* The execution handoff, provider bindings, and visibility of the final policy are version-sensitive. **Spike:** record a working combination in S0.2 and test the restricted execution path in S3 before choosing the backend.
+
+**D8. Pirlo is a TypeScript monorepo.**
+It holds the OpenClaw plugin, a Node controller, the console, and a `pirlo` command-line client. Grants and the audit log live in SQLite.
+*Why:* The plugin must be TypeScript anyway. One language means shared types for requests, grant states, and audit events.
+
+**D9. A service is an OpenShell provider profile plus a Pirlo operations file, both YAML, neither containing secrets.**
+Templates ship for UniFi Protect, GitHub, a generic bearer-token API, and an OpenAI-compatible API.
+*Why:* Building on OpenShell's own profile format shows real use of OpenShell, and it lets anyone add a service in about 20 lines. **Spike:** a service a profile cannot express falls back to a small trusted adapter that holds the key (D15).
+
+**D10. Clients are registered.**
+Each client has its own Pirlo credential and controller-managed OpenShell workspace. Pirlo verifies the sandbox assignment against both its own records and OpenShell. It labels the agent and task names as client-asserted, even when a plugin supplies them from session context.
+*Why:* This is honest about what Pirlo can verify (the sandbox) and what it trusts the client for (agent and task names).
+
+## Trust and approvals
+
+**D11. The OpenClaw agent machine is not trusted to grant access.**
+OpenClaw can request access, relay a link, and receive the result. It cannot submit an owner decision, attach credentials, or change policy.
+
+**D12. Pirlo owns a small, authoritative web console.**
+It has Vault, Active access, Activity, and an approval inbox. Pirlo renders the authoritative request using its stored operation and parameters.
+*Why:* A compromised client must not be able to misrepresent what the owner is authorizing.
+
+**D13. The owner approves in Pirlo, independently of OpenClaw.**
+The dashboard links to a pending request. Pirlo authenticates the owner, then atomically records one decision bound to the client, task, sandbox, resource, operation, policy revision, output destination, and deadline. The owner may shorten the duration. A stale decision cannot overwrite the accepted one. A changed request needs fresh approval.
+*Why:* The client can correlate a request but cannot vouch for the owner. A future in-client approval would need independent proof, such as a passkey signature over a challenge bound to the exact request. **Spike:** S4.5–S4.7.
+
+**D14. Only Pirlo can attach a credential to a sandbox or change sandbox policy.**
+Keep gateway management credentials on `pirlo-control`. Pirlo provisions each sandbox and grants execution access only to that task. Prefer a short-lived sandbox session token. **Spike:** S3 tests whether the OpenClaw backend can use it. Otherwise a control-side launcher runs the job and relays bounded results. If neither works, stop the integration.
+*Why:* An operator can [export real runtime credentials](https://docs.nvidia.com/openshell/how-it-works/providers/overview#retrieve-runtime-credentials). Filtering selected management calls cannot establish isolation on its own. Gateway interceptors may provide defense in depth.
+
+**D15. Credential insertion is direct, with a trusted-adapter fallback.**
+OpenShell's proxy inserts the key on matching requests, and the worker holds only a placeholder. **Spike:** if substitution, the custom header, TLS inspection of the self-signed upstream, path rules, or detach-based revocation fails, that piece uses an adapter that holds the key and exposes fixed operations. The post says which.
+
+**D16. The Pirlo console authenticates the owner through Tailscale Serve identity on `pirlo-control`.**
+The quickstart binds the console to localhost behind a one-time admin token printed at setup.
+*Why:* Strong identity with no extra setup for the demo, and an honest local default.
+
+**D17. A scheduled close and a hard deadline have different guarantees.**
+Persist the absolute deadline before activation. A controller timer starts closure. The console warns that an outage can delay it. Before admitting new work on startup, reconcile grants against managed sandboxes, attachments, and applied policies. Close expired, inconsistent, interrupted, and orphaned assignments. Retry cleanup idempotently. Keep unverifiable workers isolated and visible. Never extend the deadline on restart.
+*Why:* Recovery limits the duration of stale access. A hard cutoff needs independently expiring credentials or a trusted check on every request. **Spike:** S7.4–S7.5.
+
+## Secrets
+
+**D18. OpenShell's credential store is the vault.**
+For direct insertion, provision the key on the control machine through OpenShell. Pirlo references the provider by name. An adapter that holds the upstream key is a separate custody model and must be identified as such.
+*Why:* Minimize copies and keep raw keys out of agent processes. **Spike:** S1.2 tests metadata reads and the dedicated credential export operation with the actual client privileges. A failure blocks use of real keys.
+
+**D19. OpenShell's encryption key stays in its default location,** a permission-restricted file on `pirlo-control`. The post states that root on that machine can read it.
+*Why:* That is within the trust model for a proof of concept. Sealing the key to a virtual TPM is an optional extra.
+
+**D20. Application configuration and logs exclude plaintext secrets.**
+The loader's schema has no field for a credential value and rejects token-shaped strings. Setup reads keys with hidden input and passes them to `openshell provider create --credential NAME`, the environment-lookup form. `gitleaks` runs before each commit and in CI. Logs and the audit store hold no values, placeholders, or raw headers.
+
+## OpenClaw client
+
+**D21. An orchestrator delegates to two workers.**
+The orchestrator runs with no exec or Pirlo tools. Only workers can request grants. Test `sessions_spawn` with `sandbox: "require"`, per-session isolation, and automatic provider attachment disabled. Use the native backend only if it can honor D14. Otherwise use the control-side launcher with restricted OpenClaw tools and no host execution.
+*Why:* "Approved agents that OpenClaw delegates to" is the product. Independent grants show that revoking one worker leaves the other working.
+
+**D22. Each worker gets a fresh sandbox per session, recreated when its grant closes.**
+*Why:* A disposable workspace per task. Recreation also clears any leftover policy or provider state, so "Closed" rests on more than a detach.
+
+**D23. The plugin's tools are `pirlo_list_access`, `pirlo_request_access`, `pirlo_access_status`, and `pirlo_release_access`.**
+The plugin derives agent and session from hook context and maps workers to their orchestrator with `subagent_spawned`. It pauses work while Pirlo awaits an owner decision. A dashboard card links to Pirlo. Resume only after checking the exact active grant. **Spike:** S4 checks hooks and pause behavior. If native pause cannot wait for Pirlo, use a pending request ID and status polling.
+*Why:* A native OpenClaw approval event alone cannot activate a grant.
+
+**D24. The owner talks to OpenClaw through the dashboard's built-in chat only.**
+*Why:* One conversation keeps both tasks together. The owner follows links to Pirlo for decisions.
+
+**D25. Agents run on a local model first, `qwen4-35b-a3b`, with a hosted Claude model as the fallback if tool calling is unreliable in the spike.**
+*Why:* Local fits the self-hosted story. The model provider is disclosed either way.
+
+## Demonstration
+
+**D26. The demonstration service is the owner's real UniFi Protect system.**
+It has one PTZ camera. Judges can try the same flow with a bundled mock or their own service.
+
+**D27. Two workers share one vault item through two grants.**
+- **Front-Door Checker:** `POST …/cameras/{camera}/ptz/goto/1` (API slot 1 is UI preset 2, *Front Door*), then `GET …/cameras/{camera}/snapshot` (640×360 on this camera). The image goes to the vision model.
+- **Camera Status:** `GET …/cameras` only.
+- **Denied:** each worker using the other's operation, any other preset, and `PATCH …/cameras/{camera}` (a harmless rename).
+
+*Why:* An allowed write next to a denied write on the same key, separated only by method and path rules, is the clearest proof of OpenShell enforcement. The Integration API has no REST endpoint for past events, and the README excludes streaming, so event reading is left out.
+
+**D28. Pirlo uses a dedicated Protect account with the narrowest working role.**
+**Spike:** S5.1 verifies the required permissions. Disclose any need for admin rights. Prove write denial against a mock before the staged camera demo.
+
+**D29. Existing camera automation is paused by hand while recording.** Pirlo does not touch the owner's other setup. Auto-tracking may be turned off for the recording, since the camera also returns home after 30 seconds.
+
+**D30. Vision runs on the local `qwen4-35b-a3b` model, called directly rather than through a router.**
+*Why:* The image never leaves the demo host, the worker's policy has one fixed destination, and it avoids an unproven image path. The single inference slot may add a short wait.
+
+**D31. The video is a 3–4 minute screen recording with voiceover.**
+It walks through the demonstration table in the README: delegation, two independent Pirlo approvals, both answers, the denials from OpenShell's logs, a self-granting attempt, revoking one worker while the other continues, and Pirlo's activity view. The scene is staged, with no house number, street, or faces visible. No camera identifiers, hostnames, or addresses appear in the video, post, or repository.
+
+## Packaging and submission
+
+**D32. Judges get a one-command quickstart on any Linux host with Docker.**
+It includes OpenShell, Pirlo, a fresh OpenClaw with an orchestrator and two workers, and a mock Protect-compatible service. A second step swaps in their own service and key. It is documented as less isolated than the two-VM layout.
+
+**D33. The repository becomes public at submission under Apache-2.0,** after checking that no hostnames, network names, camera identifiers, or keys appear in the code or the history.
+
+**D34. The post follows the official submission template.**
+It opts into the North Pole Security Award, includes the optional agent-session transcript, and discloses the model providers, paid services, and third-party code. The design work began after the contest opened (first commit Dec 16, 2026, 9:07 PM PT, after the noon PT start), so there is no pre-existing work to declare. The OpenShell feedback survey must also be submitted by the deadline.
+
+## Grant enforcement
+
+**D35. Activation requires the effective policy to match the grant.**
+Keep untrusted execution gated during provisioning. Compare the final executable, endpoint, method, path, credential placement, and inference permissions against the approved template, including provider-contributed rules. Wait for the assigned sandbox to acknowledge that state. If the comparison fails or the deadline passes, begin cleanup. Require a new decision for scope changes.
+*Why:* An attached profile can contribute its own [policy layer](https://docs.nvidia.com/openshell/how-it-works/providers/profiles). A matching base revision alone is insufficient. **Spike:** S2.6–S2.7.
+
+**D36. Approval describes all permitted calls and views.**
+The PTZ operation allows repeated preset moves and snapshot reads in any order. The camera can move independently, so any current view may be returned. Show both facts in the approval. Reserve single-use or view-specific promises for integrations that enforce them.
+*Why:* Route permissions do not count requests or determine where a camera is pointing. A future trusted adapter could check the view and atomically consume a use before forwarding. **Spike:** S2.8.
