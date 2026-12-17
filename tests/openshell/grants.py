@@ -193,6 +193,12 @@ if __name__ == "__main__":
         if os.getenv("PIRLO_OPENCLAW") == "1":
             from drive import run
             run(WORK, server, STATUS, FRONT)
+        elif os.getenv("PIRLO_CONSOLE") == "1":
+            subprocess.run(["node", "tests/console/live.cjs", str(WORK)],
+                           cwd=Path(__file__).resolve().parents[2], timeout=240, check=True)
+            assert server.ledger == [(route, True) for route in FRONT], server.ledger
+            assert server.settings_writes == 1 and server.slot == 1
+            print("PASS: receiver verified only the mobile-approved preset and PNG read")
         else:
             verify(server)
             server.ledger.clear()

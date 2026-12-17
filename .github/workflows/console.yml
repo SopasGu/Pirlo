@@ -1,0 +1,37 @@
+name: Mobile console
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Prepare Playwright on the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.0
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install chromium --only-shell
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install --with-deps webkit
+          echo "NODE_PATH=$RUNNER_TEMP/ui/node_modules" >> "$GITHUB_ENV"
+      - name: Build and test the standalone sample
+        run: |
+          node tests/console/build.mjs
+          node tests/console/preview.cjs
+      - name: Test owner decisions and recovery with real OpenShell
+        env:
+          PIRLO_CONSOLE: "1"
+        run: bash tests/openshell/probe.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: Pirlo-console
+          path: artifacts/
+          retention-days: 14

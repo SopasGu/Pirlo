@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#15110e">
+  <meta name="referrer" content="no-referrer">
+  <title>Pirlo · Owner console</title>
+  <link rel="stylesheet" href="console.css">
+  <script defer src="console.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <a class="round" id="back" href="#home" aria-label="Back to console" hidden></a>
+      <a class="wordmark" href="#home" aria-label="Pirlo home">
+        <span class="name">Pirlo</span>
+        <span class="kicker">Owner console</span>
+      </a>
+      <button class="round" id="lock" aria-label="Lock console" title="Lock console" hidden></button>
+    </header>
+    <main id="main" tabindex="-1"></main>
+    <footer id="footer" hidden></footer>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+    <dialog aria-labelledby="dialog-title"></dialog>
+  </div>
+</body>
+</html>

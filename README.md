@@ -2,11 +2,13 @@
 
 **Pirlo lets you share what your AI agents can do without sharing the keys that let them do it.** Give two agents access to the same account, grant each different permissions, and revoke either independently. NVIDIA OpenShell enforces the boundaries.
 
-> **Status — OpenClaw integration prototype.** The [TypeScript controller](controller/README.md) handles owner decisions, SQLite grant records, OpenShell policy checks, cleanup and restart recovery. The [OpenClaw plugin](openclaw/README.md) connects delegated workers to two simulated camera operations. The owner console, separate-machine testing and hardware validation are still planned. See the [validation checklist](docs/spike.md) and [decision log](docs/decisions.md).
+> **Status — mobile owner console prototype.** The [console](console/README.md) lets an owner review requests, shorten grants and revoke access. The [TypeScript controller](controller/README.md) handles authorization, SQLite records, OpenShell policy checks and recovery. The [OpenClaw plugin](openclaw/README.md) connects delegated workers to two simulated camera operations. Separate-machine testing and hardware validation are still planned. See the [validation checklist](docs/spike.md) and [decision log](docs/decisions.md).
 
 The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux environment, synthetic credentials, and a simulated camera. It defines what must pass before testing on a home network.
 
 ### Test Pirlo in GitHub Actions
+
+For an interactive preview, open a successful [Mobile console](https://github.com/SopasGu/Pirlo/actions/workflows/console.yml) run, download **Pirlo-console** and open the extracted `Pirlo-preview.html` in a browser. It uses sample data and works offline. The same workflow tests a mobile browser against the real controller and OpenShell.
 
 Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/openclaw.yml) for the scripted demonstration. A real OpenClaw gateway delegates to two child sessions. The scripted model supplies tool calls, a test owner handles approvals, and Pirlo launches a fixed camera program inside each worker's OpenShell sandbox. The only results sent back are camera connectivity and snapshot receipt. No model sees the image.
 

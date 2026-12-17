@@ -4,6 +4,7 @@ import { catalog, digest, type Operation } from "./catalog.ts"
 import { Controller, fields } from "./controller.ts"
 import { Failure, Store } from "./store.ts"
 import { OpenShell } from "./openshell.ts"
+import { serveConsole } from "./console.ts"
 
 const { PIRLO_OWNER_TOKEN: owner, PIRLO_CLIENT_TOKEN: client, PIRLO_DB: path } = process.env
 if (!path || !owner || !client || owner === client || ![owner, client].every(s => /^[a-f0-9]{64}$/.test(s)))
@@ -48,6 +49,12 @@ async function route(req: IncomingMessage) {
   if (worker && (typeof session !== "string" || !/^[a-f0-9]{64}$/.test(session))) throw new Failure(401)
   const clientId = worker ? "openclaw/" + worker + "/" + digest(session) : "lab"
   const url = req.url ?? ""
+  if (req.method === "GET" && url === "/v1/console") {
+    if (!isOwner) throw new Failure(403)
+    const grants = controller.store.all().map(g => controller.status(g.id))
+    return { grants, activity: controller.store.history(), operations: catalog,
+      roles: [...workers.keys()], now: Date.now() }
+  }
   if (req.method === "GET" && url === "/v1/operations") return worker ? { [worker]: catalog[worker] } : catalog
   if (req.method === "GET" && url === "/v1/activity" && isOwner) return controller.store.history()
   if (req.method === "GET" && url === "/v1/grants" && isOwner)
@@ -79,6 +86,7 @@ const server = createServer({ requestTimeout: 10_000 }, async (req, res) => {
   res.setHeader("Content-Type", "application/json")
   res.setHeader("Cache-Control", "no-store")
   try {
+    if (serveConsole(req, res)) return
     res.end(JSON.stringify(await route(req)))
   } catch (error) {
     res.statusCode = error instanceof Failure ? error.status : 500

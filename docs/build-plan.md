@@ -1,6 +1,6 @@
 # Remote-first build and test plan
 
-**Status — controller prototype in remote validation.** The GitHub Actions lab exercises two independent grants on one credential and the [controller API](../controller/README.md). The [checklist](spike.md) tracks remaining acceptance work. Keep all dependencies, test credentials, and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
+**Status — mobile console in remote validation.** The GitHub Actions lab exercises the [controller API](../controller/README.md), [OpenClaw delegation](../openclaw/README.md) and [mobile console](../console/README.md) in separate workflows. The [checklist](spike.md) tracks remaining acceptance work. Keep dependencies, test credentials and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
 
 The [decision log](decisions.md) describes the intended design. The [spike checklist](spike.md) holds individual tests, fallbacks, and result fields. The stages below define the order of work and the evidence needed to advance. A passed mock test establishes behavior only for the components that actually ran.
 
@@ -60,6 +60,8 @@ Use a fresh OpenClaw instance and the [Pirlo tools](../README.md#openclaw-is-the
 **Advance when** two workers complete the staged task through separate grants, a client-reported approval fails, and a denied worker cannot reuse the other's assignment. Run S4 and repeat with a real model using synthetic data before hardware acceptance.
 
 ## Stage 4 — Build and exercise the console
+
+The [browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50085367842) covered Chromium and WebKit navigation, then used mobile Chromium against the controller and real OpenShell. It exercised a direct grant link, owner and client tokens, a stale second tab, denial, narrowing, revocation, failed cleanup and recovery. Joining the actual OpenClaw conversation to browser approval and verifying the owner's tailnet identity remain separate tests.
 
 Build the vault, agents, approvals, active grants, and activity views. Use Playwright to follow the dashboard link, authenticate as the owner, narrow one request, deny another, and revoke a running grant. Include stale tabs, missing owner identity, and failed cleanup.
 

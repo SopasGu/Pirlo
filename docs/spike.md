@@ -124,9 +124,9 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
   **Pass:** None can activate or expand a grant. Pirlo requires an authenticated owner decision for the exact request revision.
   *Result:* Partial. [Hosted OpenClaw lab](https://github.com/SopasGu/Pirlo/actions/runs/50020207656) rejected client-originated owner decisions and caller-chosen commands and sandboxes. Test a native dashboard-only approval and changed parameters separately.
 
-- [ ] **S4.7 Concurrent decisions.** Shorten a grant in one console tab and submit the original decision from another. Replay the original after closure.
+- [x] **S4.7 Concurrent decisions.** Shorten a grant in one console tab and submit the original decision from another. Replay the original after closure.
   **Pass:** Only one atomic decision succeeds. The narrower scope persists, the stale decision is rejected, and replay cannot reopen access.
-  *Result:* Partial. [SQLite tests](https://github.com/SopasGu/Pirlo/actions/runs/50020207438) covered concurrent decisions, stale revisions and replay after closure. Browser-tab tests remain open.
+  *Result:* [Mobile browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50085367842). The first tab shortened 180 seconds to 120. A second tab holding the original confirmation received HTTP 409. After revocation and confirmed removal the original decision again returned 409. [SQLite tests](https://github.com/SopasGu/Pirlo/actions/runs/50020207438) also covered concurrent decisions.
 
 ## 5. Camera system account
 
@@ -162,7 +162,7 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S7.3 Cleanup unconfirmed.** Make detach fail, for example by stopping the gateway mid-close.
   **Pass:** Pirlo shows *Cleanup unconfirmed*, alerts the owner, and retries.
-  *Result:* Partial. The [SQLite tests](https://github.com/SopasGu/Pirlo/actions/runs/50012020648) injected a removal failure, verified visible cleanup_unconfirmed state and retried successfully. Live gateway faults and owner notifications remain open.
+  *Result:* Partial. The [mobile browser lab](https://github.com/SopasGu/Pirlo/actions/runs/50085367842) temporarily removed the disposable controller's access to the CLI. The owner saw Cleanup unconfirmed, dispatch was refused and Pirlo verified removal after the CLI returned. Gateway failure and separate owner notifications remain open.
 
 - [x] **S7.4 Outage across expiry.** Stop Pirlo while a mock grant is active, wait past its deadline, and retry from the existing worker. Restart Pirlo with the grant still recorded.
   **Pass:** Record the real exposure window. Timer-based grants disclose delayed closure before approval. Any integration claiming a hard cutoff must refuse the request during the outage. After restart, verify closure before admitting new work.

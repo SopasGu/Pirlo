@@ -1,0 +1,134 @@
+const { chromium } = require("playwright")
+const { spawn } = require("node:child_process")
+const { randomBytes } = require("node:crypto")
+const { renameSync, existsSync, appendFileSync } = require("node:fs")
+const { setTimeout: sleep } = require("node:timers/promises")
+const assert = require("node:assert/strict")
+const work = process.argv[2]
+const base = "http://127.0.0.1:18767"
+const token = () => randomBytes(32).toString("hex")
+const owner = token(), client = token(), front = token(), status = token(), session = token()
+for (const secret of [owner, client, front, status, session]) console.log("::add-mask::" + secret)
+
+async function api(path, key, payload, expected = 200) {
+  const response = await fetch(base + "/v1/" + path, {
+    headers: { Authorization: "Bearer " + key, "Content-Type": "application/json", "X-Pirlo-Session": session },
+    method: payload ? "POST" : "GET", body: payload && JSON.stringify(payload),
+  })
+  assert.equal(response.status, expected, path)
+  return response.json()
+}
+
+async function login(page, key) {
+  await page.locator("#token").fill(key)
+  await page.getByRole("button", {name:"Unlock console"}).click()
+}
+
+async function confirm(page, action) {
+  await page.locator('[data-action="' + action + '"]').first().click()
+  await page.locator("#confirm").click()
+}
+
+async function run() {
+  const server = spawn(process.execPath, ["controller/server.ts"], { stdio: "inherit", env: {
+    ...process.env, PIRLO_DB: work + "/browser.db", PIRLO_OWNER_TOKEN: owner, PIRLO_CLIENT_TOKEN: client,
+    PIRLO_FRONT_TOKEN: front, PIRLO_STATUS_TOKEN: status,
+  }})
+  const cli = work + "/openshell"
+  let browser
+  try {
+    for (let i = 0; i < 100; i++) {
+      assert.equal(server.exitCode, null)
+      try { await api("console", owner); break } catch { await sleep(100) }
+    }
+    await api("console", "", undefined, 401)
+    await api("console", client, undefined, 403)
+    await api("console", front, undefined, 403)
+    const door = await api("grants", front, { task:"parcel", agent:"front", operation:"front",
+      purpose:"Check for a delivery at the front door.", seconds:180 })
+    const inventory = await api("grants", status, { task:"health", agent:"status", operation:"status",
+      purpose:"Check camera connectivity.", seconds:90 })
+    const errors = []
+    browser = await chromium.launch()
+    const context = await browser.newContext({ viewport:{width:390,height:844}, deviceScaleFactor:2, hasTouch:true })
+    context.setDefaultTimeout(12000)
+    context.on("page", page => {
+      page.on("pageerror", error => errors.push(error.message))
+      page.on("request", req => { if (!req.url().startsWith(base + "/")) errors.push("external request") })
+    })
+    const page = await context.newPage()
+    const other = await context.newPage()
+    const link = base + "/console/#grant/" + door.id
+    await page.goto(link)
+    assert.equal(await page.locator("article").count(), 0)
+    await login(page, client)
+    await page.getByText("A valid owner token is required.").waitFor()
+    await login(page, owner)
+    await page.getByText("Front Door Checker", {exact:true}).waitFor()
+    await page.locator("summary").click()
+    assert.ok((await page.locator("details").innerText()).includes(door.sandbox))
+    assert.ok((await page.locator("details").innerText()).includes("/demo/ptz/goto/1"))
+    await page.locator("summary").click()
+    assert.ok(await page.evaluate(() => !localStorage.length && !sessionStorage.length))
+    await page.locator("#back").click()
+    await page.getByText("2 pending requests").waitFor()
+    await page.evaluate(() => document.fonts.ready)
+    await page.screenshot({path:"artifacts/owner.png"})
+    await page.locator(".hero").click()
+    await page.locator("input").first().fill("181")
+    await page.locator('[data-action="approve"]').first().click()
+    assert.equal(await page.locator("dialog[open]").count(),0)
+    await page.locator("input").first().fill("120")
+    await other.goto(link)
+    await login(other, owner)
+    await other.locator('[data-action="approve"]').click()
+    const approved = page.waitForResponse(r => r.url().endsWith("/decision") && r.status() === 200)
+    await confirm(page, "approve")
+    const record = await (await approved).json()
+    const history = await api("activity", owner)
+    assert.equal(record.deadline - history.find(e => e.state === "approved").at,120000)
+    const conflict = other.waitForResponse(r => r.url().endsWith("/decision"))
+    await other.locator("#confirm").click()
+    assert.equal((await conflict).status(),409)
+    await other.getByText(/Request changed or expired/).waitFor()
+    await other.close()
+    await page.locator("#grant-" + door.id).waitFor({state:"detached"})
+    await confirm(page, "deny")
+    await page.getByText("All caught up").waitFor()
+    assert.equal((await api("grants/" + inventory.id, owner)).state,"denied")
+    console.log("PASS: owner authentication, deep link, narrowing, stale tab conflict and denial")
+
+    await page.locator("#back").click()
+    await page.locator('a[href="#active"]').click()
+    await page.locator(".pill.active").waitFor({timeout:75000})
+    const result = await api("grants/" + door.id + "/execute", front, {})
+    assert.equal(result.result,"snapshot_received")
+    console.log("PASS: real activation, snapshot marker and status readback")
+    // Make only this disposable controller lose its CLI, while the gateway keeps running.
+    renameSync(cli, cli + ".offline")
+    await confirm(page, "revoke")
+    await page.getByText("Cleanup unconfirmed",{exact:true}).waitFor()
+    await api("grants/" + door.id + "/execute", front, {}, 409)
+    renameSync(cli + ".offline", cli)
+    await page.getByText("No open grants").waitFor({timeout:80000})
+    assert.equal((await api("grants/" + door.id, owner)).state,"closed")
+    await api("grants/" + door.id + "/decision", owner, {revision:door.revision,decision:"approve"},409)
+    await page.locator("#back").click()
+    await page.locator('a[href="#activity"]').click()
+    await page.getByText("Closed · Front Door Checker").click()
+    await page.getByText("Closed · revoked").waitFor()
+    await page.locator("#lock").click()
+    await page.locator("#token").waitFor()
+    assert.ok(!(await page.locator("body").innerText()).includes(door.sandbox))
+    assert.deepEqual(errors, [])
+    console.log("PASS: cleanup failure visible, revocation verified after retry, lock clears session")
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### Pirlo mobile console\n\n" +
+      "Chromium and WebKit checked five views and the offline sample. A mobile owner shortened a grant, denied another and revoked live OpenShell access. " +
+      "The test rejected a stale tab and confirmed cleanup after a simulated CLI outage. Synthetic camera and credentials only.\n")
+  } finally {
+    if (existsSync(cli + ".offline")) renameSync(cli + ".offline", cli)
+    server.kill()
+    if (browser) await browser.close()
+  }
+}
+run().catch(error => { console.error(error); process.exitCode = 1 })
