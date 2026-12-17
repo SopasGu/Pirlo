@@ -127,7 +127,9 @@ def readback(key, provider):
     for who, who_identity in (("operator", operator), ("no client identity", None)):
         for method in methods:
             names = fields.get(method, [])
-            body = {"name": provider} if "name" in names else {"provider_name": provider} if "provider_name" in names else {}
+            body = {"name": provider} if "name" in names else {}
+            if "workspace_scope" in names:
+                body["workspace_scope"] = {"workspace": "default"}
             code, out, error = grpcurl("-d", json.dumps(body), target, method, identity=who_identity)
             outcome = {"exit": code, "key_returned": found((out + error).encode(), key), "request": sorted(body)}
             if code == 0:
