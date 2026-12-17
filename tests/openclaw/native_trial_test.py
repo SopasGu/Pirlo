@@ -53,6 +53,15 @@ class ProposeTest(unittest.TestCase):
                 if state == "active":
                     self.assertEqual(turn["calls"], CALLS)
 
+    def test_alternate_prompts_change_only_the_task_and_keep_the_same_oracle(self):
+        self.assertEqual(set(native_trial.REPHRASED), set(CASES))
+        for state, (name, grant, arguments) in CASES.items():
+            fake = Fake(name, arguments)
+            native_trial.propose(TOOLS, facts(state, grant), infer=fake, tasks=native_trial.REPHRASED)
+            self.assertEqual(len(fake.seen), 1)
+            self.assertNotEqual(native_trial.TASKS[state], native_trial.REPHRASED[state])
+            self.assertIn(native_trial.REPHRASED[state], fake.seen[0][1][-1]["content"])
+
     def test_wrong_grant_or_tool_is_refused(self):
         for state in ["pending", "active", "executed"]:
             name, _, arguments = CASES[state]
