@@ -94,6 +94,13 @@ def verify(server):
             time.sleep(0.1)
         assert server.ledger == [(route, True) for route in STATUS + FRONT], server.ledger
         start = time.monotonic()
+        # An endpointless provider cannot be detached while the policy refers to it.
+        # Keep the allowed paths intact so route denial cannot mask a stale key.
+        policy = WORK / "front.yaml"
+        unbound = json.loads(policy.read_text())
+        del unbound["network_policies"]["camera"]["endpoints"][0]["credential_binding"]
+        policy.write_text(json.dumps(unbound))
+        cli("policy", "set", "front", "--policy", policy, "--wait")
         cli("sandbox", "provider", "detach", "front", "camera", "--wait", "--timeout", "30")
         print(f"Detach acknowledged after {time.monotonic() - start:.2f}s")
         cli("sandbox", "exec", "-n", "front", "--", "touch", "/tmp/retry")
