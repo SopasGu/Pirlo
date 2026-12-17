@@ -32,12 +32,11 @@ cleanup() {
     rm -rf "$work"
 }
 trap 'cleanup $?' EXIT
-for attempt in {1..30}; do
-    if openshell gateway add https://127.0.0.1:17670 --local --name pirlo; then
-        break
-    fi
+for attempt in {1..60}; do
+    if nc -z 127.0.0.1 17670; then break; fi
     kill -0 "$gateway"
     sleep 1
 done
+openshell gateway add https://127.0.0.1:17670 --local --name pirlo
 openshell status
 python3 probe.py
