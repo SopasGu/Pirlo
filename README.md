@@ -45,26 +45,40 @@ These are candidate integrations. Each needs an enforceable mapping from the own
 OpenClaw coordinates the work. Pirlo decides what the owner has authorized and keeps track of its lifetime. OpenShell enforces restrictions around the process that makes the request. The upstream service still applies its own account permissions.
 
 ```mermaid
-flowchart TB
-    Owner["Owner"] -->|"Review and approve"| UI["Pirlo dashboard"]
-    Owner -->|"Ask a question"| OC["OpenClaw orchestrator"]
-    OC -->|"Request access with authenticated task identity"| Controller
-    subgraph Trusted["Trusted management services"]
-        UI --> Controller["Pirlo grant controller"]
-        Controller -->|"Resolve approved item"| Vault["Encrypted secret store"]
-        Controller -->|"Configure provider and policy"| Gateway["OpenShell gateway"]
-        Controller --> Audit["Redacted activity history"]
+flowchart TD
+    Owner["You · Vault Owner"] --> UI["Pirlo Dashboard"]
+    UI --> Vault["Encrypted Credential Vault"]
+    UI --> Permissions["Agent Permissions & Approvals"]
+
+    Vault --> Broker["Trusted Credential Controller"]
+    Permissions --> Broker
+
+    Broker --> OS["NVIDIA OpenShell"]
+
+    OC["OpenClaw · Chente"] --> A
+    OC --> B
+    OC --> C
+
+    subgraph Sandboxes["Isolated Agent Environments"]
+        A["Camera Agent"]
+        B["Network Agent"]
+        C["Coding Agent"]
     end
-    OC -->|"Dispatch approved task"| Worker
-    subgraph Sandbox["Isolated OpenShell sandbox"]
-        Worker["OpenClaw task worker"]
-    end
-    Worker -->|"Request with placeholder"| Proxy
-    Gateway -->|"Apply policy and credential bindings"| Proxy["OpenShell enforcement proxy"]
-    Proxy -->|"Approved authenticated request"| Protect["UniFi Protect"]
-    Proxy -->|"Approved inference route"| Vision["Local vision model"]
-    Proxy -->|"Decision events"| Audit
-    Worker -->|"Bounded result"| OC
+
+    A --> OS
+    B --> OS
+    C --> OS
+
+    OS -->|Approved requests| Protect["UniFi Protect"]
+    OS -->|Approved requests| Network["UniFi Network"]
+    OS -->|Approved requests| Git["GitHub"]
+
+    OS --> Audit["Access History"]
+    Audit --> UI
+
+    style OS fill:#76b900,color:#000
+    style Vault fill:#1e40af,color:#fff
+    style Broker fill:#1e40af,color:#fff
 ```
 
 The diagram shows logical responsibilities. The trusted proxy sits outside the worker's authority. The deployment could run on a single machine or split the controller, sandbox hosts, and inference service across a private network.
