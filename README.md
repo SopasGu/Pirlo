@@ -139,12 +139,12 @@ Each registered client gets a Pirlo credential and an isolated workspace managed
 
 ## Adding a service
 
-A service is two short files. Neither contains a secret. The schema below is illustrative until the spike fixes it.
+A service is two short files in its own folder under `services/`. Neither contains a secret. `PIRLO_SERVICE` points the controller at the operations file; the default is the bundled mock in [`services/protect-mock`](services/protect-mock).
 
-The [test provider profile](services/protect-mock/profile.yaml) declares the credential and header. Each sandbox policy binds the provider to its own approved endpoint through `credential_binding.provider`. This lets two workers share one provider with different route permissions.
+The [provider profile](services/protect-mock/profile.yaml) tells OpenShell which credential exists and which header carries it. Each sandbox policy binds the provider to its own approved endpoint through `credential_binding.provider`. This lets two workers share one provider with different route permissions.
 
 ```yaml
-# services/protect/profile.yaml
+# services/protect-mock/profile.yaml
 id: pirlo-protect
 display_name: Pirlo mock camera
 description: Synthetic credential for the disposable integration test
@@ -157,28 +157,45 @@ credentials:
     header_name: X-API-Key
 ```
 
-A Pirlo operations file names what an owner can grant.
+The [operations file](services/protect-mock/operations.yaml) names what an owner can grant. Pirlo builds every sandbox policy, the console's descriptions and the worker's connection details from it.
 
 ```yaml
-# services/protect/operations.yaml
-service: pirlo-protect
+# services/protect-mock/operations.yaml (abridged)
+service:
+  title: Home Protect (simulated)
+  profile: pirlo-protect
+  provider: camera
+  credential: { variable: PROTECT_API_KEY, header: X-API-Key }
+  endpoint: { host: host.openshell.internal, port: 18766 }
+  sandbox: { image: "python:3.12-slim@sha256:…", binary: /usr/local/bin/python3.12 }
+params:
+  camera: demo
 operations:
-  front_door_check:
+  front:
     title: Check the front door
-    summary: Allow repeated moves to the Front Door preset and snapshot reads
-    params:
-      camera: { fixed_at_approval: true }
+    description: Move to preset 1 and read current snapshots repeatedly, in any order.
     allow:
       - POST /proxy/protect/integration/v1/cameras/{camera}/ptz/goto/1
-      - GET  /proxy/protect/integration/v1/cameras/{camera}/snapshot
-    max_duration: 5m
-  camera_status:
+      - GET /proxy/protect/integration/v1/cameras/{camera}/snapshot
+    max_seconds: 300
+  status:
     title: Read camera status
-    summary: List cameras and whether they are online
+    description: Read the camera inventory and status repeatedly.
     allow:
       - GET /proxy/protect/integration/v1/cameras
-    max_duration: 5m
+    max_seconds: 300
 ```
+
+The loader is strict. It rejects:
+- unknown fields, so there is nowhere to put a key;
+- any value shaped like a credential; the error names the field, never the value;
+- routes with wildcards, percent-encoding, empty segments or dot segments, so the route the owner approves is the exact route OpenShell matches;
+- sandbox images that aren't pinned by digest;
+- time limits over 300 seconds.
+
+Parameters are fixed when the service loads. Each worker role gets one operation with the same name: here, `front` and `status`.
+
+OpenShell's route rules match the method and path. They don't restrict query strings or other headers ([S2.4](docs/spike.md)). Describe a service with an operations file only when its query parameters and headers cannot turn an allowed route into a different action. For example, a service that honours `X-HTTP-Method-Override` needs a trusted adapter instead.
 
 UniFi Protect has a [dedicated move-to-preset endpoint](https://developer.ui.com/protect/v7.4.112/post-v1camerasidptzgotoslot). In this example, Front Door is preset 2 in Protect and slot 1 in the API. Pirlo pins the approved move to `POST …/ptz/goto/1`. A move to another preset, including home (`-1`), falls outside the grant. Each installation must verify its own preset mapping.
 
@@ -188,7 +205,7 @@ Planned templates include UniFi Protect, GitHub, a generic bearer-token API, and
 
 ## Keeping secrets out of files
 
-- **Configuration names secrets and never holds them.** Pirlo's loader uses a strict schema with no field for a credential value. It rejects any string that looks like a token.
+- **Configuration names secrets and never holds them.** Pirlo's loader ([`controller/service.ts`](controller/service.ts)) uses a strict schema with no field for a credential value. It rejects any string that looks like a token, without echoing it.
 - **You enter each key once.** On the control machine, setup passes the value through a temporary environment variable to `openshell provider create --credential PROTECT_API_KEY`. Only the variable name appears in the command line. The setup process and its environment are trusted.
 - **OpenShell encrypts it at rest.** The encryption key is a separate, permission-restricted file on `pirlo-control`. This protects a copied database or backup. It does not protect against root on that machine.
 - **Repository safeguards.** The planned commit and CI checks use `gitleaks`. Local environment files and keys will be excluded.

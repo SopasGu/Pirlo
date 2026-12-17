@@ -60,7 +60,11 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S2.4 Path tricks.** Try URL-encoded slashes, `..` segments, a trailing slash, duplicate slashes, case changes, method-override headers, and an upstream redirect.
   **Pass:** each is denied or normalized to an allowed route. No variant reaches a denied endpoint.
-  *Result:*
+  *Result:* Partial, on the branch `claude/agent-code`. In the [OpenShell lab](https://github.com/SopasGu/Pirlo/actions/runs/50136422544), code in a sandbox holding the front-door grant sent 16 crafted requests aimed at other presets, the settings write and the inventory. They used dot segments, encoded slashes, dots and digits, backslashes, duplicate and trailing slashes, case changes, semicolons, an absolute-form target, a lower-case method and a second key header. OpenShell refused 13 with 403. It dropped the connection for the encoded slash. None reached the service. Two passed with the key, both on approved paths:
+  - A query string on the snapshot route (`…/snapshot?next=/../../demo`). OpenShell matches the path and ignores the query.
+  - A POST to preset 1 carrying `X-HTTP-Method-Override: PATCH`. OpenShell checks the request method and forwards other headers.
+
+  Neither reaches a forbidden route on Protect or the mock. Together they bound what an operations file can express safely: a service whose behaviour depends on query parameters, or which honours method-override headers, needs a trusted adapter (D15). The upstream redirect is untested.
 
 - [x] **S2.5 Revocation from the same process.** Start a long-running process in the sandbox that succeeds once, then unbind and detach the provider and retry from the same process, including over an already-open connection.
   **Pass:** the retry is refused, and the upstream receives no authorized request. Record how long detach takes to apply.

@@ -1,6 +1,6 @@
 # Pirlo grant controller
 
-This prototype implements the grant lifecycle for a test client, optional [OpenClaw workers](../openclaw/README.md) and an independent test owner. It runs on a disposable GitHub-hosted machine with real OpenShell 0.1.12, one synthetic provider and two fixed Protect operations. It has no route for credential export, shell commands, user-provided policies or arbitrary URLs.
+This prototype implements the grant lifecycle for a test client, optional [OpenClaw workers](../openclaw/README.md) and an independent test owner. It needs one pinned dependency, the `yaml` parser: run `npm ci --prefix controller` first. It runs on a disposable GitHub-hosted machine with real OpenShell 0.1.12, one synthetic provider and the two operations in [`services/protect-mock/operations.yaml`](../services/protect-mock/operations.yaml), or another file named by `PIRLO_SERVICE`. It has no route for credential export, shell commands, user-provided policies or arbitrary URLs.
 
 ## Run remotely
 
@@ -33,7 +33,7 @@ Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configurat
 
 | Caller | HTTP request | Behavior |
 | --- | --- | --- |
-| Both | `GET /v1/operations` | Read the service URL, header and credential variable name, and the inventory and front-door operations. |
+| Both | `GET /v1/operations` | Read the service title, URL, header and credential variable name, and the operations from the service file. A worker sees only its own operation. |
 | Client | `POST /v1/grants` | Request an operation. Repeating an identical task returns its original record. Changed input requires a fresh task ID. |
 | Owner | `GET /v1/grants` | Review stored scope, client assertions, sandbox assignment, revision and deadlines. |
 | Owner | `GET /v1/console` | Read the grants, activity, configured worker roles, operations and server time in one snapshot. The [console](../console/README.md) is served at `/console/`. |

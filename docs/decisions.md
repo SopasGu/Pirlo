@@ -158,3 +158,7 @@ Pirlo's launcher runs the Python a worker sends to `pirlo_execute` inside that w
 **D39. One tool call covers the owner's decision.**
 `pirlo_request_access` waits until the owner decides in Pirlo and the grant is verified, then returns `active`, `denied` or `timed_out`.
 *Why:* A model that must keep calling a status tool can give up or invent a result. OpenClaw's native plugin approval was considered and rejected. It needs a person to resolve the card in OpenClaw. A plugin can resolve only a decision the card offers, so a card that offered only Deny could never be released automatically. And a card with Allow would give OpenClaw a second approval control with no authority behind it.
+
+**D40. Operations files are loaded strictly and admit only exact routes.**
+Pirlo builds every policy, binding and console text from one operations file per service, selected by `PIRLO_SERVICE`. The loader rejects unknown fields, values shaped like credentials, unpinned images, and routes with wildcards, encoding, empty segments or dot segments. Errors name the field, not the value. Parameters are fixed when the file loads.
+*Why:* With agent-written code (D38), a route the owner reads must be exactly what OpenShell matches and the service receives. Exact paths leave no gap between the two parsers for a crafted request to slip through (S2.4). Rejecting secret-shaped values keeps a pasted key out of the repository and out of error logs.
