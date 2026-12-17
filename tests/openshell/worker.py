@@ -35,8 +35,16 @@ if role == "front":
         if time.monotonic() > deadline:
             raise TimeoutError("No revocation signal")
         time.sleep(0.2)
+    if initial_socket is not None:
+        try:
+            request("GET", "/demo/snapshot", 403)
+        except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+            print("Existing connection closed on retry")
+        finally:
+            connection.close()
+    # A closed socket alone does not establish that the reference was revoked.
     request("GET", "/demo/snapshot", 403)
-    print("Same TLS connection retained:", initial_socket is not None and connection.sock is initial_socket)
+    print("Original reference denied on a fresh connection")
 else:
     request("GET", "/demo/snapshot", 403)
     request("POST", "/demo/ptz/goto/1", 403)
