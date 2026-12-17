@@ -19,7 +19,7 @@ function resetSample() {
         state:["requested","approved","provisioning","active","closing","closed"][j] })
     }
   }
-  sample = { grants, activity, roles: ["front","status"], operations: sampleCatalog }
+  sample = { grants, activity, roles: Object.keys(sampleScopes), operations: sampleCatalog, service: sampleService }
 }
 resetSample()
 

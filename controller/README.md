@@ -1,10 +1,10 @@
 # Pirlo grant controller
 
-This prototype implements the grant lifecycle for a test client, optional [OpenClaw workers](../openclaw/README.md) and an independent test owner. It runs on a disposable GitHub-hosted machine with real OpenShell 0.1.12, one synthetic provider and two fixed Protect operations. It has no route for credential export, shell commands, user-provided policies or arbitrary URLs.
+This prototype implements the grant lifecycle for a test client, optional [OpenClaw workers](../openclaw/README.md) and an independent test owner. It needs one pinned dependency, the `yaml` parser: run `npm ci --prefix controller` first. It runs on a disposable GitHub-hosted machine with real OpenShell 0.1.12, one synthetic provider and the two operations in [`services/protect-mock/operations.yaml`](../services/protect-mock/operations.yaml), or another file named by `PIRLO_SERVICE`. It has no route for credential export, shell commands, user-provided policies or arbitrary URLs.
 
 ## Run remotely
 
-1. Open [OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml) and run the workflow on `main`.
+1. Open [OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml) and select the branch being evaluated. Use the pull request’s head branch before merge and `main` afterward.
 2. Read the job summary for the sandbox results and the observed delay past expiry. The [integration harness](../tests/openshell/controller_lab.py) issues HTTP requests, launches trusted test workers and kills and restarts the controller.
 3. [Controller checks](https://github.com/SopasGu/Pirlo/actions/workflows/controller.yml) type-checks the code and runs deterministic SQLite tests on pushes and pull requests. These use a fake clock and runtime to force faults.
 
@@ -29,11 +29,11 @@ The [VM lab](../tests/vm/README.md) uses a certificate-backed test proxy. Real S
 
 ## API contract
 
-Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configuration and a distinct random 32-byte hex `PIRLO_CLIENT_TOKEN`. POST bodies must be JSON objects with the exact supported fields, up to 4096 bytes.
+Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configuration and a distinct random 32-byte hex `PIRLO_CLIENT_TOKEN`. POST bodies must be JSON objects with the exact supported fields, up to 4,096 bytes. The execute route allows up to 49,216 bytes. That fits 8,192 UTF-16 code units of code even when every character needs a six-byte JSON escape.
 
 | Caller | HTTP request | Behavior |
 | --- | --- | --- |
-| Both | `GET /v1/operations` | Read the fixed inventory and front-door operations. |
+| Both | `GET /v1/operations` | Read the service title, URL, header and credential variable name, and the operations from the service file. A worker sees only its own operation. |
 | Client | `POST /v1/grants` | Request an operation. Repeating an identical task returns its original record. Changed input requires a fresh task ID. |
 | Owner | `GET /v1/grants` | Review stored scope, client assertions, sandbox assignment, revision and deadlines. |
 | Owner | `GET /v1/console` | Read the grants, activity, configured worker roles, operations and server time in one snapshot. The [console](../console/README.md) is served at `/console/`. |
@@ -41,8 +41,8 @@ Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configurat
 | Owner | `POST /v1/grants/{id}/decision` | Approve for the requested or shorter duration, or deny. The revision must match a pending request. |
 | Owner | `POST /v1/grants/{id}/revoke` | Submit `{}` to revoke. |
 | Client | `POST /v1/grants/{id}/release` | Submit `{}` to finish the task. |
-| Owner | `GET /v1/activity` | Read ordered state transitions with timestamp, grant ID, actor, deadline and closure reason. |
-| Assigned OpenClaw worker | `POST /v1/grants/{id}/execute` | Submit `{}` to run the fixed operation on an active grant. Only a bounded success marker is returned. |
+| Owner | `GET /v1/activity` | Read ordered state transitions with timestamp, grant ID, actor, deadline and closure reason, plus `executed` rows with the worker-reported exit status. OpenShell's allow and deny decisions stay out of it. |
+| Assigned OpenClaw worker | `POST /v1/grants/{id}/execute` | Submit `{"code": "..."}` with up to 8,192 UTF-16 code units of Python (an emoji counts as two). Pirlo runs it in the grant's sandbox and returns `exit`, `output` (the last 4,000 characters) and `truncated`. The output and exit status are reported by untrusted code, and the cap applies per call. The activity log records each run with that reported exit status, which Pirlo cannot verify. It omits the code and output. |
 
 The optional `PIRLO_FRONT_TOKEN` and `PIRLO_STATUS_TOKEN` enable the corresponding worker roles. Each must be a distinct random 32-byte hex value. Worker requests also carry an `X-Pirlo-Session` proof. Workers can only request their configured role and operation. Reading, releasing and executing a grant require the original role and session proof. The ordinary lab client cannot execute or access worker grants. The activity log records successful executions as `executed` events, without changing grant state.
 

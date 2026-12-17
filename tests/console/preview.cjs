@@ -1,6 +1,23 @@
 const { chromium, webkit } = require("playwright")
 const assert = require("node:assert/strict")
 const { pathToFileURL } = require("node:url")
+const { execFileSync } = require("node:child_process")
+
+// Build a saved scope for another provider and operation with the controller's own loader.
+const alternate = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e",
+  `const { scope } = await import(${JSON.stringify(pathToFileURL("controller/catalog.ts").href)})
+   process.stdout.write(JSON.stringify(scope("triage")))`],
+  { env: { ...process.env, PIRLO_SERVICE: "tests/console/alternate.yaml" }, encoding: "utf8" }))
+
+// Show a grant that is not in the sample set, then refresh the console from the sample API.
+async function inject(page, grant) {
+  await page.evaluate(g => {
+    sample.grants.push({ client: "openclaw/" + g.asserted.agent + "/alt", decisionDue: Date.now() + 120000,
+      requestedSeconds: 120, sandbox: "pirlo-alternate", state: "requested", ...g })
+    location.hash = "grant/" + g.id
+    return sync(true)
+  }, grant)
+}
 
 async function run(engine) {
   const browser = await engine.launch()
@@ -78,8 +95,44 @@ async function run(engine) {
       return g.deadline - event.at
     }, link)
     assert.ok(granted > 119900 && granted <= 120000)
+
+    // Another provider and operation: the card, details and destination follow the saved scope.
+    const altId = "00000000-0000-4000-8000-000000000101"
+    await inject(page, { id: altId, scope: alternate, revision: "alt-revision",
+      asserted: { agent: "triage", task: "alt", purpose: "Label the new issue." } })
+    const alt = page.locator("#grant-" + altId)
+    await alt.waitFor()
+    assert.equal(await alt.locator(".operation").innerText(), "Read issue 7 & add the <b>triaged</b> label. Nothing else.")
+    assert.equal(await alt.locator("b, img, script").count(), 0)
+    assert.equal(await alt.locator(".glyph svg.write").count(), 1)
+    await alt.getByText("See details").tap()
+    await alt.getByText("Technical details").tap()
+    const details = await alt.locator("#scope-" + altId).innerText()
+    for (const text of ["Issue Tracker <test>", "api.tracker.test:8443",
+      "GET /repos/demo/issues/7", "POST /repos/demo/issues/7/labels"]) assert.ok(details.includes(text), text)
+    assert.equal(await alt.locator("dd").filter({ hasText: /^tracker$/ }).count(), 1)
+    for (const text of ["camera", "host.openshell.internal", "preset"]) assert.ok(!details.toLowerCase().includes(text), text)
+    await alt.locator('[data-action="approve"]').tap()
+    await page.getByText("triage approved").waitFor()
+    await page.getByText("Issue Tracker <test> · Label one issue").waitFor()
+
+    // A scope the console cannot read fails closed: no approval, no details, deny still works.
+    const broken = structuredClone(alternate)
+    broken.policy.network_policies.other = broken.policy.network_policies.tracker
+    const unbound = structuredClone(alternate)
+    delete unbound.policy.network_policies.tracker.endpoints[0].credential_binding
+    for (const [i, scope] of [broken, unbound, { title: "No policy" }].entries()) {
+      const id = "00000000-0000-4000-8000-00000000020" + i
+      await inject(page, { id, scope, revision: "bad-" + i, asserted: { agent: "triage", task: "bad-" + i, purpose: "x" } })
+      const card = page.locator("#grant-" + id)
+      await card.getByText("Pirlo cannot show this scope. Approval is disabled.").waitFor()
+      assert.equal(await card.locator('[data-action="approve"], details').count(), 0)
+      assert.equal(await card.locator('[data-action="deny"]').count(), 1)
+    }
+    await page.locator('[data-action="deny"]').tap()
+    await page.getByText("triage denied").waitFor()
     assert.deepEqual(errors,[])
-    console.log("PASS:", engine.name(), "five views, preview offline, mobile actions, 320–1280 px")
+    console.log("PASS:", engine.name(), "five views, preview offline, mobile actions, 320–1280 px, scope-driven cards")
   } finally { await browser.close() }
 }
 run(chromium).then(() => run(webkit)).catch(error => { console.error(error); process.exitCode = 1 })

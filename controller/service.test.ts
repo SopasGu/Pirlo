@@ -1,0 +1,82 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+import { loadService, secretLike } from "./service.ts"
+
+const shipped = readFileSync(new URL("../services/protect-mock/operations.yaml", import.meta.url), "utf8")
+const image = "python:3.12-slim@sha256:" + "a".repeat(64)
+const minimal = (extra = "", op = "    allow: [GET /items]\n") => `service:
+  title: Example
+  profile: example-profile
+  provider: example
+  credential: { variable: EXAMPLE_KEY, header: Authorization }
+  endpoint: { host: api.example.com, port: 443 }
+  sandbox: { image: "${image}", binary: /usr/bin/python3 }
+${extra}operations:
+  read:
+    title: Read items
+    description: List items.
+    max_seconds: 60
+${op}`
+
+function rejects(source: string, field: RegExp) {
+  assert.throws(() => loadService(source), (error: Error) => field.test(error.message))
+}
+
+test("the shipped service file loads into exact routes", () => {
+  const service = loadService(shipped)
+  assert.equal(service.provider, "camera")
+  assert.equal(service.variable, "PROTECT_API_KEY")
+  assert.deepEqual(service.operations.front.routes, [
+    { method: "POST", path: "/proxy/protect/integration/v1/cameras/demo/ptz/goto/1" },
+    { method: "GET", path: "/proxy/protect/integration/v1/cameras/demo/snapshot" },
+  ])
+  assert.equal(service.operations.status.maxSeconds, 300)
+})
+
+test("a second service needs only a new file", () => {
+  const service = loadService(minimal())
+  assert.equal(service.host, "api.example.com")
+  assert.deepEqual(service.operations.read.routes, [{ method: "GET", path: "/items" }])
+})
+
+test("secret-shaped values are refused without echoing them", () => {
+  const leaks = [
+    "sk-live-" + "Ab3".repeat(12), "ghp_" + "x1".repeat(18), "AKIA" + "ABCDEFGH12345678",
+    "eyJhbGciOiJIUzI1NiJ9.e30.abc", "Q2xhdWRlIGlzIGEgc2VjcmV0IGtleSAxMjM0NTY3ODkw",
+  ]
+  for (const leak of leaks) {
+    assert.ok(secretLike(leak), leak)
+    assert.throws(() => loadService(minimal().replace("title: Example", `title: "${leak}"`)),
+      (error: Error) => /service\.title looks like a credential/.test(error.message) && !error.message.includes(leak))
+  }
+  rejects(minimal("params:\n  token: " + "a1".repeat(20) + "\n"), /params\.token/)
+  assert.ok(!secretLike("Move to preset 1 and read current snapshots repeatedly, in any order."))
+  assert.ok(!secretLike("/proxy/protect/integration/v1/cameras/demo/snapshot"))
+})
+
+test("a key field or any unknown field is refused", () => {
+  rejects(minimal().replace("  title: Example", "  title: Example\n  api_key: hunter2"), /service\.api_key is not a known field/)
+  rejects(minimal().replace("max_seconds: 60", "max_seconds: 60\n    key: x"), /operations\.read\.key/)
+  rejects(minimal("secrets: {}\n"), /root\.secrets/)
+})
+
+test("routes must be exact", () => {
+  for (const route of ["GET /items/*", "GET /items/**", "GET /items/../admin", "GET /items/%2e%2e", "GET //items",
+    "GET /items/", "GET items", "TRACE /items", "get /items", "GET /items?x=1", "GET /a b"])
+    rejects(minimal("", `    allow: ["${route}"]\n`), /allow\[0\]/)
+  rejects(minimal("", "    allow: [\"GET /items/{missing}\"]\n"), /undefined parameter/)
+  rejects(minimal("", "    allow: [GET /items, GET /items]\n"), /repeats a route/)
+  rejects(minimal("", "    allow: []\n"), /1 to 16 routes/)
+})
+
+test("names, limits and images are bounded", () => {
+  rejects(minimal().replace("max_seconds: 60", "max_seconds: 301"), /max_seconds/)
+  rejects(minimal().replace(image, "python:3.12-slim"), /pinned by sha256/)
+  rejects(minimal().replace("EXAMPLE_KEY", "example-key"), /credential\.variable/)
+  rejects(minimal().replace("api.example.com", "http://api.example.com"), /endpoint\.host/)
+  rejects(minimal().replace("  read:", "  Read:"), /operations\.Read/)
+  rejects("service: [", /not valid YAML/)
+  rejects(minimal() + "operations: {}\n", /not valid YAML/)
+  rejects("a: &x 1\nb: *x\n", /not valid YAML|root/)
+})

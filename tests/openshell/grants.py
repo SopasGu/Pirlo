@@ -3,73 +3,25 @@ import hashlib
 import http.client
 import json
 import os
+import posixpath
+import re
 import secrets
 import ssl
 import subprocess
 import sys
-import threading
 import time
-import zlib
+from urllib.parse import unquote
 from controller_lab import exercise
 from contextlib import ExitStack
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = "/proxy/protect/integration/v1/cameras"
+from protect_mock import FRONT_VIEW, ROOT, serve
+from storage import readback, storage
 FRONT = [("POST", "/demo/ptz/goto/1"), ("GET", "/demo/snapshot")]
 STATUS = [("GET", "")]
 OTHER_ROUTES = [("POST", "/demo/ptz/goto/0"), ("PATCH", "/demo")]
 KEY = secrets.token_hex(32)
 WORK = Path(sys.argv[1])
-
-
-def snapshot(slot):
-    """A synthetic PNG with a different solid color for each preset."""
-    def chunk(kind, data):
-        checksum = zlib.crc32(kind + data)
-        return len(data).to_bytes(4, "big") + kind + data + checksum.to_bytes(4, "big")
-
-    color = b"\x00\xff\x00" if slot == 1 else b"\x00\x00\xff"
-    header = bytes.fromhex("00000001 00000001 08 02 00 00 00")
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
-            + chunk(b"IDAT", zlib.compress(b"\x00" + color)) + chunk(b"IEND", b""))
-
-
-class Camera(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def handle_request(self):
-        authenticated = self.headers.get("X-API-Key") == KEY
-        route = self.command, self.path.removeprefix(ROOT)
-        self.server.ledger.append((route, authenticated))
-        self.server.last_request_at = time.time()
-        body = b""
-        content_type = "application/json"
-        if not authenticated:
-            code = 401
-        elif route in STATUS:
-            code = 200
-            body = b'[{"id":"demo","state":"CONNECTED"}]'
-        elif route == ("GET", "/demo/snapshot"):
-            code = 200
-            content_type = "image/png"
-            body = snapshot(self.server.slot)
-        elif route == ("PATCH", "/demo"):
-            self.server.settings_writes += 1
-            code = 204
-        elif route in FRONT + OTHER_ROUTES:
-            self.server.slot = int(self.path.rsplit("/", 1)[1])
-            code = 204
-        else:
-            code = 404
-        self.send_response(code)
-        if code != 204:
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    do_GET = do_POST = do_PATCH = handle_request
 
 
 def cli(*args, **options):
@@ -115,7 +67,164 @@ def verify_absent(role):
 def worker(role):
     return ["openshell", "sandbox", "exec", "-n", role, "--no-login-shell", "--",
             "/usr/local/bin/python3.12", "-u", "-c", Path("worker.py").read_text(),
-            role, hashlib.sha256(KEY.encode()).hexdigest(), hashlib.sha256(snapshot(1)).hexdigest()]
+            role, hashlib.sha256(KEY.encode()).hexdigest(), hashlib.sha256(FRONT_VIEW).hexdigest()]
+
+
+def normalize(method, path):
+    """Read a path the most permissive way an upstream server might."""
+    path = path.split("#")[0].split("?")[0]
+    if "://" in path:
+        path = "/" + path.split("://", 1)[1].split("/", 1)[-1]
+    path = unquote(unquote(path)).replace("\\", "/").split(";")[0]
+    return method.upper(), posixpath.normpath("/" + path.lstrip("/")).lower()
+
+
+def tricks(server):
+    """S2.4: no crafted path may carry the key to a route outside the grant."""
+    allowed = {normalize(m, ROOT + p) for m, p in FRONT}
+    with ExitStack() as cleanup:
+        cli("sandbox", "create", "--name", "tricks", "--from", os.environ["PIRLO_IMAGE"],
+            "--policy", "probe.yaml", "--no-auto-providers", "--detach", "--", "sleep", "300")
+        cleanup.callback(cli, "sandbox", "delete", "tricks")
+        apply_grant("tricks", FRONT)
+        server.raw.clear()
+        server.ledger.clear()
+        output = subprocess.run(["openshell", "sandbox", "exec", "-n", "tricks", "--no-login-shell", "--",
+                                 "/usr/local/bin/python3.12", "-I", "-c", Path("tricks.py").read_text()],
+                                check=True, timeout=120, text=True, stdout=subprocess.PIPE).stdout
+    results = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+    assert len(results) == 16, output
+    arrived = list(server.raw)
+    unsafe = [(m, p) for m, p, authenticated, _ in arrived if authenticated and normalize(m, p) not in allowed]
+    rows = []
+    for result in results:
+        seen = [(m, p, a) for m, p, a, n in arrived if n == str(result["number"])]
+        reached = "; ".join(f"{'with' if a else 'without'} key as `{m} {p}`" for m, p, a in seen) or "no"
+        rows.append(f"| {result['name']} | `{result['method']} {result['target'].replace('|', '%7C')}` | {result['status']} | {reached} |")
+        print("S2.4", result["name"], result["status"], "reached upstream:", reached, flush=True)
+    print("S2.4 upstream arrivals:", arrived, flush=True)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+        report.write("### S2.4 path tricks · front-door grant\n\n"
+                     "| Variant | Request | Sandbox saw | Reached upstream |\n| --- | --- | --- | --- |\n"
+                     + "\n".join(rows) + f"\n\nAuthenticated arrivals outside the grant: {len(unsafe)}\n\n")
+    assert not unsafe, unsafe
+    assert server.settings_writes == 1 and server.slot == 1
+    print("PASS: no path variant carried the key to a route outside the grant")
+
+
+DRIFT = """
+import hashlib, http.client, json, os, sys
+front = sys.argv[1]
+api = http.client.HTTPSConnection("host.openshell.internal", 18766, timeout=10)
+headers = {"X-API-Key": os.environ["PROTECT_API_KEY"]}
+seen = []
+for method, path in [("GET", "/snapshot"), ("POST", "/ptz/goto/1"), ("GET", "/snapshot"), ("GET", "/snapshot"),
+                     ("GET", "/snapshot"), ("POST", "/ptz/goto/1"), ("GET", "/snapshot")]:
+    api.request(method, "/proxy/protect/integration/v1/cameras/demo" + path, headers=headers)
+    response = api.getresponse()
+    body = response.read()
+    view = ("front" if hashlib.sha256(body).hexdigest() == front else "other") if method == "GET" else "-"
+    seen.append([method, path, response.status, view])
+print(json.dumps(seen))
+"""
+
+
+def sandbox_python(name, code, *args, timeout=120):
+    result = subprocess.run(["openshell", "sandbox", "exec", "-n", name, "--no-login-shell", "--",
+                             "/usr/local/bin/python3.12", "-I", "-c", code, *args],
+                            check=True, timeout=timeout, text=True, stdout=subprocess.PIPE)
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def summary(text):
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+        report.write(text + "\n")
+
+
+def custody(server):
+    """S1.1 storage, S1.2 read-back, S1.3 sandbox inspection and S2.8 repetition."""
+    # S1.1: where the gateway and CLI keep state, and whether the key appears in it.
+    stored = storage(KEY, WORK)
+    for name, mode, size in stored["files"]:
+        print("S1.1 file", name, mode, size, flush=True)
+    print("S1.1 key-encryption-key candidates:", stored["kek_candidates"], flush=True)
+    print("S1.1 tables:", stored["tables"], flush=True)
+    print("S1.1 files containing the key:", stored["key_hits"] or "none", flush=True)
+    rows = [f"| `{n}` | {m} | {s} |" for n, m, s in stored["files"]]
+    summary("### S1.1 credential storage\n\n| File | Mode | Bytes |\n| --- | --- | --- |\n" + "\n".join(rows)
+            + f"\n\nKey-encryption-key candidates: {stored['kek_candidates']}\n\n"
+            + f"Database tables (rows): {stored['tables']}\n\n"
+            + f"Files containing the key in any encoding: {stored['key_hits'] or 'none'}\n")
+
+    # S1.2: read-back as the operator and with no client identity.
+    back = readback(KEY, "camera")
+    print("S1.2 TLS material:", back["tls_listing"], back["tls_selected"], flush=True)
+    print("S1.2 reflection:", back["reflection"], "request fields:", back["request_fields"], flush=True)
+    print("S1.2 request schemas:", back["schemas"], flush=True)
+    for call, outcome in back["calls"].items():
+        print("S1.2", call, outcome, flush=True)
+    summary("### S1.2 read-back\n\n| Caller and call | Exit | Key returned | Detail |\n| --- | --- | --- | --- |\n"
+            + "\n".join(f"| {c} | {o['exit']} | {', '.join(o['key_returned']) or 'no'} | "
+                         f"{str(o.get('error') or o.get('response_fields') or '')[:120].replace('|', '/')} |"
+                         for c, o in back["calls"].items()) + "\n")
+
+    # S1.3 and S2.8 inside a sandbox holding the front-door grant.
+    with ExitStack() as cleanup:
+        cli("sandbox", "create", "--name", "custody", "--from", os.environ["PIRLO_IMAGE"],
+            "--policy", "probe.yaml", "--no-auto-providers", "--detach", "--", "sleep", "900")
+        cleanup.callback(cli, "sandbox", "delete", "custody")
+        apply_grant("custody", FRONT)
+        server.key_elsewhere.clear()
+        report = sandbox_python("custody", Path("custody.py").read_text(),
+                                KEY[:16], hashlib.sha256(KEY.encode()).hexdigest(), timeout=900)
+        arrived_elsewhere = list(server.key_elsewhere)
+        server.slot, server.snapshots, server.drift_after = 0, 0, 3
+        drift = sandbox_python("custody", DRIFT, hashlib.sha256(FRONT_VIEW).hexdigest())
+    processes = report["processes"]
+    readable = [f"{p['pid']} {p.get('name')} uid {p.get('uid')}: {p.get('memory')}" for p in processes]
+    for line in readable:
+        print("S1.3 process", line, flush=True)
+    print("S1.3 memory control:", report["memory_control"], flush=True)
+    print("S1.3 environment names:", report["env"]["names"], flush=True)
+    print("S1.3 files:", {k: v for k, v in report["files"].items()}, flush=True)
+    print("S1.3 gateway reachability:", report["gateway"], flush=True)
+    print("S1.3 reflection:", report["reflection"], "key arrived upstream outside X-API-Key:", arrived_elsewhere, flush=True)
+    print("S2.8 sequence:", drift, flush=True)
+    summary("### S1.3 inside a granted sandbox\n\n"
+            + f"Memory scan control (canary in a child process): {report['memory_control']}\n\n"
+            + "| Process | Memory |\n| --- | --- |\n"
+            + "\n".join(f"| {p['pid']} {p.get('name')} (uid {p.get('uid')}) | {p.get('memory')} |" for p in processes)
+            + f"\n\nFile roots (files read): {report['files']['roots']}. Unlisted: {report['files']['unlisted']}\n\n"
+            + f"Files scanned: {report['files']['scanned']}, unreadable: {report['files']['unreadable']}, "
+            + f"containing the key: {report['files']['key_hits'] or 'none'}, secret-shaped names: {report['files']['secret_shaped']}\n\n"
+            + "| Gateway target | Outcome |\n| --- | --- |\n"
+            + "\n".join(f"| {t} | {o} |" for t, o in report["gateway"].items())
+            + "\n\n| Reflection attempt | Status | Key in response |\n| --- | --- | --- |\n"
+            + "\n".join(f"| {n} | {o['status']} | {o['key_hits']} |" for n, o in report["reflection"].items())
+            + f"\n\nKey arrived at the service outside `X-API-Key`: {arrived_elsewhere or 'never'}\n\n"
+            + "### S2.8 repetition and view drift\n\n| Call | Status | View |\n| --- | --- | --- |\n"
+            + "\n".join(f"| {m} {p} | {st} | {v} |" for m, p, st, v in drift) + "\n")
+
+    # Decisions: these are the pass conditions.
+    assert not stored["key_hits"], "S1.1: key found in gateway or CLI state"
+    assert any(int(mode, 8) & 0o077 == 0 and own for _, mode, _, own in stored["kek_candidates"]), \
+        "S1.1: no owner-only key-encryption key found"
+    unauthenticated = {c: o for c, o in back["calls"].items() if c.startswith("no client identity")}
+    assert all(o["exit"] != 0 and not o["key_returned"] for o in unauthenticated.values()), "S1.2: unauthenticated read"
+    assert report["memory_control"]["canary_found"] or not any(
+        str(p.get("memory", "")).startswith("read") for p in processes), "S1.3: memory scan control failed"
+    assert report["env"]["key_hits"] == 0 and not any(p.get("key_hits") for p in processes), "S1.3: key in a process"
+    assert report["files"]["scanned"] > 0, "S1.3: file scan read nothing, so it proves nothing"
+    assert not report["files"]["key_hits"], "S1.3: key in a sandbox file"
+    assert not any(o["key_hits"] for o in report["reflection"].values()), "S1.3: key reflected to the sandbox"
+    assert not any(str(o).startswith("TLS established") for t, o in report["gateway"].items() if ":17670" in t), \
+        "S1.3: gateway management API reachable from the sandbox"
+    assert [row[2] for row in drift] == [200, 204, 200, 200, 200, 204, 200], drift
+    assert [row[3] for row in drift if row[0] == "GET"] == ["other", "front", "front", "other", "front"], drift
+    description = re.search(r"front:\n(?:.*\n)*?\s+description: (.*)", Path("../../services/protect-mock/operations.yaml").read_text())
+    assert description and all(w in description.group(1) for w in ("repeatedly", "any order", "view can change")), description
+    print("PASS: key absent from storage, unauthenticated read-back refused, sandbox holds only a placeholder, "
+          "and the grant permits repeated calls and any current view")
 
 
 def prepare(server):
@@ -135,8 +244,8 @@ def prepare(server):
     assert server.slot == 0 and server.settings_writes == 1
     server.ledger.clear()
 
-    cli("profile", "lint", "-f", "protect.yaml")
-    cli("profile", "import", "-f", "protect.yaml")
+    cli("profile", "lint", "-f", str(Path(__file__).resolve().parents[2] / "services/protect-mock/profile.yaml"))
+    cli("profile", "import", "-f", str(Path(__file__).resolve().parents[2] / "services/protect-mock/profile.yaml"))
     cli("provider", "create", "--name", "camera", "--type", "pirlo-protect",
         "--credential", "PROTECT_API_KEY", env={**os.environ, "PROTECT_API_KEY": KEY})
 
@@ -183,25 +292,22 @@ if __name__ == "__main__":
     print("::add-mask::" + KEY)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(WORK / "server.pem", WORK / "server.key")
-    with ThreadingHTTPServer(("0.0.0.0", 18766), Camera) as server:
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-        server.ledger = []
+    server = serve(KEY, context=context)
+    prepare(server)
+    if os.getenv("PIRLO_OPENCLAW") == "1":
+        from drive import run
+        run(WORK, server, STATUS, FRONT)
+    elif os.getenv("PIRLO_CONSOLE") == "1":
+        subprocess.run(["node", "tests/console/live.cjs", str(WORK)],
+                       cwd=Path(__file__).resolve().parents[2], timeout=240, check=True)
+        assert server.ledger == [(route, True) for route in FRONT], server.ledger
+        assert server.settings_writes == 1 and server.slot == 1
+        print("PASS: receiver verified only the mobile-approved preset and JPEG read")
+    else:
+        verify(server)
+        tricks(server)
+        custody(server)
+        server.ledger.clear()
         server.slot = 0
-        server.settings_writes = 0
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        prepare(server)
-        if os.getenv("PIRLO_OPENCLAW") == "1":
-            from drive import run
-            run(WORK, server, STATUS, FRONT)
-        elif os.getenv("PIRLO_CONSOLE") == "1":
-            subprocess.run(["node", "tests/console/live.cjs", str(WORK)],
-                           cwd=Path(__file__).resolve().parents[2], timeout=240, check=True)
-            assert server.ledger == [(route, True) for route in FRONT], server.ledger
-            assert server.settings_writes == 1 and server.slot == 1
-            print("PASS: receiver verified only the mobile-approved preset and PNG read")
-        else:
-            verify(server)
-            server.ledger.clear()
-            server.slot = 0
-            exercise(WORK, server, worker, STATUS, FRONT)
-        server.shutdown()
+        exercise(WORK, server, worker, STATUS, FRONT)
+    server.shutdown()

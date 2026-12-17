@@ -5,12 +5,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { isDeepStrictEqual, promisify } from "node:util"
-import { binary, image, policy, type Operation } from "./catalog.ts"
+import { binary, config, image, policy, type Operation } from "./catalog.ts"
 import type { Runtime } from "./controller.ts"
 import type { Grant } from "./store.ts"
 
 const execute = promisify(execFile)
-const camera = readFileSync(new URL("./camera.py", import.meta.url), "utf8")
+const runner = readFileSync(new URL("./runner.py", import.meta.url), "utf8")
 
 class RuntimeFailure extends Error {
   name = "RuntimeFailure"
@@ -58,7 +58,7 @@ async function apply(name: string, operation: Operation, bound: boolean) {
 
 async function hasReference(name: string) {
   const answer = await cli("sandbox", "exec", "-n", name, "--no-login-shell", "--", binary, "-c",
-    "import os; print('present' if os.environ.get('PROTECT_API_KEY') else 'absent')")
+    `import os; print('present' if os.environ.get('${config.variable}') else 'absent')`)
   if (!["present", "absent"].includes(answer.trim())) throw new Error("Unknown reference state")
   return answer.trim() === "present"
 }
@@ -66,19 +66,34 @@ async function hasReference(name: string) {
 export function matchesPolicy(operation: Operation, applied: unknown) {
   const expected = policy(operation)
   return isDeepStrictEqual(applied, { version: 1, network_policies: {
-    _provider_camera: { name: "_provider_camera" },
-    camera: { ...expected.network_policies.camera, name: "camera" },
+    ["_provider_" + config.provider]: { name: "_provider_" + config.provider },
+    [config.provider]: { ...expected.network_policies[config.provider], name: config.provider },
   } })
 }
 
+const marker = "PIRLO-RESULT "
+
+// Run the worker's code without treating its exit status as an OpenShell failure.
+async function exec(name: string, code: string) {
+  const { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR } = process.env
+  const args = ["sandbox", "exec", "-n", name, "--no-login-shell", "--", binary, "-I", "-c", runner, code, config.variable]
+  const stdout = await new Promise<string>(resolve => execFile("openshell", args, {
+    env: { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR }, timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 1 << 20,
+  }, (_error, out) => resolve(String(out ?? ""))))
+  // The worker can write to stdout directly. Even the exit status saved in activity is self-reported.
+  const line = stdout.split("\n").reverse().find(line => line.trimStart().startsWith(marker))
+  try {
+    const result = JSON.parse(line!.trimStart().slice(marker.length))
+    if (Number.isInteger(result.exit) && typeof result.output === "string" && typeof result.truncated === "boolean")
+      return { exit: result.exit as number, output: result.output.slice(-4000), truncated: result.truncated }
+  } catch {}
+  return { exit: null, output: "No result: the code timed out, exited abruptly or the sandbox was unreachable.",
+    truncated: false }
+}
+
 export class OpenShell implements Runtime {
-  async execute(grant: Grant) {
-    const operation = grant.scope.operation
-    const result = await cli("sandbox", "exec", "-n", grant.sandbox, "--no-login-shell", "--",
-      binary, "-I", "-c", camera, operation)
-    const expected = operation === "status" ? "camera_connected" : "snapshot_received"
-    if (result.trim() !== expected) throw new RuntimeFailure("Unexpected worker output")
-    return expected
+  async execute(grant: Grant, code: string) {
+    return exec(grant.sandbox, code)
   }
 
   async inventory() {
@@ -95,7 +110,7 @@ export class OpenShell implements Runtime {
     const id = (await this.inventory()).get(name)
     if (!id || await hasReference(name)) throw new Error("Unexpected baseline")
     check()
-    await cli("sandbox", "provider", "attach", name, "camera")
+    await cli("sandbox", "provider", "attach", name, config.provider)
     if (await hasReference(name)) throw new Error("Reference available before binding")
     check()
     await apply(name, grant.scope.operation, true)
@@ -110,7 +125,7 @@ export class OpenShell implements Runtime {
   async verify(grant: Grant) {
     const name = grant.sandbox
     const providers = await json("sandbox", "provider", "list", name)
-    const expected = [{ name: "camera", type: "pirlo-protect", credential_keys: ["PROTECT_API_KEY"], config_keys: [] }]
+    const expected = [{ name: config.provider, type: config.profile, credential_keys: [config.variable], config_keys: [] }]
     if (providers.next_page_token || !isDeepStrictEqual(providers.providers, expected) || !await hasReference(name))
       throw new Error("Unexpected provider")
     const applied = await json("policy", "get", name, "--full")
@@ -129,7 +144,7 @@ export class OpenShell implements Runtime {
     if (operation) {
       try {
         await apply(name, operation, false)
-        await cli("sandbox", "provider", "detach", name, "camera", "--wait", "--timeout", "30")
+        await cli("sandbox", "provider", "detach", name, config.provider, "--wait", "--timeout", "30")
         if (await hasReference(name)) throw new Error("Reference still present")
       } catch {
         // Partial provisioning and drift can make detach impossible.

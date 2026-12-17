@@ -9,13 +9,13 @@ Run [OpenClaw integration](https://github.com/SopasGu/Pirlo/actions/workflows/op
 | Component | Authority |
 | --- | --- |
 | Parent agent | Spawn the two configured workers and yield while they work. OpenClaw denies it the Pirlo tools. The plugin separately checks the role and child session before every call. |
-| Front worker | Request a move to preset 1 and a current snapshot. The launcher returns `snapshot_received` when it receives a PNG. |
-| Status worker | Request an inventory read. The launcher checks the simulated device and returns `camera_connected`. |
+| Front worker | Request a move to preset 1 and current snapshots. Its code runs in its own sandbox and can call only those two routes with the key. |
+| Status worker | Request an inventory read. Its code runs in a separate sandbox and can only list cameras. |
 | OpenClaw plugin | Holds two lab client tokens under the separate OpenClaw account. Derives the task and session proof from the runtime's child session key. |
-| Pirlo | Authenticates role and session, waits for an owner decision, provisions a fresh sandbox, checks effective policy and dispatches a fixed program. |
+| Pirlo | Authenticates role and session, waits for an owner decision, provisions a fresh sandbox, checks effective policy and runs the worker's code in it. |
 | OpenShell | Holds the synthetic provider and inserts the upstream credential for the approved routes. |
 
-The [native OpenShell backend](https://docs.openclaw.ai/gateway/openshell) expects sandbox management authority. This lab uses the control-side launcher described in [S3.2](../docs/spike.md#3-only-pirlo-can-grant). OpenClaw runs outside the OpenShell sandboxes. Only the fixed [camera program](../controller/camera.py) runs inside them. The agent cannot provide a command, URL, path, policy or sandbox name. No shell or filesystem tools are offered to the model.
+The [native OpenShell backend](https://docs.openclaw.ai/gateway/openshell) expects sandbox management authority. This lab uses the control-side launcher described in [S3.2](../docs/spike.md#3-only-pirlo-can-grant). OpenClaw runs outside the OpenShell sandboxes. The worker's own Python code runs inside them through Pirlo's [runner](../controller/runner.py), which caps the output and replaces the placeholder in it. The runner is not a security boundary. OpenShell's policy is. The agent cannot choose the sandbox, policy, interpreter or network destination. No shell or filesystem tools are offered to the model on the agent machine.
 
 ## Session flow
 
@@ -23,8 +23,8 @@ The [native OpenShell backend](https://docs.openclaw.ai/gateway/openshell) expec
 2. Each child calls `pirlo_list_access` and `pirlo_request_access`. The plugin fixes the operation, purpose and 120-second requested duration. It derives the task by hashing the session key. An HMAC using the worker credential binds subsequent calls to the same session. Pirlo stores a digest of the session proof.
 3. The plugin records the originating parent in `subagent_spawned`. For the lab’s `agent:main:main` conversation, it calls `openclaw gateway call chat.inject` with a fixed message and a link to `/console/#grant/<id>` on the owner origin. Set `PIRLO_OWNER_ORIGIN` to the controller’s canonical HTTPS owner origin for proxy mode. The single-host lab defaults to `http://127.0.0.1:18767`. The six-character reference distinguishes parallel requests. The child cannot set a recipient or URL. A failed notification leaves the request in **Approvals**. The plugin drops its mapping when the child ends.
 4. The harness checks that the parent history contains the links, every grant is still pending and worker credentials cannot approve. It reads the rendered dashboard links, matches them to the four request IDs and opens the URLs in a separate mobile browser context. In the isolated lab, a test proxy verifies the browser’s client certificate and supplies the owner identity. The single-host lab prompts for the owner token instead. The lab’s loopback links work only on the runner.
-5. Each child calls `pirlo_access_status`, which waits up to 90 seconds. The unanswered child polls again and observes the controller’s two-minute decision timeout. A late approval must return HTTP 409.
-6. The explicit `pirlo_execute` tool submits an empty body to the assigned grant. Pirlo verifies identity and live policy again, checks the deadline before dispatch and withholds results if the grant closes during execution. No operation runs as a side effect of a status check.
+5. Each child's `pirlo_request_access` call waits while the owner decides and Pirlo activates the grant. It returns `active`, `denied` or `timed_out` in one call. The unanswered child observes the controller’s two-minute decision timeout. A late approval must return HTTP 409.
+6. `pirlo_execute` sends the worker's Python code to the assigned grant. Pirlo verifies identity and live policy again, checks the deadline, runs the code in the sandbox and withholds output if the grant closes during the run. In the lab, each worker's code first tries routes outside its grant: a camera rename, the other worker's routes and another preset. OpenShell returns 403 for each, and the receiver confirms none arrived. Then the code uses its own routes. Nothing runs as a side effect of a status check.
 7. Each approved child calls `pirlo_release_access`. The harness checks the receiver ledger, activity records and sandbox removal. The parent receives one combined reply with all four outcomes.
 
 | Worker | Mobile decision | Expected result |

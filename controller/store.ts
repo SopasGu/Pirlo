@@ -69,8 +69,8 @@ export class Store {
     return this.db.prepare("SELECT * FROM activity ORDER BY seq").all()
   }
 
-  executed(id: string, at: number) {
-    this.db.prepare("INSERT INTO activity VALUES (NULL, ?, ?, 'executed', 'client', NULL, NULL)").run(at, id)
+  executed(id: string, at: number, reason: string) {
+    this.db.prepare("INSERT INTO activity VALUES (NULL, ?, ?, 'executed', 'client', ?, NULL)").run(at, id, reason)
   }
 
   // All decisions and writes are synchronous. No await between checking a

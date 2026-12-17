@@ -11,8 +11,8 @@ Any agent runtime can be a client. The contest entry focuses on OpenClaw.
 *Why:* Owners can delegate account access across runtimes while keeping the underlying credentials under their control.
 
 **D2. The first release is a contest entry for the DEV OpenClaw Challenge (Round 2), submitted solo by Dec 23, 2026, 11:59 PM PT.**
-It enters the *A Clawmas Miracle* track and opts into the North Pole Security Award.
-*Why:* The award asks for exactly this: an OpenClaw workflow that uses OpenShell to complete a real task while blocking actions outside its approved permissions. The track rewards novelty and technical ingenuity, which fits a broker better than a convenience tool.
+The entry targets the DGX Spark North Pole Security Award. DEV requires a main track selection. We chose *A Clawmas Miracle* for that field and base our design decisions on the [North Pole Security criteria](https://dev.to/challenges/openclaw-2026-12-16).
+*Why:* The award is judged on meaningful use of OpenShell, creative security implementations and practical usefulness. The practical example is a home assistant whose two helpers share one camera key. One may move the camera to its front-door preset and take snapshots. The other may only read camera status. OpenShell enforces each grant against code the agent wrote. The lab uses a simulated camera, and the OpenClaw plugin supports only these two camera roles.
 
 **D3. Scope is not trimmed for time.** Real technical risk is called out instead.
 
@@ -147,6 +147,22 @@ The PTZ operation allows repeated preset moves and snapshot reads in any order. 
 *Why:* Route permissions do not count requests or determine where a camera is pointing. A future trusted adapter could check the view and atomically consume a use before forwarding. **Spike:** S2.8.
 
 **D37. The OpenClaw lab uses a control-side launcher and an explicit execution tool.**
-The [native backend](https://docs.openclaw.ai/gateway/openshell) expects the OpenClaw gateway to manage the sandbox lifecycle. For this lab Pirlo owns management and runs a fixed program in the assigned sandbox. The plugin's fifth tool, `pirlo_execute`, submits the grant ID without command arguments. Side effects require an explicit call. Status polling is read-only.
+The [native backend](https://docs.openclaw.ai/gateway/openshell) expects the OpenClaw gateway to manage the sandbox lifecycle. For this lab Pirlo owns management and runs the worker's code in the assigned sandbox (D38). The plugin's fifth tool, `pirlo_execute`, submits the grant ID and the code. Side effects require an explicit call. Status polling is read-only.
 
 The parent denies Pirlo tools and grants [delegation](https://docs.openclaw.ai/tools/subagents/tool-policy) to the two configured roles. The plugin checks the child session at execution. Role tokens belong to one trusted OpenClaw gateway, which derives session proofs. This isolates tool calls across ordinary sessions. A compromised gateway could impersonate its workers. Test separate host boundaries before using real credentials. **Spike:** S3.2–S4.6.
+
+**D38. Workers run their own code inside their sandboxes.**
+Pirlo's launcher runs the Python a worker sends to `pirlo_execute` inside that worker's assigned sandbox. Pirlo picks the sandbox, interpreter and policy. The code picks the requests. The code holds a placeholder, and OpenShell decides which requests get the real key.
+*Why:* A fixed program written by Pirlo is trusted code, so OpenShell would only be limiting Pirlo itself, and every new operation would need a new program. With agent-written code, OpenShell enforces the grant against untrusted code, and the denials shown in the demonstration come from the agent. The runner caps output at 4,000 characters and replaces the placeholder in it. That is hygiene and the code can bypass it. The output is untrusted data. The 4,000-character cap applies per call, so a small image or pieces of one across calls can still come back. Pirlo's activity log records each run with the exit status the code reported, which Pirlo cannot verify. CI evidence of enforcement comes from scripted test calls and the test receiver's records, never from arbitrary worker output. **Spike:** S2.3, S2.4 and S3.2 now apply to agent-written code.
+
+**D39. One tool call covers the owner's decision.**
+`pirlo_request_access` waits until the owner decides in Pirlo and the grant is verified, then returns `active`, `denied` or `timed_out`.
+*Why:* A model that must keep calling a status tool can give up or invent a result. OpenClaw's native plugin approval was considered and rejected. It needs a person to resolve the card in OpenClaw. A plugin can resolve only a decision the card offers, so a card that offered only Deny could never be released automatically. And a card with Allow would give OpenClaw a second approval control with no authority behind it.
+
+**D40. Operations files are loaded strictly and admit only exact routes.**
+Pirlo builds every policy, binding and console text from one operations file per service, selected by `PIRLO_SERVICE`. The loader rejects unknown fields, values shaped like credentials, unpinned images, and routes with wildcards, encoding, empty segments or dot segments. Errors name the field, not the value. Parameters are fixed when the file loads.
+*Why:* With agent-written code (D38), the path the owner reads must be exactly the path OpenShell matches and the service receives. Exact paths close the gap between the two path parsers. In S2.4 every crafted path aimed at a forbidden route was refused or dropped. They do not cover the rest of the request. OpenShell matches only the method and path, so a query string or an `X-HTTP-Method-Override` header still reached an approved path with the key. An operations file therefore suits only services whose query parameters and headers cannot turn an allowed route into a different action. Others need a trusted adapter (D15). Rejecting secret-shaped values keeps a pasted key out of the repository and out of error logs.
+
+**D41. The console renders each request from its saved scope.**
+The one-tap card shows the operation's description from the operations file. Details show the destination, provider and exact routes from the grant's saved policy. Role and provider names are never used to choose the text. If the scope does not have exactly one provider with one bound endpoint, the console says it cannot show the scope and offers only Deny.
+*Why:* The owner must approve what OpenShell will enforce, for any service, not a caption written for the camera demo.

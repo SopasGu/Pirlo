@@ -13,7 +13,11 @@ class Lab implements Runtime {
   failures = 0
   afterCreate = async () => {}
   async inventory() { return new Map(this.live) }
-  async execute() { return "snapshot_received" }
+  code: string[] = []
+  async execute(_g: Grant, code: string) {
+    this.code.push(code)
+    return { exit: 0, output: "ok", truncated: false }
+  }
   async provision(g: Grant, check: () => void) {
     const id = "runtime-" + ++this.creations
     this.live.set(g.sandbox, id)
@@ -35,6 +39,7 @@ class Lab implements Runtime {
 }
 
 const request = { operation: "front", task: "one", agent: "test", purpose: "Look for delivery", seconds: 60 }
+const run = { code: "print('door')" }
 function fixture() {
   const runtime = new Lab()
   const store = new Store(":memory:")
@@ -121,19 +126,36 @@ test("dispatch requires the exact active session and revalidates the runtime", a
   const { c, runtime, store } = fixture()
   const client = "openclaw/front/session-a"
   const g = c.request(request, client)
-  await assert.rejects(c.execute(g.id, client), rejected(409))
+  await assert.rejects(c.execute(g.id, client, run), rejected(409))
   c.decide(g.id, { decision: "approve", revision: g.revision })
   await c.idle()
-  await assert.rejects(c.execute(g.id, "openclaw/front/session-b"), rejected(404))
-  await assert.rejects(c.execute(g.id, "openclaw/status/session-a"), rejected(404))
-  const first = c.execute(g.id, client)
-  await assert.rejects(c.execute(g.id, client), rejected(409))
-  assert.deepEqual(await first, { result: "snapshot_received" })
+  await assert.rejects(c.execute(g.id, "openclaw/front/session-b", run), rejected(404))
+  await assert.rejects(c.execute(g.id, "openclaw/status/session-a", run), rejected(404))
+  const first = c.execute(g.id, client, run)
+  await assert.rejects(c.execute(g.id, client, run), rejected(409))
+  assert.deepEqual(await first, { exit: 0, output: "ok", truncated: false })
+  assert.deepEqual(runtime.code, [run.code])
   runtime.drift.add(g.sandbox)
-  await assert.rejects(c.execute(g.id, client), rejected(409))
+  await assert.rejects(c.execute(g.id, client, run), rejected(409))
   await c.idle()
   assert.equal(c.status(g.id).reason, "verification_failed")
-  assert.equal(store.history().filter(evt => evt.state === "executed").length, 1)
+  const executed = store.history().filter(evt => evt.state === "executed")
+  assert.deepEqual(executed.map(evt => [evt.actor, evt.reason]), [["client", "exit 0"]])
+  assert.ok(!JSON.stringify(store.history()).includes("door"))
+})
+
+test("worker code must be one bounded string, checked before grant state", async () => {
+  const { c, runtime } = fixture()
+  const client = "openclaw/front/session-a"
+  const g = c.request(request, client)
+  for (const data of [{}, { code: "" }, { code: "  " }, { code: 1 }, { code: "x".repeat(8193) },
+    { code: "print(1)\0" }, { ...run, sandbox: "other" }, { ...run, command: "sh" }, null, []])
+    await assert.rejects(c.execute(g.id, client, data), rejected(400))
+  await assert.rejects(c.execute(g.id, client, { code: "x".repeat(8192) }), rejected(409))
+  // The limit counts UTF-16 code units, as the plugin does: 4,096 emoji fill it exactly.
+  await assert.rejects(c.execute(g.id, client, { code: "😀".repeat(4096) }), rejected(409))
+  await assert.rejects(c.execute(g.id, client, { code: "😀".repeat(4096) + "x" }), rejected(400))
+  assert.deepEqual(runtime.code, [])
 })
 
 test("expiry during dispatch verification and revocation during work suppress the result", async () => {
@@ -146,14 +168,15 @@ test("expiry during dispatch verification and revocation during work suppress th
     runtime.execute = async () => {
       calls++
       c.close(g.id, "revoked")
-      return "snapshot_received"
+      return { exit: 0, output: "withheld", truncated: false }
     }
-    await assert.rejects(c.execute(g.id, g.client), rejected(409))
+    await assert.rejects(c.execute(g.id, g.client, run), rejected(409))
     await c.idle()
     assert.equal(calls, reason === "expired" ? 0 : 1)
     assert.equal(c.status(g.id).reason, reason)
-    assert.ok(!store.history().some(evt => evt.state === "executed"))
-    await assert.rejects(c.execute(g.id, g.client), rejected(409))
+    // A run that started is recorded even when its output is withheld.
+    assert.equal(store.history().filter(evt => evt.state === "executed").length, calls)
+    await assert.rejects(c.execute(g.id, g.client, run), rejected(409))
   }
 })
 

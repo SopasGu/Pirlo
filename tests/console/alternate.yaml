@@ -1,0 +1,27 @@
+# Console regression fixture: a non-camera service with a different provider,
+# operation and destination. Loaded through the real service loader and scope().
+service:
+  title: Issue Tracker <test>
+  profile: tracker-profile
+  provider: tracker
+  credential:
+    variable: TRACKER_TOKEN
+    header: Authorization
+  endpoint:
+    host: api.tracker.test
+    port: 8443
+  sandbox:
+    image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    binary: /usr/local/bin/python3.12
+
+params:
+  repo: demo
+
+operations:
+  triage:
+    title: Label one issue
+    description: Read issue 7 & add the <b>triaged</b> label. Nothing else.
+    allow:
+      - GET /repos/{repo}/issues/7
+      - POST /repos/{repo}/issues/7/labels
+    max_seconds: 120

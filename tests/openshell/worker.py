@@ -60,7 +60,7 @@ else:
     request("GET", "/demo/snapshot", 403)
     request("POST", "/demo/ptz/goto/1", 403)
     inventory = request("GET", "", 200)
-    assert json.loads(inventory) == [{"id": "demo", "state": "CONNECTED"}]
+    assert [(camera["id"], camera["state"]) for camera in json.loads(inventory)] == [("demo", "CONNECTED")]
     if role == "outage":
         print("Waiting for outage retry", flush=True)
         deadline = time.monotonic() + 90
