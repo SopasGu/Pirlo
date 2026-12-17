@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto"
 import { catalog, digest, scope, type Operation } from "./catalog.ts"
 import { Failure, Store, type Grant } from "./store.ts"
 
+// Worker code limit in UTF-16 code units (JavaScript string length), matching the plugin.
+export const CODE_LIMIT = 8192
+
 export interface Execution { exit: number | null, output: string, truncated: boolean }
 
 export interface Runtime {
@@ -68,7 +71,7 @@ export class Controller {
   async execute(id: string, client: string, data: unknown) {
     fields(data, ["code"])
     // The code is untrusted. OpenShell's policy, not this check, limits what it can do.
-    if (typeof data.code !== "string" || !data.code.trim() || data.code.length > 8192 || data.code.includes("\0"))
+    if (typeof data.code !== "string" || !data.code.trim() || data.code.length > CODE_LIMIT || data.code.includes("\0"))
       throw new Failure(400)
     const grant = this.assigned(id, client)
     if (grant.state !== "active" || this.executing.has(id)) throw new Failure(409)

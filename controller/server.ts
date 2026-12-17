@@ -6,6 +6,7 @@ import { Failure, Store } from "./store.ts"
 import { OpenShell } from "./openshell.ts"
 import { serveConsole } from "./console.ts"
 import { ownerConfig, verifyOwner, type OwnerConfig } from "./owner.ts"
+import { EXECUTE_BODY_LIMIT, readJson as body } from "./http.ts"
 
 const { PIRLO_OWNER_TOKEN: owner, PIRLO_CLIENT_TOKEN: client, PIRLO_DB: path } = process.env
 const identity = ownerConfig(process.env)
@@ -25,22 +26,6 @@ for (const role of Object.keys(catalog)) {
   if (!/^[a-f0-9]{64}$/.test(token) || used.has(token)) throw new Error("Invalid worker credential")
   used.add(token)
   workers.set(role, hash("Bearer " + token))
-}
-
-async function body(req: IncomingMessage) {
-  if (req.headers["content-type"] !== "application/json") throw new Failure(415)
-  const chunks = []
-  let length = 0
-  for await (const chunk of req) {
-    length += chunk.length
-    if (length > 4096) throw new Failure(413)
-    chunks.push(chunk)
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString())
-  } catch {
-    throw new Failure(400)
-  }
 }
 
 async function route(req: IncomingMessage, verified: boolean) {
@@ -76,7 +61,7 @@ async function route(req: IncomingMessage, verified: boolean) {
   if (req.method !== "POST" || !action) throw new Failure(405)
   if (action === "execute") {
     if (!worker) throw new Failure(403)
-    return controller.execute(id, clientId, await body(req))
+    return controller.execute(id, clientId, await body(req, EXECUTE_BODY_LIMIT))
   }
   if (isOwner !== (action !== "release")) throw new Failure(403)
   const data = await body(req)

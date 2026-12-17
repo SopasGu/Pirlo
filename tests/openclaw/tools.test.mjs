@@ -14,8 +14,9 @@ const worker = { agentId: "front", sessionKey: "agent:front:subagent:example" }
 async function pirlo(states, executed = { exit: 0, output: "move 204\n", truncated: false }) {
   const calls = []
   const server = createServer(async (req, res) => {
-    let body = ""
-    for await (const chunk of req) body += chunk
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = Buffer.concat(chunks).toString("utf8")
     calls.push({ method: req.method, url: req.url, body: body && JSON.parse(body), auth: req.headers.authorization })
     res.setHeader("Content-Type", "application/json")
     res.setHeader("Connection", "close")
@@ -77,6 +78,13 @@ test("execute forwards only the worker's code and returns Pirlo's bounded result
     const sent = fake.calls.find(c => c.url.endsWith("/execute"))
     assert.deepEqual(sent.body, { code })
     assert.equal(sent.url, "/v1/grants/" + id + "/execute")
+    // The plugin and controller share one limit in UTF-16 code units; escapes and UTF-8 survive.
+    const largest = "\"\\\n€😀".repeat(Math.floor(8192 / 6)) + "xx"
+    assert.equal(largest.length, 8192)
+    await tools().pirlo_execute.execute("call", { grantId: id, code: largest })
+    assert.deepEqual(fake.calls.at(-1).body, { code: largest })
+    await assert.rejects(tools().pirlo_execute.execute("call", { grantId: id, code: largest + "😀" }),
+      /Invalid grant arguments/)
   } finally { await fake.close() }
 })
 

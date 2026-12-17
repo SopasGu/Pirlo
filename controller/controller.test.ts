@@ -152,6 +152,9 @@ test("worker code must be one bounded string, checked before grant state", async
     { code: "print(1)\0" }, { ...run, sandbox: "other" }, { ...run, command: "sh" }, null, []])
     await assert.rejects(c.execute(g.id, client, data), rejected(400))
   await assert.rejects(c.execute(g.id, client, { code: "x".repeat(8192) }), rejected(409))
+  // The limit counts UTF-16 code units, as the plugin does: 4,096 emoji fill it exactly.
+  await assert.rejects(c.execute(g.id, client, { code: "😀".repeat(4096) }), rejected(409))
+  await assert.rejects(c.execute(g.id, client, { code: "😀".repeat(4096) + "x" }), rejected(400))
   assert.deepEqual(runtime.code, [])
 })
 

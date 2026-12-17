@@ -23,7 +23,7 @@ const params = {
   pirlo_access_status: { grantId: { type: "string", description: "Pirlo grant ID from the request" } },
   pirlo_execute: {
     grantId: { type: "string", description: "Pirlo grant ID from the request" },
-    code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters" },
+    code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters (an emoji counts as two)" },
   },
   pirlo_release_access: { grantId: { type: "string", description: "Pirlo grant ID from the request" } },
 }
@@ -75,6 +75,7 @@ function tool(ctx, name, notify) {
         throw new Error("Only delegated camera workers may call Pirlo")
       const task = createHash("sha256").update(ctx.sessionKey).digest("hex")
       const keys = Object.keys(input)
+      // 8192 UTF-16 code units, the controller's CODE_LIMIT. Its execute route sizes the JSON body for this.
       if (keys.length !== Object.keys(properties).length || keys.some(key => !Object.hasOwn(properties, key))
           || ("grantId" in input && !/^[a-f0-9-]{36}$/.test(input.grantId))
           || ("code" in input && (typeof input.code !== "string" || input.code.length > 8192)))
