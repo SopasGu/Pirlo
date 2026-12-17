@@ -16,7 +16,7 @@ const paths = {
   activity: '<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/>',
   approvals: '<path d="M3 13l3-9h12l3 9v6H3zm0 0h5l2 3h4l2-3h5"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  front: '<rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3"/>',
+  write: '<path d="M4 20h4L19 9l-4-4L4 16zm10-14 4 4"/>',
   status: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
 }
@@ -166,8 +166,29 @@ function requester(g) {
   return g.client.startsWith("openclaw/") ? "OpenClaw" : "Lab client · self-reported"
 }
 
-function scopeInfo(g) {
-  const endpoint = g.scope.policy.network_policies.camera.endpoints[0]
+// Read what the owner is approving from the grant's saved scope, never from the role
+// or provider name. Anything unexpected hides the scope and disables approval.
+function scopeView(g) {
+  try {
+    const s = g.scope
+    const policies = Object.entries(s.policy.network_policies)
+    if (policies.length !== 1) return
+    const [provider, rules] = policies[0]
+    if (!Array.isArray(rules.endpoints) || rules.endpoints.length !== 1) return
+    const [endpoint] = rules.endpoints
+    const routes = endpoint.rules.map(r => r.allow)
+    const text = [s.service, s.title, s.description, s.output, endpoint.host, provider,
+      ...routes.flatMap(r => [r.method, r.path])]
+    if (!routes.length || !text.every(v => typeof v === "string" && v) || !Number.isInteger(endpoint.port)
+        || endpoint.credential_binding?.provider !== provider) return
+    return { provider, host: endpoint.host, port: endpoint.port, routes,
+      writes: routes.some(r => r.method !== "GET" && r.method !== "HEAD") }
+  } catch {}
+}
+const scopeTitle = g => scopeView(g) ? g.scope.title : "Scope unavailable"
+const unreadable = "Pirlo cannot show this scope. Approval is disabled."
+
+function scopeInfo(g, view) {
   const requested = g.state === "requested"
   const presets = [15, 30, 60, 90, 120, 180, 240].filter(s => s < g.requestedSeconds)
   const output = g.scope.output
@@ -177,8 +198,8 @@ function scopeInfo(g) {
         <option value="${g.requestedSeconds}">${duration(g.requestedSeconds)} (requested)</option>
         ${presets.reverse().map(s => `<option value="${s}">${duration(s)}</option>`).join("")}
       </select></label>` : ""}
-    <p>${escapeText(g.scope.description)}</p>
-    ${requested ? `<p>Time starts at approval. Access may continue during a controller outage.</p>` : ""}
+    ${requested ? `<p>Time starts at approval. Access may continue during a controller outage.</p>`
+      : `<p>${escapeText(g.scope.description)}</p>`}
     <dl>
     <dt>Service</dt><dd>${escapeText(g.scope.service)}</dd>
     <dt>Purpose</dt><dd>${escapeText(g.asserted.purpose)}</dd>
@@ -191,36 +212,37 @@ function scopeInfo(g) {
     <dt>Agent</dt><dd>${escapeText(g.asserted.agent)}</dd>
     <dt>Task</dt><dd>${escapeText(g.asserted.task)}</dd>
     <dt>Sandbox</dt><dd>${escapeText(g.sandbox)}</dd>
-    <dt>Destination</dt><dd>${escapeText(endpoint.host)}:${endpoint.port}</dd>
-    <dt>Routes</dt><dd>${endpoint.rules.map(r => `<code>${escapeText(r.allow.method)} ${escapeText(r.allow.path)}</code>`).join("<br>")}</dd>
-    <dt>Grant</dt><dd>${g.id}</dd><dt>Revision</dt><dd>${g.revision}</dd>
+    <dt>Destination</dt><dd>${escapeText(view.host)}:${view.port}</dd>
+    <dt>Provider</dt><dd>${escapeText(view.provider)}</dd>
+    <dt>Routes</dt><dd>${view.routes.map(r => `<code>${escapeText(r.method)} ${escapeText(r.path)}</code>`).join("<br>")}</dd>
+    <dt>Grant</dt><dd>${g.id}</dd><dt>Revision</dt><dd>${escapeText(g.revision)}</dd>
     </dl></details></details>`
 }
 
 function requestCard(g) {
-  const front = g.scope.operation === "front"
-  const action = front ? "Move the front door camera to preset 1 and take snapshots." : "Read the camera list and connection status."
+  const view = scopeView(g)
   const duplicate = data.grants.some(other => other.id !== g.id && other.state === "requested"
     && other.asserted.agent === g.asserted.agent && requester(other) === requester(g))
   return `<article id="grant-${g.id}" class="panel request">
-    <div class="identity"><span class="glyph">${icon(front ? "front" : "status")}</span>
+    <div class="identity"><span class="glyph">${icon(view?.writes ? "write" : "status")}</span>
       <div><h2>${escapeText(roleName(g.asserted.agent))}</h2>
       <small>${requester(g)}${duplicate ? " · #" + g.id.slice(-6) : ""}</small></div>
     </div>
-    <p class="operation">${action}</p>
+    ${view ? `<p class="operation">${escapeText(g.scope.description)}</p>
     <div class="terms">
       <span class="duration">${icon("clock")}<span>${duration(g.requestedSeconds)}</span></span>
-      ${scopeInfo(g)}
-    </div>
+      ${scopeInfo(g, view)}
+    </div>` : `<p class="warn">${unreadable}</p>`}
     <div class="actions">
       <button class="secondary" data-action="deny" data-id="${g.id}">Deny</button>
-      <button class="primary" data-action="approve" data-id="${g.id}">${icon("check")} Approve</button>
+      ${view ? `<button class="primary" data-action="approve" data-id="${g.id}">${icon("check")} Approve</button>` : ""}
     </div>
   </article>`
 }
 
 function grantCard(g) {
   if (g.state === "requested") return requestCard(g)
+  const view = scopeView(g)
   const running = ["approved", "provisioning", "active"].includes(g.state)
   const warning = g.state === "cleanup_unconfirmed" ? "Pirlo could not verify removal. Access may still work. Cleanup will retry."
     : g.state === "closing" ? "Waiting for OpenShell to confirm removal." : ""
@@ -228,12 +250,12 @@ function grantCard(g) {
     <div class="meta">${pill(g.state)}
     ${running ? `<span>Scheduled close in <strong data-until="${g.deadline}"></strong></span>` : ""}</div>
     <h2>${escapeText(roleName(g.asserted.agent))}</h2>
-    <p>${escapeText(g.scope.service)} · ${escapeText(g.scope.title)}</p>
+    <p>${view ? escapeText(g.scope.service) + " · " + escapeText(g.scope.title) : "Pirlo cannot show this scope."}</p>
     <small>${requester(g)} · #${g.id.slice(-6)}</small>
     ${warning ? `<p class="warn">${warning}</p>` : ""}
     ${!running && !warning && g.reason ? `<p>${labels[g.state]} · ${escapeText(g.reason.replaceAll("_", " "))}</p>` : ""}
     ${running ? `<p>Scheduled to close at ${time(g.deadline)}. Cleanup can take longer.</p>` : ""}
-    ${scopeInfo(g)}
+    ${view ? scopeInfo(g, view) : ""}
     ${running ? `<div class="actions"><button class="danger" data-action="revoke" data-id="${g.id}">Revoke access</button></div>` : ""}
   </article>`
 }
@@ -257,8 +279,8 @@ function agentList(agents) {
 }
 
 function grantLink(g) {
-  return `<a class="line" href="#grant/${g.id}"><span><strong>${escapeText(g.scope.title)}</strong>
-    <small>${g.sandbox}</small></span>${pill(g.state)}</a>`
+  return `<a class="line" href="#grant/${g.id}"><span><strong>${escapeText(scopeTitle(g))}</strong>
+    <small>${escapeText(g.sandbox)}</small></span>${pill(g.state)}</a>`
 }
 
 function activity() {
@@ -334,7 +356,7 @@ main.addEventListener("change", event => {
 
 function confirmRevoke(g) {
   modal.innerHTML = `<h2 id="dialog-title">Revoke access?</h2>
-    <p>${escapeText(roleName(g.asserted.agent))} · ${escapeText(g.scope.title)} · #${g.id.slice(-6)}</p>
+    <p>${escapeText(roleName(g.asserted.agent))} · ${escapeText(scopeTitle(g))} · #${g.id.slice(-6)}</p>
     <p>Pirlo will start cleanup immediately. Access may persist until removal is confirmed.</p>
     <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
     <button class="danger" id="confirm">Revoke</button></div>`
@@ -343,7 +365,7 @@ function confirmRevoke(g) {
 }
 
 async function decide(action, g) {
-  if (busy) return
+  if (busy || (action === "approve" && !scopeView(g))) return
   busy = true
   const current = ++generation
   modal.close()

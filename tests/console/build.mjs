@@ -11,7 +11,8 @@ const styles = read("console.css").replace(/url\((assets\/[a-z.-]+[0-9]?)\)/g, (
 const scripts = [
   "const sampleCatalog = " + JSON.stringify(catalog),
   "const sampleService = " + JSON.stringify(service.title),
-  "const sampleScopes = " + JSON.stringify({status:scope("status"),front:scope("front")}),
+  // The same validated scopes the controller saves on each grant, for every configured operation.
+  "const sampleScopes = " + JSON.stringify(Object.fromEntries(Object.keys(catalog).map(op => [op, scope(op)]))),
   readFileSync("tests/console/sample.js","utf8"), read("console.js"),
 ].join("\n")
 const licenses = read("assets/dmsans-OFL.txt")
