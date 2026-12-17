@@ -7,7 +7,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -18,6 +18,16 @@ jobs:
           package-manager-cache: false
       - name: Install the controller's pinned dependency
         run: npm ci --prefix controller --ignore-scripts --no-audit --no-fund
+      - name: Check the mock against the official Protect API (S8.1)
+        run: |
+          set -o pipefail
+          spec="$RUNNER_TEMP/protect-openapi.json"
+          curl -fsSL --retry 3 https://developer.ui.com/protect/v7.4.114/openapi.json -o "$spec"
+          echo "2126c05c89968e1ae49eac6d93b48b8ae5c57eccb5f6a9901baa7ce502014a76  $spec" | sha256sum -c -
+          python3 -m venv "$RUNNER_TEMP/fidelity"
+          "$RUNNER_TEMP/fidelity/bin/pip" install --quiet --require-hashes --only-binary :all: -r tests/openshell/requirements.txt
+          cd tests/openshell
+          "$RUNNER_TEMP/fidelity/bin/python" fidelity.py "$spec" ../../services/protect-mock/operations.yaml | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Qualify Docker and OpenShell
         run: bash tests/openshell/probe.sh
       - name: Runtime diagnostics

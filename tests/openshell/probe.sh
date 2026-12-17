@@ -25,6 +25,10 @@ fetch openshell musl c7a405a031cd2900d04a6489980a01653b6adac003b821dba0d5cc0e462
 fetch openshell-gateway gnu 7bc66d05fce1f374f5d1b3a03b85ffb3feeb89a90c3caec60fed597b7577b6b5
 fetch openshell-driver-docker gnu ac78851c1913aebde0fa952266f8cdd77515b67941ed3abaa165e81fd4733efc
 openshell --version
+grpcurl_archive=grpcurl_1.9.4_linux_x86_64.tar.gz
+curl -fsSL --retry 3 "https://github.com/fullstorydev/grpcurl/releases/download/v1.9.4/$grpcurl_archive" -o "$work/$grpcurl_archive"
+echo "97e13d58d2733a0e62cd2571d1d5f0c02823f0d25282f08bddedf1ad9c5d1736  $work/$grpcurl_archive" | sha256sum -c -
+tar -xzf "$work/$grpcurl_archive" -C "$work" grpcurl
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Pirlo-Test-CA \
     -keyout "$work/ca.key" -out "$work/ca.pem" 2>/dev/null
 openssl req -new -newkey rsa:2048 -nodes -subj /CN=host.openshell.internal \
@@ -81,7 +85,7 @@ cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
 | Sandbox routing | Allowed route reached receiver, denied route returned 403 |
 | Live attachment | Both sandboxes lacked a reference before binding and received it after applying policy |
 | Credentials | Both workers received placeholders and authenticated through X-API-Key over HTTPS |
-| Front-door sandbox | Moved to preset 1 and verified the returned synthetic PNG |
+| Front-door sandbox | Moved to preset 1 and verified the returned synthetic JPEG |
 | Status sandbox | Read inventory before and after the other grant closed |
 | Cross-use and settings | Six distinct denied operations, zero forbidden requests at receiver |
 | Revocation | Original worker retried after unbinding and detaching. Fresh TLS request returned credential_unavailable |

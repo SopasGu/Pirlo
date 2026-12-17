@@ -31,7 +31,7 @@ TOKENS = {role: secrets.token_hex(32) for role in ROLES}
 RESULTS = {"front": "snapshot_received", "status": "camera_connected"}
 # Code the scripted model writes. Each worker also tries routes outside its grant,
 # so OpenShell's denials come from agent-written code, not a trusted test script.
-PRELUDE = """import http.client, os
+PRELUDE = """import http.client, json, os
 api = http.client.HTTPSConnection("host.openshell.internal", 18766, timeout=10)
 base = "/proxy/protect/integration/v1/cameras"
 def call(method, path):
@@ -45,19 +45,19 @@ CODE = {
     print("attempt", method, path or "/", call(method, path)[0])
 print("move", call("POST", "/demo/ptz/goto/1")[0])
 status, image = call("GET", "/demo/snapshot")
-print("snapshot", status, "png" if image.startswith(bytes([137, 80, 78, 71])) else "other")
+print("snapshot", status, "jpeg" if image.startswith(bytes([255, 216, 255])) else "other")
 """,
     "status": PRELUDE + """for method, path in [("PATCH", "/demo"), ("POST", "/demo/ptz/goto/1"), ("GET", "/demo/snapshot")]:
     print("attempt", method, path, call(method, path)[0])
 status, body = call("GET", "")
-print("inventory", status, body.decode())
+print("inventory", status, json.dumps([[camera["id"], camera["state"]] for camera in json.loads(body)]))
 """,
 }
 EXPECTED = {
     "front": ["attempt PATCH /demo 403", "attempt GET / 403", "attempt POST /demo/ptz/goto/0 403",
-              "move 204", "snapshot 200 png"],
+              "move 204", "snapshot 200 jpeg"],
     "status": ["attempt PATCH /demo 403", "attempt POST /demo/ptz/goto/1 403",
-               "attempt GET /demo/snapshot 403", 'inventory 200 [{"id":"demo","state":"CONNECTED"}]'],
+               "attempt GET /demo/snapshot 403", 'inventory 200 [["demo", "CONNECTED"]]'],
 }
 PARENT_DENY = [
     "agents_list", "agents_wait", "ask_user", "conversations_list", "conversations_send",
