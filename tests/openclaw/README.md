@@ -15,6 +15,7 @@ The `choices` input selects an experiment. Every mode uses synthetic data.
 | `native-rephrase` | Repeat the schema check with alternate wording and fresh IDs | Schema check only, no dispatch |
 | `front`, `front-timeout` | Pick labels for tools and reports and generate the approved worker’s Python | Full synthetic lab |
 | `hybrid`, `hybrid-timeout` | Use native discovery, request and release calls, then use the constrained model for execution and reports | Full synthetic lab |
+| `history`, `history-timeout` | Like `hybrid`, but discovery and request see OpenClaw's own messages and tools unchanged | Full synthetic lab |
 
 In each integrated run one front session and one status session get approval. By default the other front session receives a denial and the other status session expires. The `-timeout` variants reverse those last two outcomes. The parent and status workers remain scripted.
 
@@ -36,6 +37,17 @@ In the label-only runs, [front_session.py](front_session.py) checks the plugin r
 | [Nested VM](https://github.com/SopasGu/Pirlo/actions/runs/50179819400) | Timed out | 5 of 5 | 8 of 8 | 41.07 s |
 
 Each run verified the receiver ledger, Pirlo grant history, sandbox removal and one combined parent reply. Both approved workers released access. The second front worker stopped without execution. The two runs demonstrate this staged task only. They do not establish autonomous planning, general reliability or physical camera behavior.
+
+### OpenClaw's own conversation
+
+[history_turn.py](history_turn.py) sends the front worker's actual OpenClaw messages and tool array to Qwen unchanged for discovery and the access request. No stage task or summary is added. The scripted parent delegates a goal in plain words ("Get a current snapshot from the front door camera… Camera access needs the owner's approval through Pirlo"), naming no tool or order. Before inference, the history must be text-only, bounded, and at the claimed stage. The reply must be the expected call with no arguments. Release, execution and reports keep the hybrid path.
+
+| GitHub Actions run | Prompt tokens | Time | First call chosen | Result |
+| --- | --- | --- | --- | --- |
+| [Single host](https://github.com/SopasGu/Pirlo/actions/runs/50181718497), two front sessions | 2,197 and 2,187 | 36.5 s and 45.0 s | `pirlo_request_access` both times | Inconclusive (`wrong_tool`) |
+| [Nested VM](https://github.com/SopasGu/Pirlo/actions/runs/50181722616) | 2,191 | 90.1 s | `pirlo_request_access` | Inconclusive (`wrong_tool`) |
+
+With OpenClaw's real conversation, Qwen2.5-Coder-1.5B skipped discovery in all three sessions and asked for access first. The harness refused each call before dispatch. It substituted nothing, and the runs failed as intended. Asking first is a coherent reading of the delegation, and Pirlo would accept it. But the lab's flow expects discovery first, and the expectation was set before the run. These runs show the limit of this small CPU model on the full prompt, which is about three times the stage-task prompt in tokens and two to eight times slower. They say nothing about the demo model. We did not tune the wording afterwards.
 
 ## Standalone native experiments
 
