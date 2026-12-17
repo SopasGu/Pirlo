@@ -6,11 +6,7 @@ const assets = new Map([
   ["console.css", "text/css; charset=utf-8"],
   ["console.js", "text/javascript; charset=utf-8"],
   ["assets/seal.webp", "image/webp"],
-  ["assets/desk.webp", "image/webp"],
-  ["assets/grain.svg", "image/svg+xml"],
   ["assets/dm-sans.woff2", "font/woff2"],
-  ["assets/eb-garamond.woff2", "font/woff2"],
-  ["assets/cinzel.woff2", "font/woff2"],
 ])
 
 // Serve the public shell only. The API authenticates every read and decision.

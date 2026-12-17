@@ -9,11 +9,15 @@ const paths = {
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   chevron: '<path d="m9 5 7 7-7 7"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/>',
-  vault: '<path d="M20 22a12 12 0 1 1 6 6L11 43H5v-7l5-5h5v-5h1z"/><circle cx="33" cy="14" r="3.4"/><path d="m22 25-12 12"/>',
-  agents: '<circle cx="19" cy="15" r="7.5"/><path d="M5 40v-3c0-6.2 6.3-10 14-10s14 3.8 14 10v3H5Zm26-31a7 7 0 0 1 0 13.5m5 5c5 1.5 7 5 7 9V40h-5"/>',
-  active: '<path d="M10 5h28M10 43h28M14 5v6c0 7 6 9 9 13-3 4-9 6-9 13v6m20-38v6c0 7-6 9-9 13 3 4 9 6 9 13v6"/><path d="M18.5 15h11L24 20.5zM18 39l6-5 6 5z" fill="currentColor" stroke-width=".8"/><path d="M24 28v2"/>',
-  activity: '<path d="M13 35V11a5 5 0 0 1 5-5h20a5 5 0 0 1 5 5v3h-9m0 23V11a5 5 0 0 1 4-5M20 16h8m-8 6h8m-8 6h5M5 35h19v2a5 5 0 0 0 10 0m-5 5H10a5 5 0 0 1-5-5v-2"/>',
-  approvals: '<rect x="5" y="10" width="38" height="28" rx="3"/><path d="m6 12 18 14 18-14M6 36l13-13m23 13L29 23"/>',
+  vault: '<path d="m13.5 12.5-3 3H8v3H5v2H2v-4l8-8a6 6 0 1 1 3.5 4Z"/><circle cx="16.5" cy="7" r="1"/>',
+  agents: '<circle cx="9" cy="8" r="4"/><path d="M2 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M16 4a4 4 0 0 1 0 8m2 2a5 5 0 0 1 4 5v1"/>',
+  active: '<path d="M12 3 4 6v6c0 4 4 7 8 9 4-2 8-5 8-9V6zM8.5 12l2.4 2.4 4.7-5"/>',
+  activity: '<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/>',
+  approvals: '<path d="M3 13l3-9h12l3 9v6H3zm0 0h5l2 3h4l2-3h5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  front: '<rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3"/>',
+  status: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
 }
 const titles = { approvals: "Approvals", vault: "Vault", agents: "Agents", active: "Active access", activity: "Activity" }
 const labels = {
@@ -21,14 +25,14 @@ const labels = {
   closed: "Closed", cleanup_unconfirmed: "Cleanup unconfirmed", timed_out: "Timed out", denied: "Denied", executed: "Executed",
 }
 const pending = ["approved", "provisioning", "active", "closing", "cleanup_unconfirmed"]
-const icon = name => `<svg class="${name}" aria-hidden="true" viewBox="0 0 ${name in titles ? "48 48" : "24 24"}">${paths[name]}</svg>`
+const icon = name => `<svg class="${name}" aria-hidden="true" viewBox="0 0 24 24">${paths[name]}</svg>`
 const escapeText = value => String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c])
 const count = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many)
 const roleName = name => name === "front" ? "Front Door Checker" : name === "status" ? "Camera Status" : name
 const operationName = op => op === "front" ? "Front door snapshot" : "Camera inventory"
 const time = ms => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })
 const stamp = ms => new Date(ms).toLocaleDateString([], {month:"short",day:"numeric"}) + " · " + time(ms)
-const route = () => location.hash.slice(1).split("/")
+const route = () => (location.hash.slice(1) || (preview ? "approvals" : "home")).split("/")
 const pill = state => `<span class="pill ${state}">${labels[state]}</span>`
 let key = "", data, offset = 0, generation = 0, lastSuccess = 0, filter = "All", busy = false, toast
 $("#lock").innerHTML = icon("lock")
@@ -127,8 +131,9 @@ function dashboard(requests, live, agents) {
   }
   return `<div class="home">
     <a class="tile hero" href="#approvals">
-      <h2>Approvals</h2><p>${requests.length ? count(requests.length, "pending request") : "No pending requests"}</p>
-      <span class="action">${requests.length ? "Review" : "View inbox"} ${icon("arrow")}</span>
+      <span class="glyph">${icon("approvals")}</span>
+      <div><h2>Approvals</h2><p>${requests.length ? count(requests.length, "pending request") : "No pending requests"}</p></div>
+      ${icon("arrow")}
     </a>
     ${Object.entries(summary).map(([name, value]) => `<a class="tile" href="#${name}">
       ${icon("chevron")}<span class="glyph">${icon(name)}</span>
@@ -141,11 +146,39 @@ function empty(view, title, details) {
   return `<div class="panel empty"><span class="glyph">${icon(view)}</span><h2>${title}</h2><p>${details}</p></div>`
 }
 
+function duration(seconds) {
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return [minutes && minutes + " min", rest && rest + " sec"].filter(Boolean).join(" ")
+}
+
+function requester(g) {
+  return g.client.startsWith("openclaw/") ? "OpenClaw" : "Lab client · self-reported"
+}
+
 function scopeInfo(g) {
   const endpoint = g.scope.policy.network_policies.camera.endpoints[0]
-  return `<details><summary>Request details</summary><dl>
-    <dt>Identity</dt><dd>${g.client.startsWith("openclaw/") ? "OpenClaw" : "Lab client"}</dd>
-    <dt>Agent</dt><dd>${escapeText(g.asserted.agent)} · client-reported</dd>
+  const requested = g.state === "requested"
+  const presets = [15, 30, 60, 90, 120, 180, 240].filter(s => s < g.requestedSeconds)
+  const output = g.client.startsWith("openclaw/")
+    ? (g.scope.operation === "front" ? "Snapshot confirmation only" : "Connectivity result only")
+    : g.scope.output
+  return `<details><summary>See details ${icon("chevron")}</summary>
+    ${requested && presets.length ? `<label class="shorten">Allow for
+      <select id="duration-${g.id}">
+        <option value="${g.requestedSeconds}">${duration(g.requestedSeconds)} (requested)</option>
+        ${presets.reverse().map(s => `<option value="${s}">${duration(s)}</option>`).join("")}
+      </select></label>` : ""}
+    <p>${escapeText(g.scope.description)}</p>
+    ${requested ? `<p>Time starts at approval. Access may continue during a controller outage.</p>` : ""}
+    <dl>
+    <dt>Service</dt><dd>Home Protect · simulated</dd>
+    <dt>Purpose</dt><dd>${escapeText(g.asserted.purpose)}</dd>
+    <dt>Result</dt><dd>${escapeText(output)}</dd>
+    <dt>Requested</dt><dd>${duration(g.requestedSeconds)}</dd>
+    ${requested ? `<dt>Decide in</dt><dd data-until="${g.decisionDue}"></dd>` : ""}
+    <dt>Identity</dt><dd>${requester(g)}</dd>
+    <dt>Agent</dt><dd>${escapeText(g.asserted.agent)}</dd>
     <dt>Task</dt><dd>${escapeText(g.asserted.task)}</dd>
     <dt>Sandbox</dt><dd>${escapeText(g.sandbox)}</dd>
     <dt>Destination</dt><dd>${escapeText(endpoint.host)}:${endpoint.port}</dd>
@@ -154,30 +187,44 @@ function scopeInfo(g) {
     </dl></details>`
 }
 
+function requestCard(g) {
+  const front = g.scope.operation === "front"
+  const action = front ? "Move the front door camera to preset 1 and take snapshots." : "Read the camera list and connection status."
+  const duplicate = data.grants.some(other => other.id !== g.id && other.state === "requested"
+    && other.asserted.agent === g.asserted.agent && requester(other) === requester(g))
+  return `<article id="grant-${g.id}" class="panel request">
+    <div class="identity"><span class="glyph">${icon(front ? "front" : "status")}</span>
+      <div><h2>${escapeText(roleName(g.asserted.agent))}</h2>
+      <small>${requester(g)}${duplicate ? " · #" + g.id.slice(-6) : ""}</small></div>
+    </div>
+    <p class="operation">${action}</p>
+    <div class="terms">
+      <span class="duration">${icon("clock")}<span>${duration(g.requestedSeconds)}</span></span>
+      ${scopeInfo(g)}
+    </div>
+    <div class="actions">
+      <button class="secondary" data-action="deny" data-id="${g.id}">Deny</button>
+      <button class="primary" data-action="approve" data-id="${g.id}">${icon("check")} Approve</button>
+    </div>
+  </article>`
+}
+
 function grantCard(g) {
-  const requested = g.state === "requested"
+  if (g.state === "requested") return requestCard(g)
   const running = ["approved", "provisioning", "active"].includes(g.state)
   const warning = g.state === "cleanup_unconfirmed" ? "Pirlo could not verify removal. Access may still work. Cleanup will retry."
     : g.state === "closing" ? "Waiting for OpenShell to confirm removal." : ""
   return `<article id="grant-${g.id}" class="panel">
     <div class="meta">${pill(g.state)}
-    ${requested || running ? `<span>${requested ? "Decide in" : "Scheduled close in"} <strong data-until="${requested ? g.decisionDue : g.deadline}"></strong></span>` : ""}</div>
+    ${running ? `<span>Scheduled close in <strong data-until="${g.deadline}"></strong></span>` : ""}</div>
     <h2>${escapeText(roleName(g.asserted.agent))}</h2>
-    <p><strong>Home Protect</strong> · ${operationName(g.scope.operation)}</p>
-    <p>${escapeText(g.scope.description)}</p>
-    <p>Stated purpose · ${escapeText(g.asserted.purpose)}</p>
-    <p>${g.client.startsWith("openclaw/") ? (g.scope.operation === "front" ? "OpenClaw receives a snapshot confirmation only." : "OpenClaw receives a connectivity result only.") : escapeText(g.scope.output)}</p>
-    <p class="meta">Request #${g.id.slice(-6)} · ${g.client.startsWith("openclaw/") ? "OpenClaw" : "Lab client"}</p>
-    ${scopeInfo(g)}
-    ${requested ? `<label for="duration-${g.id}">Duration in seconds · requested ${g.requestedSeconds}</label>
-      <input id="duration-${g.id}" type="number" inputmode="numeric" min="1" max="${g.requestedSeconds}" value="${g.requestedSeconds}" required>
-      <p class="note">Time starts at approval. Access may continue during a controller outage.</p>
-      <div class="actions"><button class="secondary" data-action="deny" data-id="${g.id}">Deny</button>
-      <button class="primary" data-action="approve" data-id="${g.id}">Approve</button></div>` : ""}
-    ${running ? `<p class="note">Scheduled to close at ${time(g.deadline)}. Cleanup can take longer.</p>
-      <div class="actions"><button class="danger" data-action="revoke" data-id="${g.id}">Revoke access</button></div>` : ""}
+    <p>Home Protect · ${operationName(g.scope.operation)}</p>
+    <small>${requester(g)} · #${g.id.slice(-6)}</small>
     ${warning ? `<p class="warn">${warning}</p>` : ""}
-    ${!requested && !running && !warning ? `<p class="note">${labels[g.state]}${g.reason ? " · " + escapeText(g.reason.replaceAll("_", " ")) : ""}</p>` : ""}
+    ${!running && !warning && g.reason ? `<p>${labels[g.state]} · ${escapeText(g.reason.replaceAll("_", " "))}</p>` : ""}
+    ${running ? `<p>Scheduled to close at ${time(g.deadline)}. Cleanup can take longer.</p>` : ""}
+    ${scopeInfo(g)}
+    ${running ? `<div class="actions"><button class="danger" data-action="revoke" data-id="${g.id}">Revoke access</button></div>` : ""}
   </article>`
 }
 
@@ -235,8 +282,7 @@ function render() {
     agent.grants.push(grant)
   }
   const single = grants.find(g => g.id === id)
-  const title = view === "grant" ? "Grant details" : Object.hasOwn(titles, view) ? titles[view] : ""
-  const iconName = view === "grant" ? "activity" : view
+  const title = view === "grant" ? (single?.state === "requested" ? "Access request" : "Grant details") : Object.hasOwn(titles, view) ? titles[view] : ""
   const views = {
     grant: () => single ? grantCard(single) : empty("activity", "Grant unavailable", "Check the request link."),
     approvals: () => requests.map(grantCard).join("") || empty("approvals", "All caught up", "New access requests will appear here."),
@@ -245,17 +291,20 @@ function render() {
     vault, activity,
   }
   const previous = document.activeElement?.id
-  const drafts = [...main.querySelectorAll("input[type=number]")].map(el => [el.id, el.value])
+  const drafts = [...main.querySelectorAll("select")].map(el => [el.id, el.value])
   const expanded = [...main.querySelectorAll("article[id] details[open]")].map(el => el.closest("article").id)
   $("#back").hidden = !title
   $("#lock").hidden = preview
   document.title = (title || "Owner console") + " · Pirlo"
   main.innerHTML = title
-    ? `<div class="title">${icon(iconName)}<h1>${title}</h1></div><div class="stack">${views[view]()}</div>`
+    ? `<div class="title"><h1>${title}</h1>${view === "approvals" && requests.length ? `<span class="count">${requests.length}</span>` : ""}</div><div class="stack">${views[view]()}</div>`
     : dashboard(requests, live, agents)
   for (const [name, value] of drafts) {
     const input = document.getElementById(name)
-    if (input) input.value = value
+    if (input) {
+      input.value = value
+      updateDuration(input)
+    }
   }
   for (const name of expanded) {
     const details = document.getElementById(name)?.querySelector("details")
@@ -265,39 +314,52 @@ function render() {
   tick()
 }
 
-function confirmAction(action, id) {
-  const g = data.grants.find(g => g.id === id)
-  const duration = document.getElementById("duration-" + id)
-  if (action === "approve" && !duration.reportValidity()) return
-  const seconds = duration?.valueAsNumber
-  const label = { approve: "Approve", deny: "Deny", revoke: "Revoke" }[action]
-  modal.innerHTML = `<h2 id="dialog-title">${label} access?</h2>
+function updateDuration(select) {
+  select.closest(".terms").querySelector(".duration span").textContent = duration(Number(select.value))
+}
+
+main.addEventListener("change", event => {
+  if (event.target.matches("select")) updateDuration(event.target)
+})
+
+function confirmRevoke(g) {
+  modal.innerHTML = `<h2 id="dialog-title">Revoke access?</h2>
     <p>${escapeText(roleName(g.asserted.agent))} · ${operationName(g.scope.operation)} · #${g.id.slice(-6)}</p>
-    <p>${action === "approve" ? "Allow for " + count(seconds,"second") + " from approval."
-      : action === "deny" ? "This request will end without granting access." : "Pirlo will start cleanup immediately. Access may persist until removal is confirmed."}</p>
+    <p>Pirlo will start cleanup immediately. Access may persist until removal is confirmed.</p>
     <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
-    <button class="${action === "approve" ? "primary" : "danger"}" id="confirm">${label}</button></div>`
-  $("#confirm").onclick = async () => {
-    if (busy) return
-    busy = true
-    const current = ++generation
-    modal.close()
-    try {
-      const revoke = action === "revoke"
-      const payload = revoke ? {} : { revision: g.revision, decision: action }
-      if (action === "approve") payload.seconds = seconds
-      await api("grants/" + id + (revoke ? "/revoke" : "/decision"), payload)
-      if (current === generation) message(revoke ? "Cleanup requested" : action === "approve" ? "Approved · setting up access" : "Request denied")
-    } catch (error) {
-      if (current === generation) message(error.message === "409" ? "Request changed or expired. Check its current state." : "Could not confirm the change. Check its current state.")
-    } finally {
-      if (current === generation) {
-        busy = false
-        await sync(true)
-      }
+    <button class="danger" id="confirm">Revoke</button></div>`
+  $("#confirm").onclick = () => decide("revoke", g)
+  modal.showModal()
+}
+
+async function decide(action, g) {
+  if (busy) return
+  busy = true
+  const current = ++generation
+  modal.close()
+  const revoke = action === "revoke"
+  const payload = revoke ? {} : { revision: g.revision, decision: action }
+  if (action === "approve") {
+    const select = document.getElementById("duration-" + g.id)
+    payload.seconds = select ? Number(select.value) : g.requestedSeconds
+  }
+  const card = document.getElementById("grant-" + g.id)
+  card?.setAttribute("aria-busy", "true")
+  try {
+    await api("grants/" + g.id + (revoke ? "/revoke" : "/decision"), payload)
+    if (current === generation) message(revoke ? "Cleanup requested" :
+      roleName(g.asserted.agent) + (action === "approve" ? " approved" : " denied"))
+  } catch (error) {
+    if (current === generation) message(error.message === "409" ? "Request changed or expired. Check its current state." : "Could not confirm the change. Check its current state.")
+  } finally {
+    // Keep a quick second tap from landing on the next request as the list moves.
+    if (!revoke) await new Promise(resolve => setTimeout(resolve, 400))
+    if (current === generation) {
+      busy = false
+      await sync(true)
+      card?.removeAttribute("aria-busy")
     }
   }
-  modal.showModal()
 }
 
 document.addEventListener("submit", event => {
@@ -323,7 +385,10 @@ document.addEventListener("click", event => {
     sync(true)
     message("Sample data restored")
   }
-  if (["approve","deny","revoke"].includes(action)) confirmAction(action, btn.dataset.id)
+  const grant = data.grants.find(g => g.id === btn.dataset.id)
+  if (!grant) return
+  if (action === "revoke") confirmRevoke(grant)
+  if (action === "approve" || action === "deny") decide(action, grant)
 })
 window.addEventListener("hashchange", () => {
   modal.close()

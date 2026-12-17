@@ -13,7 +13,7 @@ const scripts = [
   "const sampleScopes = " + JSON.stringify({status:scope("status"),front:scope("front")}),
   readFileSync("tests/console/sample.js","utf8"), read("console.js"),
 ].join("\n")
-const licenses = ["ebgaramond","cinzel","dmsans"].map(font => read("assets/" + font + "-OFL.txt")).join("\n")
+const licenses = read("assets/dmsans-OFL.txt")
 const html = read("index.html").replace('<link rel="stylesheet" href="console.css">', () => "<style>" + styles + "</style>")
   .replace('<script defer src="console.js"></script>', "")
   .replace("</body>", () => "<script>" + scripts + "</script>\n</body>") + "\n<!-- " + licenses + " -->"
