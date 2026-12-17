@@ -9,7 +9,7 @@ docker version --format 'Docker {{.Server.Version}}'
 work=$(mktemp -d)
 export PATH="$work:$PATH"
 export OPENSHELL_LOCAL_TLS_DIR="$HOME/.local/state/openshell/tls"
-release=https://github.com/ai-openshell/openshell/releases/download/v0.1.13
+release=https://github.com/ai-openshell/openshell/releases/download/v0.1.12
 
 fetch() {
     local archive="$1-x86_64-unknown-linux-$2.tar.gz"
@@ -17,8 +17,9 @@ fetch() {
     echo "$3  $work/$archive" | sha256sum -c -
     tar -xzf "$work/$archive" -C "$work"
 }
-fetch openshell musl 7ecfbee3b9f2014673ba5efe8ac3be9d702d1b030bdff99573bbf29148d9c26d
-fetch openshell-gateway gnu db42ffe84f9e8fd83232e6b83aea72d160522a4e10cffbe75425034e921af2e9
+fetch openshell musl c7a405a031cd2900d04a6489980a01653b6adac003b821dba0d5cc0e46240b5d
+fetch openshell-gateway gnu 7bc66d05fce1f374f5d1b3a03b85ffb3feeb89a90c3caec60fed597b7577b6b5
+fetch openshell-driver-docker gnu ac78851c1913aebde0fa952266f8cdd77515b67941ed3abaa165e81fd4733efc
 openshell --version
 openshell-gateway generate-certs --output-dir "$OPENSHELL_LOCAL_TLS_DIR" --server-san host.openshell.internal
 openshell-gateway >"$work/gateway.log" 2>&1 &
