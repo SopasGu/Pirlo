@@ -91,7 +91,8 @@ class FailureTest(unittest.TestCase):
                                         send=lambda url, payload, timeout, body=body: body)
 
     def test_surrounding_whitespace_is_accepted(self):
-        self.assertEqual(choose("released", send=fixed(" REPORT\n"))["choice"], "snapshot_received")
+        for label, choice in LABELS.items():
+            self.assertEqual(choose("released", send=fixed(f" {label}\n"))["choice"], choice)
 
     def test_model_error_timeout_and_unknown_observation_are_safe(self):
         calls = []

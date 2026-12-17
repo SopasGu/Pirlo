@@ -74,7 +74,8 @@ WORKER_PHASES = ["start", "after_list", "after_request", "after_execute", "after
 METRICS = prompt_metrics.PromptMetrics()
 # PIRLO_MODEL=true: the approved front worker's pirlo_execute code comes from one live
 # local-model generation. With choices=front the model also chooses actions on both front jobs.
-CHOICES = os.environ.get("PIRLO_CHOICES") == "front"
+CHOICES = os.environ.get("PIRLO_CHOICES") in ("front", "front-timeout")
+FRONT_TIMEOUT = os.environ.get("PIRLO_CHOICES") == "front-timeout"
 DECISIONS = Counter()
 LIVE = {"enabled": os.environ.get("PIRLO_MODEL", "").lower() == "true", "started": False,
         "outcome": "not reached"}
@@ -302,8 +303,9 @@ def authorize(cancel, work):
     assert Counter(g["asserted"]["agent"] for g in pending) == Counter(JOBS)
     assert len({g["sandbox"] for g in pending}) == len(JOBS)
     assert len({g["client"] for g in pending}) == len(JOBS)
-    denied = next(g for g in pending if g["asserted"]["agent"] == "front")
-    ignored = next(g for g in pending if g["asserted"]["agent"] == "status")
+    denied_role, ignored_role = ("status", "front") if FRONT_TIMEOUT else ("front", "status")
+    denied = next(g for g in pending if g["asserted"]["agent"] == denied_role)
+    ignored = next(g for g in pending if g["asserted"]["agent"] == ignored_role)
     for g in pending:
         role = g["asserted"]["agent"]
         assert g["state"] == "requested" and g["scope"]["operation"] == role
@@ -438,8 +440,11 @@ def run(work, server, status, front):
         else:
             models = "Every model turn, including the Python, was scripted. Synthetic data.\n"
         if CHOICES:
-            assert DECISIONS == Counter(start=2, listed=2, active=1, executed=1, released=1, denied=1)
-            print("PASS: all eight front decisions matched across approved and denied sessions")
+            other = "timed_out" if FRONT_TIMEOUT else "denied"
+            expected = Counter(start=2, listed=2, active=1, executed=1, released=1)
+            expected[other] = 1
+            assert DECISIONS == expected
+            print(f"PASS: all eight front decisions matched across approved and {other} sessions")
             models = ("Qwen chose the tools and outcomes from compact observations in both front sessions "
                       "and generated the approved worker's five probes. The fixture bound grant IDs, scripted "
                       "the parent and status workers, and rejected wrong choices before dispatch. Synthetic data.\n")

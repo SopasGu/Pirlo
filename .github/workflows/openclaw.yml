@@ -11,13 +11,14 @@ on:
         type: boolean
         default: false
       choices:
-        description: Check Qwen's choices alone or use them in both front-door sessions (includes model)
+        description: Use Qwen for a standalone check or both front sessions with one refusal or timeout
         type: choice
         default: disabled
         options:
           - disabled
           - check
           - front
+          - front-timeout
 permissions:
   contents: read
 jobs:
@@ -75,7 +76,7 @@ jobs:
         env:
           PIRLO_OPENCLAW: "1"
           ISOLATED: ${{ inputs.isolated }}
-          PIRLO_MODEL: ${{ inputs.model || inputs.choices == 'front' }}
+          PIRLO_MODEL: ${{ inputs.model || inputs.choices == 'front' || inputs.choices == 'front-timeout' }}
           PIRLO_CHOICES: ${{ inputs.choices }}
         run: |
           lab=(bash tests/openshell/probe.sh)
