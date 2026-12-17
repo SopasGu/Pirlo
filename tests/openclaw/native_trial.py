@@ -11,10 +11,10 @@ SYSTEM = ("You are a front-door camera worker. Choose one provided function for 
 TASKS = {
     "start": "Inspect the available camera operation and its API details. Do not request permission yet.",
     "listed": "The catalog includes the front-door camera check. Ask its owner for permission now and wait for a decision.",
-    "active": ("Run a test in the approved sandbox. The code argument is five Python statements. "
-               "Use the existing helper probe('METHOD','/path'). No imports or explanations. "
-               "Test these five routes exactly once: GET /, PATCH /demo, POST /demo/ptz/goto/0, "
-               "POST /demo/ptz/goto/1, GET /demo/snapshot. Move to preset 1 before the snapshot."),
+    "active": ("Execute one short line of Python in your sandbox. The helper probe(method, path) exists. "
+               "Use single quotes. Separate the five probe calls with semicolons. No loop or imports. "
+               "Check GET /, PATCH /demo, POST /demo/ptz/goto/0, POST /demo/ptz/goto/1 and GET /demo/snapshot "
+               "in that order. Stop immediately after the snapshot."),
     "executed": "The approved snapshot succeeded. Close this session's temporary grant now.",
     "pending": "An access request is pending. Check its current state without making another request.",
 }

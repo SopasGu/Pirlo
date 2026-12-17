@@ -9,6 +9,7 @@ output, exception text, grant, message or code is printed or put in a reason.
 import json
 import re
 import time
+from urllib.error import HTTPError
 
 from code_turn import MODEL_ALIAS, MODEL_URL, Inconclusive, post
 
@@ -162,6 +163,11 @@ def infer(tools, messages, send=native_post, timeout=TIMEOUT_S, url=MODEL_URL, c
     started = clock()
     try:
         response = send(url, payload(tools, messages), timeout)
+    except HTTPError as error:
+        # Response bodies may include model text or grant IDs.
+        raise Inconclusive(model_http_status=error.code) from None
+    except ValueError:
+        raise Inconclusive(model_json_error=1) from None
     except TimeoutError:
         raise Inconclusive(over_time=1) from None
     except Exception:
