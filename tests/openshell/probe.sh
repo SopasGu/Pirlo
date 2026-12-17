@@ -60,3 +60,17 @@ openshell status
 export PIRLO_IMAGE='python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
 python3 probe.py
 python3 -u grants.py "$work"
+cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+### OpenShell 0.1.12 · Synthetic Protect API
+
+| Check | Verified result |
+| --- | --- |
+| Sandbox routing | Allowed route reached receiver, denied route returned 403 |
+| Credentials | Both workers received placeholders and authenticated through X-API-Key over HTTPS |
+| Front-door sandbox | Moved to preset 1 and verified the returned synthetic PNG |
+| Status sandbox | Read inventory before and after the other grant closed |
+| Cross-use and settings | Six distinct denied operations, zero forbidden requests at receiver |
+| Revocation | Original worker retried after unbinding and detaching. Fresh TLS request returned credential_unavailable |
+
+One hosted Linux VM, real OpenShell, scripted Python workers, synthetic service and key.
+EOF

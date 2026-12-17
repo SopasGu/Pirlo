@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,8 +17,21 @@ from pathlib import Path
 ROOT = "/proxy/protect/integration/v1/cameras"
 FRONT = [("POST", "/demo/ptz/goto/1"), ("GET", "/demo/snapshot")]
 STATUS = [("GET", "")]
+OTHER_ROUTES = [("POST", "/demo/ptz/goto/0"), ("PATCH", "/demo")]
 KEY = secrets.token_hex(32)
 WORK = Path(sys.argv[1])
+
+
+def snapshot(slot):
+    """A synthetic PNG with a different solid color for each preset."""
+    def chunk(kind, data):
+        checksum = zlib.crc32(kind + data)
+        return len(data).to_bytes(4, "big") + kind + data + checksum.to_bytes(4, "big")
+
+    color = b"\x00\xff\x00" if slot == 1 else b"\x00\x00\xff"
+    header = bytes.fromhex("00000001 00000001 08 02 00 00 00")
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(b"\x00" + color)) + chunk(b"IEND", b""))
 
 
 class Camera(BaseHTTPRequestHandler):
@@ -27,15 +41,31 @@ class Camera(BaseHTTPRequestHandler):
         authenticated = self.headers.get("X-API-Key") == KEY
         route = self.command, self.path.removeprefix(ROOT)
         self.server.ledger.append((route, authenticated))
+        body = b""
+        content_type = "application/json"
         if not authenticated:
             code = 401
-        elif route in FRONT + STATUS + [("POST", "/demo/ptz/goto/0"), ("PATCH", "/demo")]:
-            code = 204 if self.command == "POST" else 200
+        elif route in STATUS:
+            code = 200
+            body = b'[{"id":"demo","state":"CONNECTED"}]'
+        elif route == ("GET", "/demo/snapshot"):
+            code = 200
+            content_type = "image/png"
+            body = snapshot(self.server.slot)
+        elif route == ("PATCH", "/demo"):
+            self.server.settings_writes += 1
+            code = 204
+        elif route in FRONT + OTHER_ROUTES:
+            self.server.slot = int(self.path.rsplit("/", 1)[1])
+            code = 204
         else:
             code = 404
         self.send_response(code)
-        self.send_header("Content-Length", "0")
+        if code != 204:
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        self.wfile.write(body)
 
     do_GET = do_POST = do_PATCH = handle_request
 
@@ -62,21 +92,27 @@ def create_worker(role, routes):
 def worker(role):
     return ["openshell", "sandbox", "exec", "-n", role, "--no-login-shell", "--",
             "/usr/local/bin/python3.12", "-u", "-c", Path("worker.py").read_text(),
-            role, hashlib.sha256(KEY.encode()).hexdigest()]
+            role, hashlib.sha256(KEY.encode()).hexdigest(), hashlib.sha256(snapshot(1)).hexdigest()]
 
 
 def verify(server):
     # Prove every fixture route is reachable with the same key before testing policy.
     control = http.client.HTTPSConnection("127.0.0.1", 18766, timeout=5,
                                           context=ssl.create_default_context(cafile=WORK / "ca.pem"))
-    for method, suffix in FRONT + STATUS + [("POST", "/demo/ptz/goto/0"), ("PATCH", "/demo")]:
+    control.request("GET", ROOT)
+    response = control.getresponse()
+    response.read()
+    assert response.status == 401
+    for method, suffix in FRONT + STATUS + OTHER_ROUTES:
         control.request(method, ROOT + suffix, headers={"X-API-Key": KEY})
         response = control.getresponse()
         response.read()
         assert response.status in (200, 204)
     control.close()
+    assert server.slot == 0 and server.settings_writes == 1
     server.ledger.clear()
 
+    cli("profile", "lint", "-f", "protect.yaml")
     cli("profile", "import", "-f", "protect.yaml")
     cli("provider", "create", "--name", "camera", "--type", "pirlo-protect",
         "--credential", "PROTECT_API_KEY", env={**os.environ, "PROTECT_API_KEY": KEY})
@@ -86,6 +122,7 @@ def verify(server):
             cleanup.callback(cli, "sandbox", "delete", role)
         subprocess.run(worker("status"), check=True, timeout=30)
         process = subprocess.Popen(worker("front"))
+        cleanup.callback(process.wait, timeout=10)
         cleanup.callback(process.kill)
         deadline = time.monotonic() + 30
         while len(server.ledger) < 3:
@@ -107,6 +144,8 @@ def verify(server):
         assert process.wait(timeout=30) == 0
         subprocess.run(worker("status"), check=True, timeout=30)
         assert server.ledger == [(route, True) for route in STATUS + FRONT + STATUS], server.ledger
+        assert server.slot == 1 and server.settings_writes == 1
+        print("Receiver verified four authorized calls and zero forbidden calls")
         print("PASS: independent grants, HTTPS header substitution and same-process revocation")
 
 
@@ -117,6 +156,8 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("0.0.0.0", 18766), Camera) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         server.ledger = []
+        server.slot = 0
+        server.settings_writes = 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
         verify(server)
         server.shutdown()

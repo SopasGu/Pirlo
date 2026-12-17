@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-role, key_digest = sys.argv[1:]
+role, key_digest, front_digest = sys.argv[1:]
 placeholder = os.environ["PROTECT_API_KEY"]
 assert placeholder and hashlib.sha256(placeholder.encode()).hexdigest() != key_digest
 print(role, "received a placeholder distinct from the provider key")
@@ -26,6 +26,7 @@ def request(method, suffix, expected):
         # OpenShell 0.1.12 distinguishes a revoked reference from a route denial.
         assert json.loads(body)["error"] == "credential_unavailable"
         print("Verified credential_unavailable from the OpenShell proxy")
+    return body
 
 
 request("PATCH", "/demo", 403)
@@ -33,7 +34,9 @@ if role == "front":
     request("GET", "", 403)
     request("POST", "/demo/ptz/goto/0", 403)
     request("POST", "/demo/ptz/goto/1", 204)
-    request("GET", "/demo/snapshot", 200)
+    image = request("GET", "/demo/snapshot", 200)
+    assert hashlib.sha256(image).hexdigest() == front_digest
+    print("Verified the synthetic front-door image after preset movement")
     initial_socket = connection.sock
     deadline = time.monotonic() + 90
     while not Path("/tmp/retry").exists():
@@ -53,5 +56,6 @@ if role == "front":
 else:
     request("GET", "/demo/snapshot", 403)
     request("POST", "/demo/ptz/goto/1", 403)
-    request("GET", "", 200)
+    inventory = request("GET", "", 200)
+    assert json.loads(inventory) == [{"id": "demo", "state": "CONNECTED"}]
 connection.close()
