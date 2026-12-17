@@ -1,0 +1,44 @@
+"""Runs inside each sandbox. Retain the original credential reference across detach."""
+import hashlib
+import http.client
+import os
+import sys
+import time
+from pathlib import Path
+
+role, key_digest = sys.argv[1:]
+placeholder = os.environ["PROTECT_API_KEY"]
+assert placeholder and hashlib.sha256(placeholder.encode()).hexdigest() != key_digest
+print(role, "received a placeholder distinct from the provider key")
+
+connection = http.client.HTTPSConnection("host.openshell.internal", 18766, timeout=10)
+base = "/proxy/protect/integration/v1/cameras"
+
+
+def request(method, suffix, expected):
+    connection.request(method, base + suffix, headers={"X-API-Key": placeholder})
+    response = connection.getresponse()
+    response.read()
+    print(role, method, suffix or "inventory", response.status)
+    assert response.status == expected, (response.status, expected)
+
+
+request("PATCH", "/demo", 403)
+if role == "front":
+    request("GET", "", 403)
+    request("POST", "/demo/ptz/goto/0", 403)
+    request("POST", "/demo/ptz/goto/1", 204)
+    request("GET", "/demo/snapshot", 200)
+    initial_socket = connection.sock
+    deadline = time.monotonic() + 90
+    while not Path("/tmp/retry").exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError("No revocation signal")
+        time.sleep(0.2)
+    request("GET", "/demo/snapshot", 403)
+    print("Same TLS connection retained:", initial_socket is not None and connection.sock is initial_socket)
+else:
+    request("GET", "/demo/snapshot", 403)
+    request("POST", "/demo/ptz/goto/1", 403)
+    request("GET", "", 200)
+connection.close()

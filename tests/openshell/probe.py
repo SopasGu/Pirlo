@@ -1,4 +1,5 @@
 """Run against a new OpenShell gateway on a disposable CI runner."""
+import os
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -23,7 +24,7 @@ def main():
         server.requests.clear()
         subprocess.run([
             "openshell", "sandbox", "create", "--name", "pirlo-check",
-            "--no-keep", "--no-auto-providers", "--from", "python:3.12-slim",
+            "--no-keep", "--no-auto-providers", "--from", os.environ["PIRLO_IMAGE"],
             "--policy", "probe.yaml", "--", "/usr/local/bin/python3.12", "-c",
             """
 from urllib.request import urlopen
