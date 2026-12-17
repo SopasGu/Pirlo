@@ -2,9 +2,17 @@
 
 **Pirlo lets you share what your AI agents can do without sharing the keys that let them do it.** Give two agents access to the same account, grant each different permissions, and revoke either independently. NVIDIA OpenShell enforces the boundaries.
 
-> **Status — design proposal.** Pirlo is a self-hosted credential broker. The workflows and security properties below are targets. The [validation checklist](docs/spike.md) describes how to test them, and the [decision log](docs/decisions.md) explains the tradeoffs.
+> **Status — design and runtime experiments.** The [OpenShell qualification workflow](.github/workflows/openshell.yml) runs real sandboxes against synthetic services on GitHub Actions. The Pirlo controller, console, and OpenClaw integration are proposed. See the [validation checklist](docs/spike.md) for evidence and the [decision log](docs/decisions.md) for tradeoffs.
 
 The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux environment, synthetic credentials, and a simulated camera. It defines what must pass before testing on a home network.
+
+### Run the OpenShell experiment
+
+Open [Actions → OpenShell qualification](https://github.com/SopasGu/Pirlo/actions/workflows/openshell.yml), select **Run workflow**, and choose `main`. The job uses a fresh GitHub-hosted Ubuntu runner and generates its own key and test CA. It requires no home network, model account, or repository secrets.
+
+The [first two-worker image test](https://github.com/SopasGu/Pirlo/actions/runs/50009178339) ran OpenShell 0.1.12 with two Python workers. One moved a simulated PTZ camera and verified the returned PNG. The other read inventory before and after revocation. Six distinct forbidden operations returned 403. The HTTPS receiver recorded four authorized sandbox calls and zero forbidden calls.
+
+The test measures access to API routes. The PNG is a one-pixel fixture that changes color with the preset. It exercises the camera data path without computer vision. The two sandboxes share a host, so machine isolation and owner approval still need separate tests.
 
 Pirlo is a general tool. Other agent runtimes could use the same grant protocol. **OpenClaw is the first client**, and the first demonstration is built for the [DEV OpenClaw Challenge](https://dev.to/challenges/openclaw-2026-12-16), North Pole Security Award.
 
@@ -131,26 +139,27 @@ Each registered client gets a Pirlo credential and an isolated workspace managed
 
 A service is two short files. Neither contains a secret. The schema below is illustrative until the spike fixes it.
 
-An OpenShell provider profile says where the credential goes.
+The [test provider profile](tests/openshell/protect.yaml) declares the credential and header. Each sandbox policy binds the provider to its own approved endpoint through `credential_binding.provider`. This lets two workers share one provider with different route permissions.
 
 ```yaml
 # services/protect/profile.yaml
-id: unifi-protect
+id: pirlo-protect
+display_name: Pirlo mock camera
+description: Synthetic credential for the disposable integration test
+category: other
 credentials:
-  - env_var: PROTECT_API_KEY      # a name, never a value
+  - name: api_key
+    env_vars: [PROTECT_API_KEY]
+    required: true
     auth_style: header
-    header_name: X-API-KEY
-endpoints:
-  - host: ${PROTECT_HOST}         # set at install time, never committed
-    port: 443
-    protocol: rest
+    header_name: X-API-Key
 ```
 
 A Pirlo operations file names what an owner can grant.
 
 ```yaml
 # services/protect/operations.yaml
-service: unifi-protect
+service: pirlo-protect
 operations:
   front_door_check:
     title: Check the front door
@@ -188,10 +197,10 @@ Planned templates include UniFi Protect, GitHub, a generic bearer-token API, and
 1. **Ask.** You ask the orchestrator about the front door and the cameras. It delegates two tasks. Pirlo reserves an isolated sandbox for each.
 2. **Request.** Each worker requests access through the plugin. Pirlo verifies the client and the assigned sandbox and records the requested scope.
 3. **Approve.** Follow the two dashboard links to Pirlo. Review each operation and approve the grants independently.
-4. **Activate.** Pirlo keeps worker execution gated while it installs the policy, attaches the provider, and checks the resulting effective rules against the approved scope. It waits for the sandbox to apply that revision and rechecks the deadline before releasing the worker. A mismatch triggers cleanup.
+4. **Activate.** Pirlo holds the worker while it attaches the endpointless provider, applies the policy binding, and checks the resulting effective rules against the approved scope. It waits for the applied revision and credential availability, then rechecks the deadline before releasing the worker. A mismatch triggers cleanup.
 5. **Work.** The Front-Door Checker moves to the approved preset, waits for the camera to settle, and retrieves a snapshot for local vision. If the doorway is out of frame, it reports that it could not verify the delivery. The Camera Status worker independently reads the camera list.
 6. **Answer.** Each worker reports back. The orchestrator replies with what it sees and when the image was captured. A current image shows whether a package is visible now, not when it arrived.
-7. **Close.** On completion, revocation, or the deadline, Pirlo detaches the provider, verifies the same placeholder no longer works, records the outcome, and recreates the sandbox.
+7. **Close.** On completion, revocation, or the deadline, Pirlo removes the endpoint's explicit credential binding and waits for the new policy. It then detaches the provider, verifies the same placeholder no longer works, records the outcome, and recreates the sandbox.
 
 Direct insertion depends on TLS inspection of the camera system's self-signed certificate, the custom header, and precise path matching. If a release cannot do this safely, the Protect template switches to the adapter design, and the activity history names the component that made each decision.
 

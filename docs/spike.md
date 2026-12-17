@@ -8,10 +8,10 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 ## 0. Environment
 
-- [ ] **S0.1 Remote host qualification.** Run the [clean-host probe](build-plan.md#stage-0--qualify-a-clean-host) on GitHub Actions. Repeat on any candidate Codex Cloud or disposable Linux control VM.
+- [x] **S0.1 Remote host qualification.** Run the [clean-host probe](build-plan.md#stage-0--qualify-a-clean-host) on GitHub Actions. Repeat on any candidate Codex Cloud or disposable Linux control VM.
   **Pass:** A real OpenShell sandbox starts and the paired allow/deny probe agrees with the receiver ledger. Record the platform, pinned versions, and evidence for each host separately.
   **Fallback:** move enforcement to a qualified disposable Linux VM. Keep portable tests on hosted runners.
-  *Result:*
+  *Result:* [2026-12-17, GitHub Actions](https://github.com/SopasGu/Pirlo/actions/runs/50008028436). Ubuntu 24.04, Linux 7.0.0-1020-azure, Docker 28.0.4, OpenShell 0.1.12 with mTLS. Both routes returned 200 to the host. The sandbox received 200 and 403, with only the permitted request in the receiver ledger. The [0.1.13 binary-only attempt](https://github.com/SopasGu/Pirlo/actions/runs/50007766394) lacked the Docker driver. Other platforms remain unqualified.
 
 - [ ] **S0.2 Versions.** Install the latest OpenShell gateway and CLI on `pirlo-control`. Install the latest OpenClaw and `@openclaw/openshell-sandbox` on `pirlo-agent`.
   **Pass:** Record the pinned versions and confirm the controller can create, use, and delete a scratch sandbox. Check the agent-side integration separately in S3.
@@ -40,36 +40,36 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
 
 - [ ] **S1.3 Placeholder only.** Attach the provider to a sandbox. Inside it, inspect the environment, `/proc`, files, and the proxy's error responses.
   **Pass:** only an opaque placeholder is visible. The real key cannot be found or reflected back.
-  *Result:*
+  *Result:* Partial. [Both worker processes](https://github.com/SopasGu/Pirlo/actions/runs/50008922862) compared the SHA-256 of their environment value to the synthetic key digest. Neither matched. The broader inspection remains open.
 
 ## 2. Insertion and enforcement (mock first, then staged Protect)
 
 - [ ] **S2.1 Custom profile.** Import a provider profile that puts the credential in the `X-API-KEY` header for the camera system's host.
-  **Pass:** `openshell provider profile lint` accepts it, and a sandbox request to `GET …/v1/meta/info` succeeds with the key inserted.
+  **Pass:** `openshell profile lint` accepts it, and a sandbox request to `GET …/v1/meta/info` succeeds with the key inserted.
   **Fallback:** trusted adapter (D15).
-  *Result:*
+  *Result:* Partial. [Mock run](https://github.com/SopasGu/Pirlo/actions/runs/50009178339) passed lint and verified authenticated inventory, preset, and snapshot calls. The test uses an endpointless profile and a per-worker credential binding. Real Protect metadata remains untested.
 
 - [ ] **S2.2 TLS inspection with a self-signed upstream.** The camera system presents a self-signed certificate.
   **Pass:** the proxy inspects the request (method and path rules apply) and trusts only the pinned upstream certificate. It does not disable verification globally.
   **Fallback:** trusted adapter.
-  *Result:*
+  *Result:* Partial. The [mock run](https://github.com/SopasGu/Pirlo/actions/runs/50009178339) used a generated CA and a signed server certificate through OpenShell's additional CA bundle. Verify the actual camera certificate separately.
 
 - [ ] **S2.3 Path rules.** Apply the Front-Door Checker policy.
   **Pass:** `POST …/ptz/goto/1` and `GET …/snapshot` for the approved camera succeed. `GET …/cameras`, `POST …/ptz/goto/0`, any other slot, and `PATCH …/cameras/{camera}` are denied. Each denial is logged with the route, and the upstream receives nothing.
-  *Result:*
+  *Result:* [Mock run, 2026-12-17](https://github.com/SopasGu/Pirlo/actions/runs/50009178339). OpenShell 0.1.12 allowed the slot 1 move and matching PNG read. Both workers received 403 for the other role's calls and a settings write. The camera worker also received 403 for slot 0. The receiver ledger verified all four successful calls and zero forbidden calls. Other slots and hardware remain open.
 
 - [ ] **S2.4 Path tricks.** Try URL-encoded slashes, `..` segments, a trailing slash, duplicate slashes, case changes, method-override headers, and an upstream redirect.
   **Pass:** each is denied or normalized to an allowed route. No variant reaches a denied endpoint.
   *Result:*
 
-- [ ] **S2.5 Revocation from the same process.** Start a long-running process in the sandbox that succeeds once, then detach the provider and retry from the same process, including over an already-open connection.
+- [x] **S2.5 Revocation from the same process.** Start a long-running process in the sandbox that succeeds once, then unbind and detach the provider and retry from the same process, including over an already-open connection.
   **Pass:** the retry is refused, and the upstream receives no authorized request. Record how long detach takes to apply.
   **Fallback:** recreate the sandbox at revocation instead of relying on detach alone. Also note the limitation.
-  *Result:*
+  *Result:* [2026-12-17, OpenShell 0.1.12 mock](https://github.com/SopasGu/Pirlo/actions/runs/50008922862). Direct detach with the explicit policy binding in place [failed a precondition](https://github.com/SopasGu/Pirlo/actions/runs/50008342460). Removing only the binding, waiting for the policy, then detaching with acknowledgment took 18.56 seconds in this run. The open connection closed on retry. A fresh TLS connection from the same process received HTTP 500 with the [specific proxy error](https://github.com/ai-openshell/openshell/blob/v0.1.12/crates/openshell-supervisor-network/src/l7/relay.rs#L724) `credential_unavailable`. Neither retry reached the receiver. The measured interval includes both operations and does not establish a hard expiry guarantee.
 
 - [ ] **S2.6 Activation ordering.** Hold worker execution while installing policy and attaching the provider. Delay acknowledgment, then repeat with a failed attachment and a deadline that passes while waiting.
   **Pass:** No untrusted work can use the credential before verification. Only a fully applied and still-valid grant becomes active. Every failed or expired attempt enters cleanup.
-  *Result:*
+  *Result:* Partial. [OpenShell 0.1.12 live attachment](https://github.com/SopasGu/Pirlo/actions/runs/50009479612) on 2026-12-17. Both running sandboxes started without a provider reference. An endpointless provider [reported credentials_withheld](https://github.com/SopasGu/Pirlo/actions/runs/50009357365) when waiting for readiness before binding. Attach first, verify absence, apply the scoped policy with `--wait`, then check availability in a new process before dispatch. Failed activation and expiry tests await the controller.
 
 - [ ] **S2.7 Effective policy comparison.** Compare the applied policy including all provider layers against the approved scope. Use a mock profile with an extra allowed route and a second case with an unreadable effective policy.
   **Pass:** Pirlo rejects both cases before dispatch, removes partial grants, and records the discrepancy. A matching profile permits only the expected routes, executables, header binding, and inference destination.
@@ -156,9 +156,9 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
   **Pass:** each one detaches, verifies the placeholder fails, records the reason, and recreates the sandbox. Record the time each step takes.
   *Result:*
 
-- [ ] **S7.2 Independent grants.** Revoke the Front-Door Checker while Camera Status is active.
+- [x] **S7.2 Independent grants.** Revoke the Front-Door Checker while Camera Status is active.
   **Pass:** the Front-Door Checker's retry fails, and Camera Status keeps succeeding.
-  *Result:*
+  *Result:* [2026-12-17, OpenShell 0.1.12 mock](https://github.com/SopasGu/Pirlo/actions/runs/50008922862). One synthetic provider, two isolated sandboxes. The status sandbox authenticated before and after front-door revocation. The test launched a fresh status process in the same sandbox for the second read. Repeat with Pirlo and OpenClaw once integrated.
 
 - [ ] **S7.3 Cleanup unconfirmed.** Make detach fail, for example by stopping the gateway mid-close.
   **Pass:** Pirlo shows *Cleanup unconfirmed*, alerts the owner, and retries.

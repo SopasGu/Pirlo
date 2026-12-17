@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
+    echo "Use a fresh GitHub-hosted runner for this lab." >&2
+    exit 1
+fi
+cd "$(dirname "$0")"
+uname -rm
+df -h .
+free -h
+docker version --format 'Docker {{.Server.Version}}'
+work=$(mktemp -d)
+export PATH="$work:$PATH"
+export OPENSHELL_LOCAL_TLS_DIR="$HOME/.local/state/openshell/tls"
+release=https://github.com/ai-openshell/openshell/releases/download/v0.1.12
+
+fetch() {
+    local archive="$1-x86_64-unknown-linux-$2.tar.gz"
+    curl -fsSL --retry 3 "$release/$archive" -o "$work/$archive"
+    echo "$3  $work/$archive" | sha256sum -c -
+    tar -xzf "$work/$archive" -C "$work"
+}
+fetch openshell musl c7a405a031cd2900d04a6489980a01653b6adac003b821dba0d5cc0e46240b5d
+fetch openshell-gateway gnu 7bc66d05fce1f374f5d1b3a03b85ffb3feeb89a90c3caec60fed597b7577b6b5
+fetch openshell-driver-docker gnu ac78851c1913aebde0fa952266f8cdd77515b67941ed3abaa165e81fd4733efc
+openshell --version
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Pirlo-Test-CA \
+    -keyout "$work/ca.key" -out "$work/ca.pem" 2>/dev/null
+openssl req -new -newkey rsa:2048 -nodes -subj /CN=host.openshell.internal \
+    -keyout "$work/server.key" -out "$work/server.csr" 2>/dev/null
+openssl x509 -req -days 1 -in "$work/server.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" \
+    -extfile <(echo 'subjectAltName=DNS:host.openshell.internal,IP:127.0.0.1') -out "$work/server.pem"
+cat > "$work/gateway.toml" <<EOF
+[openshell]
+version = 2
+[openshell.gateway]
+compute_driver = "docker"
+[openshell.supervisor.network]
+additional_ca_bundle = "$work/ca.pem"
+EOF
+openshell-gateway generate-certs --output-dir "$OPENSHELL_LOCAL_TLS_DIR" --server-san host.openshell.internal
+openshell-gateway --config "$work/gateway.toml" >"$work/gateway.log" 2>&1 &
+gateway=$!
+cleanup() {
+    if [[ $1 != 0 ]]; then
+        grep -E 'ERROR|WARN|configuration error' "$work/gateway.log" | tail -12 || true
+    fi
+    kill "$gateway" || true
+    rm -rf "$work"
+}
+trap 'cleanup $?' EXIT
+for attempt in {1..60}; do
+    if nc -z 127.0.0.1 17670; then break; fi
+    kill -0 "$gateway"
+    sleep 1
+done
+openshell gateway add https://127.0.0.1:17670 --local --name pirlo
+openshell status
+export PIRLO_IMAGE='python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
+python3 probe.py
+python3 -u grants.py "$work"
+cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+### OpenShell 0.1.12 · Synthetic Protect API
+
+| Check | Verified result |
+| --- | --- |
+| Sandbox routing | Allowed route reached receiver, denied route returned 403 |
+| Live attachment | Both sandboxes lacked a reference before binding and received it after applying policy |
+| Credentials | Both workers received placeholders and authenticated through X-API-Key over HTTPS |
+| Front-door sandbox | Moved to preset 1 and verified the returned synthetic PNG |
+| Status sandbox | Read inventory before and after the other grant closed |
+| Cross-use and settings | Six distinct denied operations, zero forbidden requests at receiver |
+| Revocation | Original worker retried after unbinding and detaching. Fresh TLS request returned credential_unavailable |
+
+One hosted Linux VM, real OpenShell, scripted Python workers, synthetic service and key.
+EOF
