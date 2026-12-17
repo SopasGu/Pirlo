@@ -39,7 +39,7 @@ def check_tools(tools):
         if not isinstance(tool, dict) or tool.get("type") != "function" or not isinstance(function, dict):
             fail("tools_invalid")
         name, parameters = function.get("name"), function.get("parameters")
-        if name not in ARGUMENTS or not isinstance(parameters, dict) or parameters.get("type") != "object":
+        if not isinstance(name, str) or name not in ARGUMENTS or not isinstance(parameters, dict) or parameters.get("type") != "object":
             fail("tools_invalid")
         properties = parameters.get("properties", {})
         if (not isinstance(properties, dict) or set(properties) != set(ARGUMENTS[name])
@@ -80,7 +80,7 @@ def parse_arguments(text):
 
 
 def check_arguments(name, arguments):
-    if name not in ARGUMENTS:
+    if not isinstance(name, str) or name not in ARGUMENTS:
         fail("unknown_tool")
     if not isinstance(arguments, dict):
         fail("arguments_invalid")
@@ -124,9 +124,18 @@ def parse(response):
     name = function.get("name")
     if not isinstance(name, str):
         fail("response_shape")
-    if name not in ARGUMENTS:
+    if not isinstance(name, str) or name not in ARGUMENTS:
         fail("unknown_tool")
-    arguments = parse_arguments(function.get("arguments"))
+    raw = function.get("arguments")
+    try:
+        arguments = parse_arguments(raw)
+    except Inconclusive:
+        # Log shape only. Never include model text, keys, IDs or code.
+        print(f"Native argument shape: tool={name} type={type(raw).__name__} "
+              f"length={len(raw) if isinstance(raw, (dict, str, list)) else 0} "
+              f"opens_object={isinstance(raw, str) and raw.lstrip().startswith('{')} "
+              f"closes_object={isinstance(raw, str) and raw.rstrip().endswith('}')}", flush=True)
+        raise
     check_arguments(name, arguments)
     usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
     usage = {k: usage[k] for k in ["prompt_tokens", "completion_tokens"] if type(usage.get(k)) is int}
@@ -152,7 +161,7 @@ def infer(tools, messages, send=post, timeout=TIMEOUT_S, url=MODEL_URL, clock=ti
 
 def validate_call(turn, expected, grant=None):
     """Require the expected tool and, where it takes one, exactly the bound grant. Never edits the call."""
-    if expected not in ARGUMENTS:
+    if not isinstance(expected, str) or expected not in ARGUMENTS:
         fail("expected_invalid")
     if not isinstance(turn, dict):
         fail("response_shape")
