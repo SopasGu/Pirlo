@@ -74,7 +74,7 @@ def cli(*args, **options):
     subprocess.run(["openshell", *args], check=True, timeout=120, **options)
 
 
-def create_worker(role, routes):
+def apply_grant(role, routes):
     policy = WORK / (role + ".yaml")
     rules = [{"allow": {"method": method, "path": ROOT + path}} for method, path in routes]
     endpoint = {
@@ -84,9 +84,15 @@ def create_worker(role, routes):
     }
     network = {"endpoints": [endpoint], "binaries": [{"path": "/usr/local/bin/python3.12"}]}
     policy.write_text(json.dumps({"version": 1, "network_policies": {"camera": network}}))
-    cli("sandbox", "create", "--name", role, "--from", os.environ["PIRLO_IMAGE"],
-        "--policy", policy, "--no-auto-providers", "--provider", "camera",
-        "--detach", "--", "sleep", "300")
+    cli("sandbox", "provider", "attach", role, "camera", "--wait", "--timeout", "30")
+    cli("policy", "set", role, "--policy", policy, "--wait")
+
+
+def verify_absent(role):
+    cli("sandbox", "exec", "-n", role, "--no-login-shell", "--",
+        "/usr/local/bin/python3.12", "-c",
+        "import os; assert 'PROTECT_API_KEY' not in os.environ")
+    print(role, "has no provider reference in a new process")
 
 
 def worker(role):
@@ -118,8 +124,11 @@ def verify(server):
         "--credential", "PROTECT_API_KEY", env={**os.environ, "PROTECT_API_KEY": KEY})
     with ExitStack() as cleanup:
         for role, routes in [("front", FRONT), ("status", STATUS)]:
-            create_worker(role, routes)
+            cli("sandbox", "create", "--name", role, "--from", os.environ["PIRLO_IMAGE"],
+                "--policy", "probe.yaml", "--no-auto-providers", "--detach", "--", "sleep", "300")
             cleanup.callback(cli, "sandbox", "delete", role)
+            verify_absent(role)
+            apply_grant(role, routes)
         subprocess.run(worker("status"), check=True, timeout=30)
         process = subprocess.Popen(worker("front"))
         cleanup.callback(process.wait, timeout=10)
@@ -142,6 +151,7 @@ def verify(server):
         print(f"Detach acknowledged after {time.monotonic() - start:.2f}s")
         cli("sandbox", "exec", "-n", "front", "--", "touch", "/tmp/retry")
         assert process.wait(timeout=30) == 0
+        verify_absent("front")
         subprocess.run(worker("status"), check=True, timeout=30)
         assert server.ledger == [(route, True) for route in STATUS + FRONT + STATUS], server.ledger
         assert server.slot == 1 and server.settings_writes == 1
