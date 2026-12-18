@@ -6,6 +6,10 @@ on:
         description: Run OpenClaw in a nested KVM guest and exercise trusted proxy identity
         type: boolean
         default: true
+      gate:
+        description: After the lab, run the hardware-gate checks (revocation, restart, outage, interrupted activation, failed cleanup, key scan, evidence)
+        type: boolean
+        default: false
       model:
         description: Use a local CPU model for the front-door execution turn with a synthetic camera
         type: boolean
@@ -102,6 +106,7 @@ jobs:
           ISOLATED: ${{ inputs.isolated }}
           PIRLO_MODEL: ${{ inputs.model || inputs.choices != 'disabled' && inputs.choices != '' }}
           PIRLO_CHOICES: ${{ inputs.choices }}
+          PIRLO_GATE: ${{ inputs.gate && '1' || '' }}
         run: |
           lab=(bash tests/openshell/probe.sh)
           if [[ "$ISOLATED" == true ]]; then
