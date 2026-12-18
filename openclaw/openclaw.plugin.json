@@ -1,9 +1,17 @@
 {
   "id": "pirlo",
   "name": "Pirlo",
-  "description": "Request and use a scoped Pirlo camera grant",
+  "description": "Request and use scoped Pirlo grants under the owner's rules",
   "contracts": {
     "tools": ["pirlo_list_access", "pirlo_request_access", "pirlo_access_status", "pirlo_execute", "pirlo_release_access"]
   },
-  "configSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "mode": { "type": "string", "enum": ["legacy", "paired"] },
+      "pairingCode": { "type": "string", "pattern": "^[2-9A-HJ-NP-Za-hj-np-z-]{12,14}$" },
+      "gatewayName": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]{1,64}$" }
+    },
+    "additionalProperties": false
+  }
 }

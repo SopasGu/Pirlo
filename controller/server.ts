@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
-import { digest, services, type Binding, type Operation } from "./catalog.ts"
+import { digest, serviceById, services, type Binding, type Operation } from "./catalog.ts"
 import { Controller, fields } from "./controller.ts"
 import { AUTOMATIC_HOURS, PAIRING_SECONDS, type Agent, type Gateway } from "./agents.ts"
 import { Failure, Store } from "./store.ts"
@@ -47,15 +47,24 @@ function agentsView() {
     audit: agents.history(), automaticHours: AUTOMATIC_HOURS, pairingSeconds: PAIRING_SECONDS }
 }
 
-// What one agent may ask for: every cell the owner set to Ask or Automatic.
+// What one agent may ask for: every cell the owner set to Ask or Automatic, with what its code
+// needs to reach the API. A resource that cannot be used right now (a changed key) is left out.
 function access(agent: Agent) {
-  const resources = controller.resources()
   return controller.agents!.rules().filter(r => r.agent === agent.id).flatMap(r => {
-    const resource = resources.find(x => x.resource === r.resource)
-    const operation = resource?.operations[r.operation]
-    return resource && operation ? [{ resource: r.resource, service: resource.title, label: resource.label,
-      operation: r.operation, title: operation.title, description: operation.description, mode: r.mode,
-      seconds: r.seconds, expires: r.expires }] : []
+    let binding: Binding
+    try {
+      binding = controller.binding(r.resource)
+    } catch {
+      return []
+    }
+    const service = serviceById(binding.service)
+    const operation = service.operations[r.operation]
+    if (!operation) return []
+    const info = service.info(binding)
+    return [{ resource: r.resource, service: info.title, operation: r.operation, title: operation.title,
+      description: operation.description, mode: r.mode, seconds: r.seconds, expires: r.expires,
+      baseUrl: info.url, header: info.header, credentialVariable: info.reference,
+      routes: service.routes(r.operation, binding) }]
   })
 }
 

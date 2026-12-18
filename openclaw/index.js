@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { paired } from "./paired.js"
 
 const tools = {
   pirlo_list_access: "Show the camera API operation this worker may request and how its code reaches the API.",
@@ -42,6 +43,8 @@ export function apiBase(value = process.env.PIRLO_API) {
   return value
 }
 const api = apiBase()
+// register(api) below names the host API the same; this keeps Pirlo's address reachable there.
+const pirloBase = api
 const ownerOrigin = process.env.PIRLO_OWNER_ORIGIN ?? "http://127.0.0.1:18767"
 if (ownerOrigin !== "http://127.0.0.1:18767" &&
     (new URL(ownerOrigin).protocol !== "https:" || new URL(ownerOrigin).origin !== ownerOrigin))
@@ -151,6 +154,10 @@ export default {
   id: "pirlo",
   name: "Pirlo",
   register(api) {
+    // Paired mode serves every configured agent under the owner's rules. The legacy lab mode
+    // below serves two fixed worker roles with per-role tokens.
+    if (api.pluginConfig?.mode === "paired" || process.env.PIRLO_PAIRED === "1")
+      return void paired(api, { base: pirloBase, ownerOrigin })
     const notify = reviewLinks(api)
     for (const name of Object.keys(tools)) api.registerTool(ctx => tool(ctx, name, notify), { name })
   },

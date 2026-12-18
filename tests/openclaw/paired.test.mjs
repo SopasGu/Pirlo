@@ -1,0 +1,159 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { createServer } from "node:http"
+import { mkdtempSync, readFileSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { agentIds, paired, sessionAgent } from "../../openclaw/paired.js"
+
+const TOKEN = "c".repeat(64)
+const GRANT = "00000000-0000-4000-8000-0000000000aa"
+const front = { agentId: "front", sessionKey: "agent:front:subagent:one" }
+const cell = { resource: "service:camera", service: "Camera", operation: "front", title: "Check the front door",
+  description: "Move and read", mode: "ask", seconds: 120, baseUrl: "https://camera.test", header: "X-API-Key",
+  credentialVariable: "PROTECT_API_KEY", routes: [{ method: "GET", path: "/snapshot" }] }
+
+// A fake Pirlo that records each call with its identity headers.
+async function pirlo({ access = [cell], states = [] } = {}) {
+  const calls = []
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const text = Buffer.concat(chunks).toString("utf8")
+    calls.push({ method: req.method, url: req.url, body: text && JSON.parse(text), auth: req.headers.authorization,
+      agent: req.headers["x-pirlo-agent"], session: req.headers["x-pirlo-session"], call: req.headers["x-pirlo-call"] })
+    res.setHeader("Content-Type", "application/json")
+    res.setHeader("Connection", "close")
+    if (req.url === "/v1/pair") return res.end(JSON.stringify({ gateway: "g", token: TOKEN }))
+    if (req.url === "/v1/agents") return res.end("[]")
+    if (req.url === "/v1/access") return res.end(JSON.stringify(access))
+    if (req.url === "/v1/sessions/end") return res.end('{"ended":true}')
+    const state = req.method === "POST" && req.url === "/v1/grants" ? "requested" : states.shift() ?? "active"
+    res.end(JSON.stringify({ id: GRANT, state, deadline: 5, requestedSeconds: 120 }))
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  server.keepAliveTimeout = 0
+  const base = "http://127.0.0.1:" + server.address().port
+  return { base, calls, close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }) }
+}
+
+function host(fake, config = { mode: "paired", pairingCode: "ABCD-EFGH-JKLM" }) {
+  const tools = {}, hooks = {}, services = [], injected = [], warnings = []
+  const api = {
+    pluginConfig: config, logger: { warn: t => warnings.push(t), info() {} },
+    on: (name, fn) => { hooks[name] = fn },
+    registerService: s => services.push(s),
+    registerTool: (factory, { name }) => { tools[name] = factory },
+  }
+  const plugin = paired(api, { base: fake.base, ownerOrigin: "https://owner.test", config,
+    execute: async (_bin, args) => { injected.push(JSON.parse(args[4])) } })
+  const stateDir = mkdtempSync(join(tmpdir(), "pirlo-paired-"))
+  const start = (agents = { entries: { main: {}, front: {}, patrol: {} } }) =>
+    services[0].start({ config: { agents }, stateDir, logger: api.logger })
+  return { tools, hooks, services, injected, warnings, plugin, stateDir, start,
+    tool: (name, ctx = front) => tools[name](ctx) }
+}
+
+test("agent ids come from either config shape", async () => {
+  assert.deepEqual(await agentIds({ agents: { entries: { a: {}, b: {} } } }), ["a", "b"])
+  assert.deepEqual(await agentIds({ agents: { list: [{ id: "x" }, { id: "y" }, { id: "x" }] } }), ["x", "y"])
+  assert.deepEqual(await agentIds({}), ["main"])
+  assert.equal(sessionAgent("agent:front:subagent:1"), "front")
+  assert.equal(sessionAgent("global"), undefined)
+})
+
+test("the service pairs once with the code, keeps the token private, and reports the agents", async () => {
+  const fake = await pirlo()
+  try {
+    const h = host(fake)
+    assert.deepEqual(h.services[0].reload, { configPrefixes: ["agents"] })
+    await h.start()
+    const state = join(h.stateDir, "pirlo-gateway.json")
+    assert.equal(statSync(state).mode & 0o777, 0o600)
+    assert.equal(JSON.parse(readFileSync(state, "utf8")).token, TOKEN)
+    assert.deepEqual(fake.calls[0], { method: "POST", url: "/v1/pair", body: { code: "ABCD-EFGH-JKLM", name: "openclaw" },
+      auth: undefined, agent: undefined, session: undefined, call: undefined })
+    assert.deepEqual(fake.calls[1].body, { agents: ["main", "front", "patrol"] })
+    assert.equal(fake.calls[1].auth, "Bearer " + TOKEN)
+    // A restart, or a change to the agents, reuses the stored token and syncs again.
+    await h.start({ entries: { main: {} } })
+    assert.deepEqual(fake.calls.map(c => c.url), ["/v1/pair", "/v1/agents", "/v1/agents"])
+    assert.deepEqual(fake.calls[2].body, { agents: ["main"] })
+  } finally { await fake.close() }
+})
+
+test("without a code the plugin waits for pairing and tools refuse", async () => {
+  const fake = await pirlo()
+  try {
+    const h = host(fake, { mode: "paired" })
+    await h.start()
+    assert.equal(fake.calls.length, 0)
+    assert.match(h.warnings[0], /not paired/)
+    await assert.rejects(h.tool("pirlo_list_access").execute("call-1", {}), /not paired/)
+  } finally { await fake.close() }
+})
+
+test("identity comes from the runtime: agent, session and call id, never tool input", async () => {
+  const fake = await pirlo({ states: ["requested", "active"] })
+  try {
+    const h = host(fake)
+    await h.start()
+    h.hooks.subagent_spawned({ childSessionKey: front.sessionKey }, { requesterSessionKey: "agent:main:telegram:dm:7" })
+    const listed = await h.tool("pirlo_list_access").execute("call-0", {})
+    assert.equal(listed.details.access[0].credentialVariable, "PROTECT_API_KEY")
+    for (const bad of [{ purpose: "x", agent: "patrol" }, { purpose: "" }, {}, { purpose: "x", seconds: 1.5 }])
+      await assert.rejects(h.tool("pirlo_request_access").execute("call-1", bad), /Invalid Pirlo arguments/)
+    const result = await h.tool("pirlo_request_access").execute("call-1", { purpose: "Check the door", seconds: 600 })
+    assert.equal(result.details.state, "active")
+    const request = fake.calls.find(c => c.method === "POST" && c.url === "/v1/grants")
+    assert.deepEqual(request.body, { resource: "service:camera", operation: "front", purpose: "Check the door", seconds: 120 })
+    assert.equal(request.agent, "front")
+    // Session and call are keyed digests, not the raw values.
+    assert.match(request.session, /^[a-f0-9]{64}$/)
+    assert.match(request.call, /^[a-f0-9]{64}$/)
+    assert.ok(!JSON.stringify(fake.calls).includes(front.sessionKey))
+    // Another call in the same session is another request; the same call again is the same one.
+    await h.tool("pirlo_request_access").execute("call-2", { purpose: "Again" })
+    await h.tool("pirlo_request_access").execute("call-2", { purpose: "Again" })
+    const posts = fake.calls.filter(c => c.method === "POST" && c.url === "/v1/grants")
+    assert.equal(new Set(posts.map(c => c.session)).size, 1)
+    assert.deepEqual(posts.map(c => c.call === posts[0].call), [true, false, false])
+    assert.equal(posts[1].call, posts[2].call)
+    // The review link went to the parent that delegated the work, once per grant.
+    assert.deepEqual(h.injected.map(m => m.sessionKey), ["agent:main:telegram:dm:7"])
+    assert.match(h.injected[0].message, /^front asks for "Check the front door" for 2 min\. \[Review #0000aa in Pirlo\]\(https:\/\/owner\.test\/console\/#grant\//)
+  } finally { await fake.close() }
+})
+
+test("an agent running on its own gets the link in its own session; ambiguous requests ask for a choice", async () => {
+  const fake = await pirlo({ access: [cell, { ...cell, operation: "status", title: "Read status" }], states: ["denied"] })
+  try {
+    const h = host(fake)
+    await h.start()
+    const own = { agentId: "patrol", sessionKey: "agent:patrol:main" }
+    const unclear = await h.tool("pirlo_request_access", own).execute("call-1", { purpose: "Look" })
+    assert.match(unclear.details.error, /Several operations fit/)
+    const none = await h.tool("pirlo_request_access", own).execute("call-2", { purpose: "Look", operation: "delete" })
+    assert.match(none.details.error, /Nothing you may request/)
+    const denied = await h.tool("pirlo_request_access", own).execute("call-3", { purpose: "Look", operation: "status" })
+    assert.equal(denied.details.state, "denied")
+    assert.deepEqual(h.injected.map(m => m.sessionKey), ["agent:patrol:main"])
+  } finally { await fake.close() }
+})
+
+test("terminal session events release that session only; turn boundaries and restarts do not", async () => {
+  const fake = await pirlo()
+  try {
+    const h = host(fake)
+    await h.start()
+    await h.hooks.subagent_ended({ targetSessionKey: "agent:front:subagent:one", reason: "done" })
+    await h.hooks.session_end({ sessionId: "s", sessionKey: "agent:patrol:main", reason: "reset", messageCount: 3 },
+      { agentId: "patrol", sessionId: "s" })
+    for (const reason of ["compaction", "shutdown", "restart", undefined])
+      await h.hooks.session_end({ sessionId: "s", sessionKey: "agent:patrol:main", reason, messageCount: 3 }, { agentId: "patrol" })
+    assert.equal(h.hooks.agent_end, undefined)
+    const ends = fake.calls.filter(c => c.url === "/v1/sessions/end")
+    assert.deepEqual(ends.map(c => c.agent), ["front", "patrol"])
+    assert.notEqual(ends[0].session, ends[1].session)
+  } finally { await fake.close() }
+})

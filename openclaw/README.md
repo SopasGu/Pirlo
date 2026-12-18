@@ -34,6 +34,26 @@ The [native OpenShell backend](https://docs.openclaw.ai/gateway/openshell) expec
 | Second front door session | Deny | Only requested and denied events |
 | Second status session | Leave unanswered | Timed out, decision buttons removed and no execution |
 
+## Paired mode
+
+Paired mode replaces the two fixed lab roles. Every agent the gateway has configured gets the same five tools, and what each agent may request is the owner's choice in Pirlo. To turn it on, set `"mode": "paired"` in the plugin config and run the controller with `PIRLO_PAIRED=1`.
+
+1. **Pairing.** In the Pirlo console, the owner creates a pairing code. It lasts five minutes and works once. Set it as the plugin's `pairingCode` (optionally with a `gatewayName`) and restart the gateway. The plugin's service trades the code for a gateway token and stores it in the plugin's state directory with mode 0600. After that the code is used up and can be removed. The owner can unpair the gateway from the console at any time.
+2. **Discovery.** On start, and whenever the `agents` config changes, the plugin reports the configured agent IDs, using the host's own `listAgentIds`. Pirlo enrolls new agents with no access, and removes agents that left along with their rules and grants. An agent that comes back is a new enrollment with no access.
+3. **Rules.** The owner sets each agent × resource × operation cell to Never, Ask or Automatic in the console. `pirlo_list_access` lists the cells set to Ask or Automatic, each with its base URL, header, credential variable and exact routes.
+4. **Requests.** `pirlo_request_access` takes a purpose, and optionally a resource, operation and duration. The resource and operation can be left out only when exactly one cell fits.
+   - Identity comes from the runtime: the tool context's agent and session key, and the tool call ID. The plugin sends Pirlo keyed digests of the session and call, never the raw session key.
+   - The same tool call retried returns the same grant. A new call is a new request, so an agent can hold two grants in one session and request again after releasing one.
+5. **Review links.** For Ask, the plugin posts the review link to the session that started the work. That is the parent recorded at `subagent_spawned` for a delegated agent, or the agent's own session when it runs alone. Tool input cannot choose the recipient.
+
+**When grants are released.**
+- **Session ends.** `subagent_ended`, and `session_end` with reason `new`, `reset`, `deleted`, `idle` or `daily`, release everything that session still holds and deny its pending requests. Another session's grants are never touched.
+- **Not on turns or restarts.** Ordinary turn boundaries (`agent_end`), compaction, gateway shutdown and restart release nothing.
+- **Long-lived sessions.** A session the runtime never ends keeps a grant only until the grant's deadline, which the owner's rule bounds. The agent should call `pirlo_release_access` as soon as it is done.
+- **Missed events.** If a release call fails, the grant still expires at its deadline.
+
+**What is trusted.** The plugin is trusted to report which of its agents is calling ([D47](../docs/decisions.md)). A compromised gateway could act as any of its own agents within the owner's rules. It cannot act as another gateway's agents, set rules or decide requests.
+
 ## What remains unproven
 
 The [isolated lab](../tests/vm/README.md) tests the OpenClaw process in a separate guest. The [earlier combined run](https://github.com/SopasGu/Pirlo/actions/runs/50100830219) used one hosted VM. OpenClaw reported that its systemd agent execution isolation was unavailable. The fixed camera programs ran inside real OpenShell sandboxes. The OpenClaw process ran under its own Linux account on the same host as Pirlo.
