@@ -96,10 +96,17 @@ def restart(work, cleanup, controller=None):
                  PIRLO_STATUS_TOKEN=drive.TOKENS["status"])
 
 
-def openshell_log(sandbox):
-    run = subprocess.run(["openshell", "logs", sandbox, "-n", "2000", "--source", "all"],
-                         capture_output=True, text=True, timeout=60)
-    return run.stdout + run.stderr
+def openshell_log(sandbox, routes, seconds=30):
+    """OpenShell's decision log for one sandbox, once it names every expected route."""
+    deadline = time.monotonic() + seconds
+    while True:
+        run = subprocess.run(["openshell", "logs", sandbox, "-n", "2000", "--source", "all"],
+                             capture_output=True, text=True, timeout=60)
+        log = run.stdout + run.stderr
+        # Decision entries can arrive a few seconds after the request.
+        if all(classify(log, m, p) != "absent" for m, p in routes) or time.monotonic() > deadline:
+            return log
+        time.sleep(2)
 
 
 def sanitize(line, key):
@@ -174,7 +181,11 @@ def gate(work, server, status, front, key):
         door, monitor = until(door, ["active"]), until(monitor, ["active"])
         door_lines, door_ledger = execute(door, "front", server)
         monitor_lines, monitor_ledger = execute(monitor, "status", server)
-        logs = {"front": openshell_log(door["sandbox"]), "status": openshell_log(monitor["sandbox"])}
+        tried = {role: [(m, "" if p == "/" else p) for _, m, p, _ in (line.split() for line in lines
+                                                                       if line.startswith("attempt "))]
+                 for role, lines in (("front", door_lines), ("status", monitor_lines))}
+        logs = {"front": openshell_log(door["sandbox"], tried["front"] + front),
+                "status": openshell_log(monitor["sandbox"], tried["status"] + status)}
         api(f"grants/{door['id']}/revoke", {}, OWNER)
         assert until(door, ["closed"])["reason"] == "revoked"
         assert_removed(door)
@@ -282,14 +293,10 @@ def gate(work, server, status, front, key):
             states.setdefault(row["grant_id"], []).append(row["state"])
         assert states[door["id"]] == ["requested", "approved", "provisioning", "active", "executed",
                                       "closing", "closed"], states[door["id"]]
-        if all(agree for agree, _ in agreements):
-            result("Evidence agreement", "pass",
-                   "For both workers, Pirlo's approved routes, OpenShell's allow and deny log entries, the mock's "
-                   "authenticated requests and the agent's own output agreed.")
-        else:
-            result("Evidence agreement", "partial",
-                   "Pirlo's records, the mock ledger and the agent's output agreed for both workers. OpenShell's "
-                   "log did not name every route with a clear allow or deny; see the evidence lines above.")
+        assert all(agree for agree, _ in agreements), "OpenShell's decisions differ from the other records"
+        result("Evidence agreement", "pass",
+               "For both workers, Pirlo's approved routes, OpenShell's allow and deny decisions, the mock's "
+               "authenticated requests and the agent's own output agreed route by route.")
         stop(controller)
 
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
