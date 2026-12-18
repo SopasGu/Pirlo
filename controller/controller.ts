@@ -60,15 +60,14 @@ export class Controller {
   }
 
   // The Vault exists once any service has a vault section, including one the owner registers later.
-  enableVault() {
-    this.vault ??= new Vault(this.store, this.runtime, () => this.now(), () => this.store.all(), item => {
+  enableVault(): Vault {
+    return this.vault ??= new Vault(this.store, this.runtime, () => this.now(), () => this.store.all(), item => {
       for (const g of this.store.all())
         if (["approved", "provisioning", "active"].includes(g.state) && g.scope.credential?.item === item)
           this.close(g.id, "credential_changed")
       // A removed item takes the owner's rules for it along.
       if (!this.store.vaultItems().some(i => i.id === item)) this.agents?.dropResource(item)
     })
-    return this.vault
   }
 
   // Whether the owner's rules still allow this grant. Every step that could use access asks again.

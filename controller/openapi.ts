@@ -178,7 +178,7 @@ function document(text: unknown) {
 }
 
 // Parameters that apply to one operation: the path item's, overridden by the operation's own.
-function parameters(doc: Json, item: Json, op: Json) {
+function parameters(doc: Json, item: Json, op: Json): { blocked?: string, merged?: Json[] } {
   const merged = new Map<string, Json>()
   for (const list of [own(item, "parameters"), own(op, "parameters")]) {
     if (list === undefined) continue

@@ -167,9 +167,8 @@ test("a description cannot choose the profile, credential, binary, image or poli
   assert.equal(service.binary, TRUSTED.binary)
   assert.ok(!result.source.includes("/bin/sh") && !result.source.includes("pirlo-protect"))
   // Only an apiKey in the trusted header is accepted: a bearer-only description imports nothing.
-  const bearer = spec()
-  bearer.security = [{ bearer: [] }]
-  assert.equal(preview(text(bearer)).candidates.filter(c => !c.blocked && c.key !== "GET /open").length, 0)
+  const bearer = { ...spec(), security: [{ bearer: [] }] }
+  assert.equal(preview(stringify(bearer)).candidates.filter(c => !c.blocked && c.key !== "GET /open").length, 0)
   const other = spec()
   ;(other.components.securitySchemes.key as Record<string, unknown>).name = "Authorization"
   assert.equal(preview(text(other)).auth.supported, false)

@@ -99,6 +99,11 @@ export function unbound(p: Policy): Policy {
 
 // PIRLO_SERVICES lists service files separated by commas. PIRLO_SERVICE names one. Read once at startup.
 function files(): Array<string | URL> {
+  if (process.env.PIRLO_CATALOG_ONLY === "1") {
+    if (process.env.PIRLO_SERVICE || process.env.PIRLO_SERVICES || process.env.PIRLO_PAIRED !== "1")
+      throw new Error("Catalog-only startup needs paired mode and no configured service files")
+    return []
+  }
   const list = process.env.PIRLO_SERVICES?.split(",").map(s => s.trim()).filter(Boolean)
   if (list?.length) return list
   return [process.env.PIRLO_SERVICE ?? new URL("../services/protect-mock/operations.yaml", import.meta.url)]

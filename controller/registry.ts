@@ -99,7 +99,10 @@ export class Registry {
     const natives = NATIVE.map(entry => {
       const { service, profile, revision } = shipped(this.root, entry)
       const saved = this.records().find(r => r.kind === "native" && r.entry === entry)
-      const state = saved ? "registered" : services.some(s => s.id === service.provider) ? "configured" : "available"
+      // "configured": this same service was loaded at startup. "in_use": another service has its name.
+      const other = services.find(s => s.id === service.provider)
+      const state = saved ? "registered" : !other ? "available"
+        : JSON.stringify(other.spec) === JSON.stringify(service) ? "configured" : "in_use"
       return {
         entry, id: service.provider, title: service.title, revision, state,
         // A newer shipped file is offered, never applied: remove and add again to take it.
