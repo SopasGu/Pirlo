@@ -10,6 +10,32 @@ from agents_lab import ROOT, Gateway, call, rule, start, tested, tls, wait_owner
 FIXTURE = ROOT / "tests/mcp"
 
 
+# A trusted test-only control. Run before granting code to any worker. The synthetic
+# server records both tool name and arguments. Only the operator has CLI access.
+CONTROL = """
+import http.client, json, os
+for name in ("delete_camera", "move_camera"):
+    c = http.client.HTTPSConnection("host.openshell.internal", 18773, timeout=8)
+    body = {"jsonrpc":"2.0", "id":42, "method":"tools/call",
+            "params":{"name":name, "arguments":{"camera":"backyard","preset":4}}}
+    headers = {"Content-Type":"application/json", "Accept":"application/json, text/event-stream",
+               "MCP-Protocol-Version":"2025-11-25", "X-API-Key":os.environ["PIRLO_MCP_KEY"]}
+    c.request("POST", "/mcp", json.dumps(body).encode(), headers)
+    print(c.getresponse().status)
+    c.close()
+"""
+
+
+def native_control(grant, server):
+    out = subprocess.check_output(["openshell", "sandbox", "exec", "-n", grant["sandbox"], "--no-login-shell",
+                                   "--", grant["scope"]["binary"], "-I", "-c", CONTROL], timeout=30, text=True)
+    assert out.split() == ["403", "200"], "Unexpected MCP native policy decision"
+    assert server.calls == [dict(name="move_camera", arguments=dict(camera="backyard", preset=4))]
+    print("OpenShell-only synthetic control: other tool 403, permitted tool with different arguments 200")
+    server.calls.clear()
+    server.ledger.clear()
+
+
 class Server(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -75,6 +101,7 @@ def run(work):
                 if line.startswith(("Effective policy", "OpenShell failed")):
                     print(line[:120])
             raise
+        native_control(grant, server)
         path = f"grants/{grant['id']}/execute"
         headers = gw.headers("observer", session)
         valid = dict(camera="front_door", preset=1)
@@ -82,7 +109,7 @@ def run(work):
             call(path, dict(arguments=bad), token, 403, headers)
         call(path, dict(code="print(1)"), token, 400, headers)
         call(path, dict(arguments=valid, tool="delete_camera"), token, 400, headers)
-        assert len(server.ledger) == 3
+        assert not server.ledger
         result = call(path, dict(arguments=valid), token, 200, headers)
         assert result["exit"] == 0 and "moved" in result["output"], (result, server.ledger)
         server.changed = True
