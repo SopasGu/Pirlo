@@ -405,7 +405,9 @@ function render() {
 }
 
 function updateDuration(select) {
-  select.closest(".terms").querySelector(".duration span").textContent = duration(Number(select.value))
+  // Only a grant's terms show a duration; the Vault form has its own selects.
+  const shown = select.closest(".terms")?.querySelector(".duration span")
+  if (shown) shown.textContent = duration(Number(select.value))
 }
 
 main.addEventListener("change", event => {
