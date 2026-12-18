@@ -302,8 +302,10 @@ def run(work, server, key, front):
         # The shipped Protect adapter: a private IPv4 destination on 443, pinned with allowed_ips.
         lan = lan_receiver(work, key)
         cleanup.callback(lan.shutdown)
-        # The mock's profile shares the id pirlo-protect; replace it with the shipped one.
-        cli("profile", "update", "pirlo-protect", "-f", str(ROOT / "services/protect/profile.yaml"))
+        # The mock's profile shares the id pirlo-protect and no provider uses it any more:
+        # delete it and register the shipped one.
+        cli("profile", "delete", "pirlo-protect")
+        cli("profile", "import", "-f", str(ROOT / "services/protect/profile.yaml"))
         shipped = subprocess.check_output(["openshell", "profile", "describe", "pirlo-protect"], text=True, timeout=30)
         assert "UniFi Protect" in shipped and "mock" not in shipped.lower(), "the shipped Protect profile is not in place"
         stop = start(work, cleanup, "protect", log)
