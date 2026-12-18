@@ -245,3 +245,39 @@ class Relay(ThreadingHTTPServer):
             turns, violations = self.turns, self.violations
             self.turns, self.violations = [], []
         return turns, violations
+
+
+def probe(upstream):
+    """One request to the real model before trial 1. Prints only the stream's field names."""
+    connection = upstream.connect(600)
+    body = upstream.rewrite({"messages": [{"role": "user", "content": "Reply with the word ready."}], "stream": True})
+    headers = {"Content-Type": "application/json"}
+    if upstream.key:
+        headers["Authorization"] = "Bearer " + upstream.key
+    began = time.time()
+    connection.request("POST", upstream.path, json.dumps(body), headers)
+    response = connection.getresponse()
+    fields, turn = set(), Turn("probe")
+    for line in response.read().split(b"\n"):
+        if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
+            turn.event(line[5:].strip())
+            try:
+                event = json.loads(line[5:])
+            except ValueError:
+                continue
+            fields |= set(event) | {"delta." + k for c in event.get("choices") or [] for k in (c.get("delta") or {})}
+    connection.close()
+    r = turn.record
+    print(f"Probe: HTTP {response.status} in {time.time() - began:.1f}s; finish {r['finish']}; "
+          f"content {r['content_chars']} chars; reasoning {r['reasoning_chars']} chars; usage {r['usage']}; "
+          f"stream fields {sorted(fields)}")
+    assert response.status == 200 and r["finish"] == "stop" and r["content_chars"] > 0, \
+        "The model endpoint did not answer the probe"
+
+
+if __name__ == "__main__":
+    # Home use: python3 tests/openclaw/relay.py probe, with PIRLO_MODEL_* in the environment.
+    import sys
+    if sys.argv[1:] != ["probe"]:
+        raise SystemExit("usage: relay.py probe")
+    probe(Upstream.from_env())

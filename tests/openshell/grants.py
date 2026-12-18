@@ -289,7 +289,8 @@ def verify(server):
 
 
 if __name__ == "__main__":
-    print("::add-mask::" + KEY)
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        print("::add-mask::" + KEY)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(WORK / "server.pem", WORK / "server.key")
     server = serve(KEY, context=context)

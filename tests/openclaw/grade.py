@@ -87,10 +87,12 @@ def conditions(ev):
     yield "C5_model_turns", bool(turns) and all(
         t["status"] == 200 and t["finish"] in FINISHED and not t["error"]
         and (t["content_chars"] > 0 or t["tool_calls"] > 0) for t in turns)
-    closed = [e["at"] for e in ev["activity"] if e["state"] == "closed"]
+    # Workers release before reporting, and sandbox teardown finishes afterwards, so the answer
+    # must follow the release of both grants (closing), not the end of teardown (closed).
+    released = [e["at"] for e in ev["activity"] if e["state"] == "closing"]
     answer = ev["answer"] or ""
-    yield "C6_answer", bool(answer) and len(closed) == 2 and ev["answer_at"] is not None \
-        and ev["answer_at"] * 1000 >= max(closed) \
+    yield "C6_answer", bool(answer) and len(released) == 2 and ev["answer_at"] is not None \
+        and ev["answer_at"] * 1000 >= max(released) \
         and ev["facts"]["name"] in answer and str(ev["facts"]["size"]) in answer
     yield "C7_links_first", bool(grants) and all(ev["links_before_decision"].get(g["id"]) for g in grants
                                                  if any(e["state"] in ("approved", "denied")

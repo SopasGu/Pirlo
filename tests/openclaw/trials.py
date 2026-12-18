@@ -25,7 +25,7 @@ from drive import AGENT_ENV, BIN, GATEWAY_TOKEN, HOME, TOKENS, TWO_RUNNER, VM, a
 from drive import config as lab_config
 from grade import grade, passes
 from protect_mock import CAMERA_ID, reset, view
-from relay import Relay, Upstream
+from relay import Relay, Upstream, probe
 from standin import StandIn
 
 QUESTION = ("Are my cameras online? Give me each camera's name and state. "
@@ -239,30 +239,11 @@ def row(ev, outcome, reason):
             "grant_seconds": grant_seconds, "denied_requests": blocked}
 
 
-def probe(upstream):
-    """One request to the real model before trial 1. Prints only the stream's field names."""
-    connection = upstream.connect(600)
-    body = upstream.rewrite({"messages": [{"role": "user", "content": "Reply with the word ready."}], "stream": True})
-    headers = {"Content-Type": "application/json"}
-    if upstream.key:
-        headers["Authorization"] = "Bearer " + upstream.key
-    began = time.time()
-    connection.request("POST", upstream.path, json.dumps(body), headers)
-    response = connection.getresponse()
-    fields = set()
-    for line in response.read().split(b"\n"):
-        if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
-            event = json.loads(line[5:])
-            fields |= set(event) | {"delta." + k for c in event.get("choices") or [] for k in (c.get("delta") or {})}
-    connection.close()
-    print(f"Probe: HTTP {response.status} in {time.time() - began:.1f}s; stream fields: {sorted(fields)}")
-    assert response.status == 200, "The model endpoint did not answer the probe"
-
-
 def run(work, server, key):
     """The lab's one-time setup, then the series. Called by tests/openshell/grants.py."""
-    for value in [OWNER, GATEWAY_TOKEN, key, *TOKENS.values()]:
-        print("::add-mask::" + value)
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        for value in [OWNER, GATEWAY_TOKEN, key, *TOKENS.values()]:
+            print("::add-mask::" + value)
     Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]).chmod(0o700)
     with ExitStack() as cleanup:
         for role, token in TOKENS.items():
@@ -299,7 +280,12 @@ def series(work, server, key):
     elif mode == "live":
         plan = ["live"] * int(spec)
         stand_in = None
-        upstream = Upstream.from_env()
+        # The home wrapper hands model settings over in a private file, never in the environment
+        # that Pirlo, OpenShell or OpenClaw inherit.
+        settings = Path(os.environ["PIRLO_MODEL_FILE"])
+        assert settings.stat().st_mode & 0o077 == 0, "The model settings file must be private"
+        upstream = Upstream.from_env(json.loads(settings.read_text()))
+        assert not [k for k in os.environ if k.startswith("PIRLO_MODEL_") and k != "PIRLO_MODEL_FILE"]
         limit = int(os.environ.get("PIRLO_TRIAL_LIMIT", "900"))
         probe(upstream)
     else:
