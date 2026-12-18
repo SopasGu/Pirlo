@@ -68,7 +68,13 @@ def run(work):
         rule(agent, item["id"], op, "auto", seconds=120, hours=1)
         session = secrets.token_hex(32)
         grant = gw.request("observer", session, item["id"], op)
-        gw.wait("observer", session, grant)
+        try:
+            gw.wait("observer", session, grant)
+        except Exception:
+            for line in log.read_text().splitlines():
+                if line.startswith(("Effective policy", "OpenShell failed")):
+                    print(line[:120])
+            raise
         path = f"grants/{grant['id']}/execute"
         headers = gw.headers("observer", session)
         valid = dict(camera="front_door", preset=1)
