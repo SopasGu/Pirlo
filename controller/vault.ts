@@ -40,11 +40,18 @@ export class Vault {
   leftovers = new Set<string>()
   job?: Promise<void>
 
-  constructor(store: Store, runtime: Runtime, now: () => number, grants: () => Grant[]) {
+  // Closes every live grant on an item once OpenShell no longer matches it.
+  private changed: (item: string) => void
+  private checked = 0
+  private checking = false
+
+  constructor(store: Store, runtime: Runtime, now: () => number, grants: () => Grant[],
+              changed: (item: string) => void = () => {}) {
     this.store = store
     this.runtime = runtime
     this.now = now
     this.grants = grants
+    this.changed = changed
   }
 
   item() {
@@ -65,6 +72,13 @@ export class Vault {
   binding(): Binding {
     const item = this.item()
     if (!item || item.mismatch || ["add", "rotate", "remove"].includes(this.busy ?? "")) throw new Failure(409)
+    // The saved destination must still satisfy the adapter this controller runs with.
+    try {
+      if (item.adapter !== config.profile) throw new Error("Adapter changed")
+      this.destination({ host: item.host, port: item.port, fields: item.fields })
+    } catch {
+      throw new Failure(409)
+    }
     return { host: item.host, port: item.port, fields: item.fields, item: item.id, revision: item.revision }
   }
 
@@ -87,8 +101,9 @@ export class Vault {
 
   private mark(item: VaultItem, result: string) {
     const current = this.item()
-    if (current?.id !== item.id || current.mismatch) return
-    this.store.vault(item.id, { ...current, mismatch: true, updated: this.now() }, this.now(), "blocked", result)
+    if (current?.id === item.id && !current.mismatch)
+      this.store.vault(item.id, { ...current, mismatch: true, updated: this.now() }, this.now(), "blocked", result)
+    this.changed(item.id)
   }
 
   private claim(kind: NonNullable<Vault["busy"]>, item?: VaultItem) {
@@ -124,7 +139,7 @@ export class Vault {
     const record = await this.observed()
     if (!record || record.type !== config.profile || record.keys.length !== 1 || record.keys[0] !== config.variable)
       throw new Error("Unexpected provider")
-    return fingerprint(record)
+    return { openshell: fingerprint(record), providerId: record.id }
   }
 
   async add(data: unknown) {
@@ -137,18 +152,29 @@ export class Vault {
       // A provider Pirlo did not create is never adopted.
       if (await this.observed()) throw new Failure(409)
       const id = randomUUID()
+      const at = this.now()
+      // Saved, blocked, before OpenShell is touched: a crash part way leaves an item the owner can remove.
+      const pending: VaultItem = { id, adapter: config.profile, provider: config.provider, ...destination,
+        revision: randomUUID(), created: at, updated: at, openshell: "", mismatch: true }
+      this.store.vault(id, pending, at, "adding", "pending")
+      let created = false
       try {
         await this.runtime.storeCredential!(config.provider, key, false)
-        const openshell = await this.recorded()
-        const at = this.now()
-        const item = { id, adapter: config.profile, provider: config.provider, ...destination,
-          revision: randomUUID(), created: at, updated: at, openshell }
-        this.store.vault(id, item, at, "added", "ok")
+        created = true
+        const item = { ...pending, ...await this.recorded(), mismatch: undefined, updated: this.now() }
+        this.store.vault(id, item, this.now(), "added", "ok")
         return this.public(item)
       } catch {
-        // Leave nothing behind that a later add could mistake for this one.
-        await this.runtime.deleteCredential!(config.provider).catch(() => {})
-        this.store.vault(id, undefined, this.now(), "add_failed", "openshell_error")
+        // Delete only a provider this call created and confirm it is gone. Otherwise keep the
+        // blocked item, so the owner sees it and can remove it.
+        try {
+          if (!created) throw new Error("Creation not confirmed")
+          await this.runtime.deleteCredential!(config.provider)
+          if (await this.observed()) throw new Error("Provider still present")
+          this.store.vault(id, undefined, this.now(), "add_failed", "openshell_error")
+        } catch {
+          this.store.vault(id, { ...pending, updated: this.now() }, this.now(), "add_failed", "cleanup_needed")
+        }
         throw new Failure(502)
       }
     } finally {
@@ -164,10 +190,17 @@ export class Vault {
     this.claim("rotate", item)
     try {
       this.invalidate(item)
+      // Rotation writes only to the provider Pirlo created. Anything else must be removed first.
+      const before = await this.observed().catch(() => undefined)
+      if (!before || !item.providerId || before.id !== item.providerId) {
+        this.mark(item, "foreign_provider")
+        throw new Failure(409)
+      }
       try {
         await this.runtime.storeCredential!(config.provider, key, true)
-        const openshell = await this.recorded()
-        const next = { ...item, revision: randomUUID(), updated: this.now(), openshell, mismatch: undefined, test: undefined }
+        const after = await this.recorded()
+        if (after.providerId !== item.providerId) throw new Error("Provider replaced")
+        const next = { ...item, ...after, revision: randomUUID(), updated: this.now(), mismatch: undefined, test: undefined }
         this.store.vault(id, next, this.now(), "rotated", "ok")
         return this.public(next)
       } catch {
@@ -208,21 +241,27 @@ export class Vault {
     this.claim("test", item)
     const name = "pirlo-" + digest(randomUUID()).slice(0, 13)
     this.job = (async () => {
-      let result: string
+      let result = "setup_failed"
       try {
-        await this.check()
-        result = await this.runtime.probe!(this.binding(), name)
-      } catch (error) {
-        result = error instanceof Error && error.message === "Credential changed" ? "changed_outside_pirlo"
-          : error instanceof Error && error.name === "CleanupUnconfirmed" ? "cleanup_unconfirmed" : "setup_failed"
+        try {
+          await this.check()
+          result = await this.runtime.probe!(this.binding(), name)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : ""
+          result = ["Credential changed", "Credential unavailable"].includes(message) ? "changed_outside_pirlo"
+            : error instanceof Error && error.name === "CleanupUnconfirmed" ? "cleanup_unconfirmed" : "setup_failed"
+        }
+        const current = this.item()
+        if (current?.id === id)
+          this.store.vault(id, { ...current, test: { at: this.now(), result } }, this.now(), "tested", result)
+      } catch {
+        // A failed history write must not crash the controller. The busy state still clears below.
+      } finally {
+        if (result === "cleanup_unconfirmed") {
+          this.leftovers.add(name)
+          this.busy = "cleanup"
+        } else this.busy = undefined
       }
-      const current = this.item()
-      if (current?.id === id)
-        this.store.vault(id, { ...current, test: { at: this.now(), result } }, this.now(), "tested", result)
-      if (result === "cleanup_unconfirmed") {
-        this.leftovers.add(name)
-        this.busy = "cleanup"
-      } else this.busy = undefined
     })()
     return { testing: id }
   }
@@ -231,6 +270,14 @@ export class Vault {
   private ticking = false
 
   async tick() {
+    // While a grant on the key is live, compare OpenShell with the saved record every 15 seconds.
+    const item = this.item()
+    if (item && !item.mismatch && !this.checking && this.now() - this.checked >= 15_000
+        && this.grants().some(g => live.includes(g.state) && g.scope.credential?.item === item.id)) {
+      this.checking = true
+      this.checked = this.now()
+      this.reconcile().finally(() => { this.checking = false })
+    }
     if (this.busy !== "cleanup" || this.ticking) return
     this.ticking = true
     try {

@@ -267,9 +267,10 @@ const outcomes = {
   unreachable: "Unreachable", tls: "Certificate not trusted", unexpected_status: "Unexpected reply",
   setup_failed: "Test could not run", cleanup_unconfirmed: "Test cleanup unconfirmed",
   changed_outside_pirlo: "Changed outside Pirlo", rotate_failed: "Rotation unconfirmed", remove_failed: "Removal unconfirmed",
-  openshell_error: "OpenShell refused",
+  openshell_error: "OpenShell refused", pending: "In progress", cleanup_needed: "Key may still be in OpenShell",
+  foreign_provider: "Provider replaced outside Pirlo",
 }
-const actions = { added: "Added", rotated: "Key rotated", removed: "Removed", tested: "Tested", blocked: "Blocked", add_failed: "Add failed" }
+const actions = { adding: "Adding", added: "Added", rotated: "Key rotated", removed: "Removed", tested: "Tested", blocked: "Blocked", add_failed: "Add failed" }
 
 function vaultItem(v, item) {
   const fields = Object.entries(v.adapter.fields)
@@ -277,7 +278,7 @@ function vaultItem(v, item) {
   const working = v.busy && v.busy !== "cleanup"
   return `<article class="panel" id="vault-${item.id}"${working ? ' aria-busy="true"' : ""}><span class="eyebrow">OpenShell provider · ${escapeText(item.provider)}</span>
     <h2>${escapeText(v.adapter.title)}</h2>
-    ${item.mismatch ? `<p class="warn">OpenShell no longer matches what Pirlo saved. New access is blocked. Rotate the key or remove it.</p>` : ""}
+    ${item.mismatch ? `<p class="warn">OpenShell no longer matches what Pirlo saved. New access is blocked. Rotate the key or remove it. If Pirlo refuses the rotation, remove the item and add the key again.</p>` : ""}
     ${v.busy === "cleanup" ? `<p class="warn">A test sandbox is still being removed. Changes wait until it is gone.</p>` : ""}
     <dl><dt>Destination</dt><dd>${escapeText(item.host)}:${item.port}</dd>
     ${fields.map(([name, f]) => `<dt>${escapeText(f.title)}</dt><dd>${escapeText(item.fields[name])}</dd>`).join("")}

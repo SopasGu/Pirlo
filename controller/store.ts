@@ -25,6 +25,8 @@ export interface VaultItem {
   revision: string, created: number, updated: number, test?: { at: number, result: string },
   // Digest of OpenShell's provider id, type, key names and resource version when Pirlo last wrote it.
   openshell: string,
+  // OpenShell's id for the provider Pirlo created. A provider with another id is never adopted.
+  providerId?: string,
   // Set when OpenShell no longer matches, or a change failed part way. New grants are refused.
   mismatch?: boolean,
 }

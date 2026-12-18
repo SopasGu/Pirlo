@@ -19,7 +19,9 @@ const item = { host: "192.168.1.20", port: 443, fields: { camera, preset: "1" } 
 
 class Lab implements Runtime {
   live = new Map<string, string>()
-  providers = new Map<string, { key: string, version: number, type: string }>()
+  providers = new Map<string, { key: string, version: number, type: string, id?: string }>()
+  ids = 0
+  failDelete = 0
   probes: Array<{ binding: Binding, name: string }> = []
   probeResult = "ok"
   holdProbe?: Promise<void>
@@ -46,14 +48,16 @@ class Lab implements Runtime {
   }
   async credential(provider: string) {
     const p = this.providers.get(provider)
-    return p && { id: "id-" + provider, type: p.type, keys: ["PROTECT_API_KEY"], version: p.version }
+    return p && { id: p.id ?? "planted-" + provider, type: p.type, keys: ["PROTECT_API_KEY"], version: p.version }
   }
   async storeCredential(provider: string, key: string, update: boolean) {
     const current = this.providers.get(provider)
     if (update !== !!current) throw new Error("OpenShell refused")
-    this.providers.set(provider, { key, version: (current?.version ?? 0) + 1, type: "pirlo-protect" })
+    this.providers.set(provider, { key, version: (current?.version ?? 0) + 1, type: "pirlo-protect",
+      id: current?.id ?? "id-" + ++this.ids })
   }
   async deleteCredential(provider: string) {
+    if (this.failDelete > 0 && this.failDelete--) throw new Error("Gateway offline")
     this.providers.delete(provider)
   }
   async probe(binding: Binding, name: string) {
@@ -99,7 +103,7 @@ test("adding checks the destination, fields and key, and keeps only metadata", a
   assert.ok(!JSON.stringify(added).includes(KEY) && !("openshell" in added))
   assert.ok(!dump(store).includes(KEY))
   assert.ok(!JSON.stringify(vault.view()).includes(KEY))
-  assert.deepEqual(vault.view().events.map(e => [e.action, e.result]), [["added", "ok"]])
+  assert.deepEqual(vault.view().events.map(e => [e.action, e.result]), [["adding", "pending"], ["added", "ok"]])
   await assert.rejects(vault.add({ ...item, key: NEXT }), rejected(409))
   assert.equal(runtime.providers.get("camera")?.key, KEY)
 })
@@ -159,7 +163,7 @@ test("rotate and remove wait for every grant to close, and stale requests are cl
   assert.equal(c.status(pending.id).reason, "credential_changed")
   assert.throws(() => request("after"), rejected(409))
   assert.deepEqual(vault.view().items, [])
-  assert.deepEqual(vault.view().events.map(e => e.action), ["added", "rotated", "removed"])
+  assert.deepEqual(vault.view().events.map(e => e.action), ["adding", "added", "rotated", "removed"])
 })
 
 test("a change made outside Pirlo closes grants and blocks new ones until the owner rotates", async () => {
@@ -220,4 +224,73 @@ test("a test request runs through OpenShell and blocks changes until its sandbox
   await vault.tick()
   assert.equal(vault.busy, undefined)
   await vault.remove(added.id, {})
+})
+
+test("a failed add never strands a key out of the owner's sight", async () => {
+  const { c, runtime, store } = fixture()
+  const vault = c.vault!
+  // OpenShell stored the key, then could not be read back or cleaned up.
+  runtime.failDelete = 1
+  const original = runtime.credential.bind(runtime)
+  let reads = 0
+  runtime.credential = async (provider: string) => {
+    // The first read is the "never adopt" check. The second reads back the new provider.
+    if (++reads === 2) throw new Error("Gateway offline")
+    return original(provider)
+  }
+  await assert.rejects(vault.add({ ...item, key: KEY }), rejected(502))
+  const [left] = vault.view().items
+  assert.equal(left.mismatch, true)
+  assert.equal(vault.view().events.at(-1)?.result, "cleanup_needed")
+  assert.ok(!dump(store).includes(KEY))
+  assert.throws(() => c.binding(), rejected(409))
+  await assert.rejects(vault.rotate(left.id, { key: NEXT }), rejected(409))
+  await vault.remove(left.id, {})
+  assert.equal(runtime.providers.size, 0)
+  assert.deepEqual(vault.view().items, [])
+
+  runtime.credential = original
+  const added = await vault.add({ ...item, key: KEY })
+  assert.equal(added.mismatch, undefined)
+})
+
+test("rotation never adopts a provider that someone else recreated", async () => {
+  const { c, runtime } = fixture()
+  const vault = c.vault!
+  const added = await vault.add({ ...item, key: KEY })
+  runtime.providers.set("camera", { key: PLANTED, version: 1, type: "pirlo-protect", id: "someone-else" })
+  await assert.rejects(vault.rotate(added.id, { key: NEXT }), rejected(409))
+  assert.equal(runtime.providers.get("camera")?.key, PLANTED)
+  assert.equal(vault.view().items[0].mismatch, true)
+  assert.equal(vault.view().events.at(-1)?.result, "foreign_provider")
+  await vault.remove(added.id, {})
+  assert.equal(runtime.providers.size, 0)
+})
+
+test("an outside change closes live grants without waiting for the worker", async () => {
+  const { c, runtime, request, advance } = fixture()
+  await c.vault!.add({ ...item, key: KEY })
+  const g = request("one")
+  c.decide(g.id, { decision: "approve", revision: g.revision })
+  await c.idle()
+  assert.equal(c.status(g.id).state, "active")
+  runtime.providers.get("camera")!.version++
+  advance(15_000)
+  await c.vault!.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  await c.idle()
+  assert.equal(c.status(g.id).reason, "credential_changed")
+  assert.equal(c.status(g.id).state, "closed")
+})
+
+test("a saved destination that no longer fits the adapter is refused", async () => {
+  const { c, store, request } = fixture()
+  const added = await c.vault!.add({ ...item, key: KEY })
+  const saved = store.vaultItems()[0]
+  store.vault(added.id, { ...saved, host: "host.openshell.internal" }, 2000, "edited", "test")
+  assert.throws(() => request("one"), rejected(409))
+  store.vault(added.id, { ...saved, adapter: "pirlo-other" }, 2000, "edited", "test")
+  assert.throws(() => request("two"), rejected(409))
+  store.vault(added.id, saved, 2000, "edited", "test")
+  assert.ok(request("three"))
 })

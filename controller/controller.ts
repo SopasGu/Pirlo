@@ -49,7 +49,11 @@ export class Controller {
     this.store = store
     this.runtime = runtime
     this.now = now
-    if (config.vault) this.vault = new Vault(store, runtime, () => this.now(), () => store.all())
+    if (config.vault) this.vault = new Vault(store, runtime, () => this.now(), () => store.all(), item => {
+      for (const g of store.all())
+        if (["approved", "provisioning", "active"].includes(g.state) && g.scope.credential?.item === item)
+          this.close(g.id, "credential_changed")
+    })
   }
 
   // The destination every new or approved grant must match.
