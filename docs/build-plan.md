@@ -90,7 +90,7 @@ Move to home hardware only after a clean remote run demonstrates all of the foll
 
 ## Stage 6 — Validate staged hardware
 
-Use the isolated two-VM demo layout in D6. Keep existing automation and production agent configuration separate. Repeat S0 for the target hosts and verify owner identity with S0.3. Use a dedicated Protect account and staged views. Repeat the relevant S2 checks, confirm the preset mapping and settling delay, and verify an off-target frame yields an inconclusive result. Run S5 and S6, including ten real-model trials with at least nine clean completions. Record actual results separately from the mock report.
+Use the isolated two-VM demo layout in D6. Keep existing automation and production agent configuration separate. Repeat S0 for the target hosts and verify owner identity with S0.3. Use a dedicated Protect account and staged views. Repeat the relevant S2 checks, confirm the preset mapping and settling delay, and verify an off-target frame yields an inconclusive result. Run S5 and S6, including ten real-model trials with at least nine clean completions. The [real-model trial plan](real-model-plan.md) covers S6.2. Record actual results separately from the mock report.
 
 ## Stage 7 — Package the demonstration
 

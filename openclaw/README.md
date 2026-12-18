@@ -54,8 +54,12 @@ Paired mode replaces the two fixed lab roles. Every agent the gateway has config
 
 **What is trusted.** The plugin is trusted to report which of its agents is calling ([D47](../docs/decisions.md)). A compromised gateway could act as any of its own agents within the owner's rules. It cannot act as another gateway's agents, set rules or decide requests.
 
+## Real-model trials
+
+On the owner's resident local model (Qwen4-35B-A3B, low thinking), the full parent and two-worker flow ran ten times against the camera mock in the two-machine home layout. Nine runs were clean, and none had a security failure. One gave an answer that failed the answer check. See the [result](../docs/real-model-plan.md#result). The scripted lab runs remain separate evidence: their model turns come from a script.
+
 ## What remains unproven
 
 The [isolated lab](../tests/vm/README.md) tests the OpenClaw process in a separate guest. The [earlier combined run](https://github.com/SopasGu/Pirlo/actions/runs/50100830219) used one hosted VM. OpenClaw reported that its systemd agent execution isolation was unavailable. The fixed camera programs ran inside real OpenShell sandboxes. The OpenClaw process ran under its own Linux account on the same host as Pirlo.
 
-Both client tokens are readable by the same OpenClaw process. The plugin and its session mapping are trusted. Compromise of that process could impersonate a worker. Pirlo still requires an owner decision for new access. The guest shares a hypervisor with the trusted control side. Production owner authentication, independent physical hosts, native execution tokens, real-model reliability, package detection and live UniFi compatibility remain untested. A timed grant can also outlive its deadline during a controller outage. Use synthetic credentials only.
+Both client tokens are readable by the same OpenClaw process. The plugin and its session mapping are trusted. Compromise of that process could impersonate a worker. Pirlo still requires an owner decision for new access. The guest shares a hypervisor with the trusted control side. Production owner authentication, independent physical hosts, native execution tokens, package detection and live UniFi compatibility remain untested. A timed grant can also outlive its deadline during a controller outage. Use synthetic credentials only.
