@@ -31,12 +31,13 @@ test("the second synthetic adapter adds, tests and grants through the same Vault
   await assert.rejects(c.vault!.add({ host: "10.0.0.5", port: 18769, fields: { site: "north" }, key: TOKEN }),
     (e: unknown) => e instanceof Failure && e.status === 400)
   const item = await c.vault!.add({ host: "host.openshell.internal", port: 18769, fields: { site: "north" }, key: TOKEN })
-  assert.deepEqual([...providers.keys()], ["status-api"])
+  assert.deepEqual([...providers.keys()], [item.provider])
+  assert.match(item.provider, /^status-api-[0-9a-f]{8}$/)
   c.vault!.test(item.id, {})
   await c.vault!.job
   assert.deepEqual(probes, ["host.openshell.internal:18769"])
   const g = c.request({ operation: "read", task: "t", agent: "a", purpose: "Read the site", seconds: 60 })
-  const endpoint = g.scope.policy.network_policies["status-api"].endpoints[0]
+  const endpoint = g.scope.policy.network_policies[item.provider].endpoints[0]
   assert.equal(endpoint.allowed_ips, undefined)
   assert.deepEqual(endpoint.rules, [{ allow: { method: "GET", path: "/status/v1/sites/north" } }])
 })

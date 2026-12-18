@@ -6,6 +6,7 @@ returns may contain a key.
 """
 import ipaddress
 import json
+import re
 import os
 import secrets
 import ssl
@@ -126,10 +127,10 @@ def sandboxes():
 def tested(item_id):
     api(f"vault/{item_id}/test", {})
     for _ in range(240):
-        view = api("vault")
-        if view["busy"] is None:
-            return view["items"][0]["test"]["result"]
-        assert view["busy"] == "test", view["busy"]
+        current = next(i for i in api("vault")["items"] if i["id"] == item_id)
+        if current["busy"] is None:
+            return current["test"]["result"]
+        assert current["busy"] == "test", current["busy"]
         time.sleep(0.5)
     raise TimeoutError("Vault test did not finish")
 
@@ -232,11 +233,13 @@ def run(work, server, key, front):
         api("vault", dict(camera, host="10.0.0.9", key=key), expected=400)
         api("vault", dict(camera, key=key), CLIENT, 403)
         api("vault", dict(camera, key=key), FRONT_TOKEN, 403, session_front)
-        assert "camera" not in providers()
+        assert not [n for n in providers() if n.startswith("camera")]
 
         # A wrong key is stored and injected as given: the receiver rejects it.
         item = api("vault", dict(camera, key=WRONG))
-        record = providers()["camera"]
+        # Each Vault item has its own provider, named after its service.
+        assert re.fullmatch(r"camera-[0-9a-f]{8}", item["provider"]), item["provider"]
+        record = providers()[item["provider"]]
         assert record["type"] == "pirlo-protect" and record["credential_keys"] == ["PROTECT_API_KEY"]
         assert tested(item["id"]) == "key_rejected"
         assert server.raw[-1][:3] == (*meta, False), server.raw[-1]
@@ -264,7 +267,7 @@ def run(work, server, key, front):
         # A change made outside Pirlo fails closed at the next activation.
         pending = api("grants", dict(task="drift", agent="front", purpose="x", operation="front", seconds=60),
                       FRONT_TOKEN, session=session_front)
-        subprocess.run(["openshell", "provider", "update", "camera", "--credential", "PROTECT_API_KEY"],
+        subprocess.run(["openshell", "provider", "update", item["provider"], "--credential", "PROTECT_API_KEY"],
                        env=dict(os.environ, PROTECT_API_KEY=WRONG), check=True, timeout=60, stdout=subprocess.DEVNULL)
         api(f"grants/{pending['id']}/decision", dict(revision=pending["revision"], decision="approve"))
         assert wait_closed(pending)["reason"] == "credential_changed"
@@ -279,7 +282,7 @@ def run(work, server, key, front):
         stop = start(work, cleanup, "protect-lab", log)
         assert api("vault")["items"][0].get("mismatch") is None
         api(f"vault/{item['id']}/remove", {})
-        assert "camera" not in providers()
+        assert item["provider"] not in providers()
         api("grants", dict(task="gone", agent="front", purpose="x", operation="front", seconds=60),
             FRONT_TOKEN, 409, session_front)
         stop()
@@ -291,9 +294,10 @@ def run(work, server, key, front):
                                env=dict(os.environ, PIRLO_OWNER=OWNER, VAULT_KEY=key, VAULT_WRONG=WRONG))
         if phone.returncode:
             view = api("vault")
-            print("Vault after the phone run:", view["busy"], [(e["action"], e["result"]) for e in view["events"]])
+            print("Vault after the phone run:", [i["busy"] for i in view["items"]],
+                  [(e["action"], e["result"]) for e in view["events"]])
             raise SystemExit("The phone Vault run failed")
-        assert "camera" not in providers()
+        assert not [n for n in providers() if n.startswith("camera")]
         history = [(e["action"], e["result"]) for e in api("vault")["events"]]
         assert ("tested", "key_rejected") in history and ("tested", "ok") in history and ("rotated", "ok") in history
         assert history[-1] == ("removed", "ok"), history
@@ -316,7 +320,7 @@ def run(work, server, key, front):
         assert tested(item["id"]) == "ok"
         assert lan.raw[-1][:3] == (*meta, True), lan.raw[-1]
         g = grant("front", "lan", FRONT_TOKEN, session_front)
-        endpoint = g["scope"]["policy"]["network_policies"]["camera"]["endpoints"][0]
+        endpoint = g["scope"]["policy"]["network_policies"][item["provider"]]["endpoints"][0]
         assert endpoint["host"] == LAN and endpoint["allowed_ips"] == [LAN + "/32"], endpoint
         lan.ledger.clear()
         root = "/proxy/protect/integration/v1/cameras"
@@ -328,7 +332,7 @@ def run(work, server, key, front):
         api(f"grants/{g['id']}/revoke", {})
         wait_closed(g)
         api(f"vault/{item['id']}/remove", {})
-        assert "camera" not in providers()
+        assert item["provider"] not in providers()
         stop()
         print("The Protect adapter reached a private IPv4 console on 443 through OpenShell, limited by allowed_ips")
 

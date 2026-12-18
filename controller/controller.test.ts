@@ -3,8 +3,10 @@ import { test } from "node:test"
 import { randomUUID } from "node:crypto"
 import { Controller, type Runtime } from "./controller.ts"
 import { Failure, Store, type Grant } from "./store.ts"
-import { policy, type Policy } from "./catalog.ts"
+import { services } from "./catalog.ts"
 import { matchesPolicy, providerRule } from "./openshell.ts"
+
+const policy = (operation: string) => services[0].policy(operation, services[0].fixed!)
 
 class Lab implements Runtime {
   live = new Map<string, string>()
@@ -29,8 +31,8 @@ class Lab implements Runtime {
     if (this.live.get(g.sandbox) !== g.runtimeId || this.drift.has(g.sandbox))
       throw new Error("Unexpected policy")
   }
-  async remove(name: string, policy?: Policy) {
-    if (policy && this.failures > 0) {
+  async remove(name: string, scope?: unknown) {
+    if (scope && this.failures > 0) {
       this.failures--
       throw new Error("Gateway offline")
     }

@@ -1,76 +1,116 @@
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { isIPv4 } from "node:net"
-import { fill, loadService, type Route } from "./service.ts"
+import { fill, loadService, type Route, type Service } from "./service.ts"
 
-// One service per controller, read once at startup. PIRLO_SERVICE selects another file.
-const file = process.env.PIRLO_SERVICE ?? new URL("../services/protect-mock/operations.yaml", import.meta.url)
-export const config = loadService(readFileSync(file, "utf8"))
-export const { image, binary } = config
 export type Operation = string
 
-// Where the key may be sent. A fixed service has one destination. A Vault service gets its
-// destination and field values from the owner's Vault item, and every grant records that item's revision.
+// Where the key may be sent, and which OpenShell provider holds it. A fixed service has one
+// destination. A Vault item supplies its own destination, fields and provider, and every grant
+// records that item's revision.
 export interface Binding {
-  host: string, port: number, fields: Record<string, string>, item?: string, revision?: string
-}
-export const fixed: Binding | undefined = config.endpoint && { ...config.endpoint, fields: {} }
-
-export const catalog = Object.fromEntries(Object.entries(config.operations).map(([id, op]) =>
-  [id, { title: op.title, description: op.description, routes: op.routes, maxSeconds: op.maxSeconds }]))
-
-export function routes(operation: Operation, binding: Binding): Route[] {
-  return catalog[operation].routes.map(r => ({ method: r.method, path: fill(r.path, binding.fields) }))
+  service: string, provider: string, host: string, port: number, fields: Record<string, string>,
+  item?: string, revision?: string
 }
 
-// What a worker's code needs to reach the service. The key itself never leaves OpenShell.
-export function serviceFor(binding?: Binding) {
-  return { title: config.title, url: binding ? `https://${binding.host}:${binding.port}` : null,
-    header: config.header, reference: config.variable }
-}
+export type Policy = { version: 1, network_policies: Record<string, {
+  endpoints: Array<Record<string, unknown>>, binaries: Array<{ path: string }> }> }
 
-export const service = serviceFor(fixed)
+// A fixed service is one resource, named after it. A Vault item is a resource named by its id.
+export const fixedResource = (service: string) => "service:" + service
 
-export function catalogFor(binding?: Binding) {
-  if (!binding) return catalog
-  return Object.fromEntries(Object.keys(catalog).map(id => [id, { ...catalog[id], routes: routes(id, binding) }]))
-}
+export class ServiceDef {
+  id: string
+  spec: Service
+  operations: Record<string, { title: string, description: string, routes: Route[], maxSeconds: number }>
+  fixed?: Binding
 
-export function endpointPolicy(allowed: Route[], binding: Binding, bound = true) {
-  const endpoint = {
-    host: binding.host, port: binding.port, protocol: "rest", enforcement: "enforce",
-    // An address the owner entered is the only address OpenShell may connect to.
-    ...(isIPv4(binding.host) ? { allowed_ips: [binding.host + "/32"] } : {}),
-    rules: allowed.map(allow => ({ allow: { method: allow.method, path: allow.path } })),
-    ...(bound ? { credential_binding: { provider: config.provider } } : {}),
+  constructor(spec: Service) {
+    this.spec = spec
+    // The provider name in the service file names the service. It is unique per controller.
+    this.id = spec.provider
+    this.operations = Object.fromEntries(Object.entries(spec.operations).map(([id, op]) =>
+      [id, { title: op.title, description: op.description, routes: op.routes, maxSeconds: op.maxSeconds }]))
+    if (spec.endpoint) this.fixed = { ...spec.endpoint, fields: {}, service: this.id, provider: spec.provider }
   }
-  const rules = { endpoints: [endpoint], binaries: [{ path: binary }] }
-  return { version: 1, network_policies: { [config.provider]: rules } }
+
+  get title() { return this.spec.title }
+
+  routes(operation: Operation, binding: Binding): Route[] {
+    return this.operations[operation].routes.map(r => ({ method: r.method, path: fill(r.path, binding.fields) }))
+  }
+
+  // What a worker's code needs to reach the service. The key itself never leaves OpenShell.
+  info(binding?: Binding) {
+    return { title: this.spec.title, url: binding ? `https://${binding.host}:${binding.port}` : null,
+      header: this.spec.header, reference: this.spec.variable }
+  }
+
+  catalogFor(binding?: Binding) {
+    if (!binding) return this.operations
+    return Object.fromEntries(Object.keys(this.operations).map(id =>
+      [id, { ...this.operations[id], routes: this.routes(id, binding) }]))
+  }
+
+  endpointPolicy(allowed: Route[], binding: Binding, bound = true): Policy {
+    const endpoint = {
+      host: binding.host, port: binding.port, protocol: "rest", enforcement: "enforce",
+      // An address the owner entered is the only address OpenShell may connect to.
+      ...(isIPv4(binding.host) ? { allowed_ips: [binding.host + "/32"] } : {}),
+      rules: allowed.map(allow => ({ allow: { method: allow.method, path: allow.path } })),
+      ...(bound ? { credential_binding: { provider: binding.provider } } : {}),
+    }
+    return { version: 1, network_policies: {
+      [binding.provider]: { endpoints: [endpoint], binaries: [{ path: this.spec.binary }] } } }
+  }
+
+  policy(operation: Operation, binding: Binding, bound = true) {
+    return this.endpointPolicy(this.routes(operation, binding), binding, bound)
+  }
+
+  // Everything the runtime needs for one sandbox: one service, one resource revision, one operation.
+  scope(operation: Operation, binding: Binding) {
+    const op = this.operations[operation]
+    return {
+      operation, serviceId: this.id, service: this.spec.title, title: op.title, description: op.description,
+      resource: binding.item ?? fixedResource(this.id),
+      image: this.spec.image, binary: this.spec.binary, policy: this.policy(operation, binding, true),
+      profile: this.spec.profile, header: this.spec.header, variable: this.spec.variable, provider: binding.provider,
+      ...(binding.item ? { credential: { item: binding.item, revision: binding.revision! } } : {}),
+      output: "The agent's own Python code runs in this sandbox. It sees a placeholder, not the key. "
+        + "Up to 4,000 characters of output return to the agent.",
+      expiry: "Controller timer. Access may continue during an outage.",
+    }
+  }
 }
 
-export type Policy = ReturnType<typeof endpointPolicy>
+export type Scope = ReturnType<ServiceDef["scope"]>
 
 export function unbound(p: Policy): Policy {
-  const rules = p.network_policies[config.provider]
-  return { version: 1, network_policies: { [config.provider]: {
+  const [[name, rules]] = Object.entries(p.network_policies)
+  return { version: 1, network_policies: { [name]: {
     ...rules, endpoints: rules.endpoints.map(({ credential_binding: _, ...endpoint }) => endpoint) } } }
 }
 
-export function policy(operation: Operation, bound = true, binding: Binding | undefined = fixed) {
-  if (!binding) throw new Error("No destination")
-  return endpointPolicy(routes(operation, binding), binding, bound)
+// PIRLO_SERVICES lists service files separated by commas. PIRLO_SERVICE names one. Read once at startup.
+function files(): Array<string | URL> {
+  const list = process.env.PIRLO_SERVICES?.split(",").map(s => s.trim()).filter(Boolean)
+  if (list?.length) return list
+  return [process.env.PIRLO_SERVICE ?? new URL("../services/protect-mock/operations.yaml", import.meta.url)]
 }
 
-export function scope(operation: Operation, binding: Binding | undefined = fixed) {
-  if (!binding) throw new Error("No destination")
-  return {
-    operation, service: config.title, title: catalog[operation].title, description: catalog[operation].description, image,
-    policy: policy(operation, true, binding), profile: config.profile, header: config.header,
-    ...(binding.item ? { credential: { item: binding.item, revision: binding.revision! } } : {}),
-    output: "The agent's own Python code runs in this sandbox. It sees a placeholder, not the key. "
-      + "Up to 4,000 characters of output return to the agent.",
-    expiry: "Controller timer. Access may continue during an outage.",
-  }
+export function loadServices(paths: Array<string | URL>) {
+  const loaded = paths.map(path => new ServiceDef(loadService(readFileSync(path, "utf8"))))
+  if (new Set(loaded.map(s => s.id)).size !== loaded.length) throw new Error("Two service files use one provider name")
+  return loaded
+}
+
+export const services = loadServices(files())
+
+export function serviceById(id: string) {
+  const found = services.find(s => s.id === id)
+  if (!found) throw new Error("Unknown service")
+  return found
 }
 
 export function digest(value: unknown) {

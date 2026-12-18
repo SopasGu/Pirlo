@@ -35,6 +35,8 @@ const stamp = ms => new Date(ms).toLocaleDateString([], {month:"short",day:"nume
 const route = () => (location.hash.slice(1) || (preview ? "approvals" : "home")).split("/")
 const pill = state => `<span class="pill ${state}">${labels[state]}</span>`
 let key = "", data, offset = 0, generation = 0, lastSuccess = 0, filter = "All", busy = false, toast
+// The Vault adapter the add form is for, and whether the owner opened the form beside existing items.
+let vaultService, vaultAdding = false
 $("#lock").innerHTML = icon("lock")
 $("#back").innerHTML = icon("back")
 
@@ -273,17 +275,18 @@ const outcomes = {
 const actions = { adding: "Adding", added: "Added", rotated: "Key rotated", removed: "Removed", tested: "Tested", blocked: "Blocked", add_failed: "Add failed" }
 
 function vaultItem(v, item) {
-  const fields = Object.entries(v.adapter.fields)
+  const adapter = v.adapters.find(a => a.service === item.service)
+  const fields = Object.entries(adapter?.fields ?? {})
   const test = item.test ? `${outcomes[item.test.result] ?? "Unknown"} · ${stamp(item.test.at)}` : "Not tested yet"
-  const working = v.busy && v.busy !== "cleanup"
+  const working = item.busy && item.busy !== "cleanup"
   return `<article class="panel" id="vault-${item.id}"${working ? ' aria-busy="true"' : ""}><span class="eyebrow">OpenShell provider · ${escapeText(item.provider)}</span>
-    <h2>${escapeText(v.adapter.title)}</h2>
+    <h2>${escapeText(adapter?.title ?? item.service)}</h2>
     ${item.mismatch ? `<p class="warn">OpenShell no longer matches what Pirlo saved. New access is blocked. Rotate the key or remove it. If Pirlo refuses the rotation, remove the item and add the key again.</p>` : ""}
-    ${v.busy === "cleanup" ? `<p class="warn">A test sandbox is still being removed. Changes wait until it is gone.</p>` : ""}
+    ${item.busy === "cleanup" ? `<p class="warn">A test sandbox is still being removed. Changes wait until it is gone.</p>` : ""}
     <dl><dt>Destination</dt><dd>${escapeText(item.host)}:${item.port}</dd>
     ${fields.map(([name, f]) => `<dt>${escapeText(f.title)}</dt><dd>${escapeText(item.fields[name])}</dd>`).join("")}
     <dt>Key</dt><dd>Held by OpenShell · never shown</dd>
-    <dt>Last test</dt><dd>${v.busy === "test" ? "Testing…" : escapeText(test)}</dd>
+    <dt>Last test</dt><dd>${item.busy === "test" ? "Testing…" : escapeText(test)}</dd>
     <dt>Updated</dt><dd>${stamp(item.updated)}</dd></dl>
     <div class="actions"><button class="secondary" data-action="vault-test" data-item="${item.id}">Test</button>
     <button class="secondary" data-action="vault-rotate" data-item="${item.id}">Rotate key</button>
@@ -291,12 +294,17 @@ function vaultItem(v, item) {
 }
 
 function vaultForm(v) {
-  const a = v.adapter
+  if (!v.adapters.some(a => a.service === vaultService)) vaultService = v.adapters[0].service
+  const a = v.adapters.find(a => a.service === vaultService)
+  // One form at a time, so its field ids stay unique. With several adapters the owner picks one first.
+  const picker = v.adapters.length > 1 ? `<label for="vault-service">Service</label><select id="vault-service">${
+    v.adapters.map(x => `<option value="${escapeText(x.service)}"${x.service === a.service ? " selected" : ""}>${escapeText(x.title)}</option>`).join("")}</select>` : ""
   const host = a.hosts === "private-ip"
     ? `<input id="vault-host" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.1.20" required>`
     : `<select id="vault-host">${a.hosts.map(h => `<option>${escapeText(h)}</option>`).join("")}</select>`
-  return `<form class="panel vault-form" id="vault-add"><span class="eyebrow">Add to the vault</span><h2>${escapeText(a.title)}</h2>
+  return `<form class="panel vault-form" id="vault-add" data-service="${escapeText(a.service)}"><span class="eyebrow">Add to the vault</span><h2>${escapeText(a.title)}</h2>
     <p>The key goes straight to OpenShell. Pirlo keeps the destination and a test result, never the key.</p>
+    ${picker}
     <label for="vault-host">${a.hosts === "private-ip" ? "Local address" : "Host"}</label>${host}
     <label for="vault-port">Port</label><select id="vault-port">${a.ports.map(p => `<option>${p}</option>`).join("")}</select>
     ${Object.entries(a.fields).map(([name, f]) => `<label for="vault-field-${name}">${escapeText(f.title)}</label>
@@ -312,11 +320,14 @@ function vault() {
     const v = data.vault
     const events = v.events.slice(-6).reverse().map(e => `<p class="line"><span><strong>${actions[e.action] ?? escapeText(e.action)}</strong>
       <small>${stamp(e.at)}${e.result !== "ok" ? " · " + escapeText(outcomes[e.result] ?? e.result) : ""}</small></span></p>`).join("")
-    return `${v.items.length ? v.items.map(item => vaultItem(v, item)).join("") : vaultForm(v)}
-      ${Object.entries(data.operations).map(([op, item]) => `<article class="panel">
-      <h3>${escapeText(item.title)}</h3><p>${escapeText(item.description)}</p>
+    const form = !v.items.length || vaultAdding ? vaultForm(v)
+      : `<button class="secondary" data-action="vault-another">Add another key</button>`
+    // Each service's operations, with routes shown as templates until an item fills them.
+    const operations = (data.services ?? []).filter(s => s.vault).map(s => Object.values(s.operations).map(item => `<article class="panel">
+      <span class="eyebrow">${escapeText(s.title)}</span><h3>${escapeText(item.title)}</h3><p>${escapeText(item.description)}</p>
       <details><summary>Allowed routes</summary>${item.routes.map(r => `<p><code>${escapeText(r.method)} ${escapeText(r.path)}</code></p>`).join("")}</details>
-      </article>`).join("")}
+      </article>`).join("")).join("")
+    return `${v.items.map(item => vaultItem(v, item)).join("")}${form}${operations}
       ${events ? `<div class="panel"><span class="eyebrow">Vault history</span>${events}</div>` : ""}`
   }
   return `<article class="panel"><span class="eyebrow">OpenShell provider</span>
@@ -411,6 +422,10 @@ function updateDuration(select) {
 }
 
 main.addEventListener("change", event => {
+  if (event.target.id === "vault-service") {
+    vaultService = event.target.value
+    return render()
+  }
   if (event.target.matches("select")) updateDuration(event.target)
 })
 
@@ -456,7 +471,7 @@ async function decide(action, g) {
 const vaultErrors = {
   "400": "Check the address, fields and key.",
   "404": "That vault item no longer exists.",
-  "409": "Close all active access and wait for any vault task to finish first.",
+  "409": "Close active access to this key, and wait for its task to finish, first.",
   "502": "OpenShell did not confirm the change. Check the vault.",
 }
 
@@ -503,9 +518,10 @@ document.addEventListener("submit", event => {
   if (form.id === "vault-add") {
     const host = $("#vault-host").value.trim()
     const fields = Object.fromEntries([...form.querySelectorAll("[data-field]")].map(i => [i.dataset.field, i.value.trim()]))
-    const payload = { host, port: Number($("#vault-port").value), fields, key: $("#vault-key").value }
+    const payload = { service: form.dataset.service, host, port: Number($("#vault-port").value), fields, key: $("#vault-key").value }
     // The key leaves the page once, in this request, and is not kept.
     $("#vault-key").value = ""
+    vaultAdding = false
     return vaultCall("vault", payload, "Saved to OpenShell. Run a test to confirm it works.")
   }
   if (form.id === "vault-rotate") {
@@ -537,6 +553,10 @@ document.addEventListener("click", event => {
     location.hash = "home"
     sync(true)
     message("Sample data restored")
+  }
+  if (action === "vault-another") {
+    vaultAdding = true
+    return render()
   }
   if (action === "vault-test") return vaultCall("vault/" + btn.dataset.item + "/test", {}, "Test started")
   if (action === "vault-rotate") return rotateDialog(btn.dataset.item)

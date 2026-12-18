@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import type { Runtime } from "./controller.ts"
-import type { Binding, Policy } from "./catalog.ts"
+import type { Binding } from "./catalog.ts"
 import type { Grant } from "./store.ts"
 
 // The catalog reads PIRLO_SERVICE at import. node --test runs each file in its own process.
@@ -38,7 +38,7 @@ class Lab implements Runtime {
   async verify(g: Grant) {
     if (this.live.get(g.sandbox) !== g.runtimeId) throw new Error("Unexpected policy")
   }
-  async remove(name: string, _policy?: Policy) {
+  async remove(name: string, _scope?: unknown) {
     if (this.failRemove > 0) {
       this.failRemove--
       throw new Error("Gateway offline")
@@ -99,21 +99,28 @@ test("adding checks the destination, fields and key, and keeps only metadata", a
   assert.equal(runtime.providers.size, 0)
 
   const added = await vault.add({ ...item, key: KEY })
-  assert.equal(runtime.providers.get("camera")?.key, KEY)
+  assert.equal(runtime.providers.get(added.provider)?.key, KEY)
   assert.ok(!JSON.stringify(added).includes(KEY) && !("openshell" in added))
   assert.ok(!dump(store).includes(KEY))
   assert.ok(!JSON.stringify(vault.view()).includes(KEY))
   assert.deepEqual(vault.view().events.map(e => [e.action, e.result]), [["adding", "pending"], ["added", "ok"]])
   await assert.rejects(vault.add({ ...item, key: NEXT }), rejected(409))
-  assert.equal(runtime.providers.get("camera")?.key, KEY)
+  assert.equal(runtime.providers.get(added.provider)?.key, KEY)
 })
 
 test("a provider Pirlo did not create is never adopted", async () => {
   const { c, runtime } = fixture()
-  runtime.providers.set("camera", { key: PLANTED, version: 7, type: "pirlo-protect" })
+  // Whatever name Pirlo picks, OpenShell already has a provider there.
+  let planted = ""
+  runtime.credential = async (provider: string) => {
+    planted = provider
+    return { id: "planted", type: "pirlo-protect", keys: ["PROTECT_API_KEY"], version: 7 }
+  }
   await assert.rejects(c.vault!.add({ ...item, key: KEY }), rejected(409))
-  assert.equal(runtime.providers.get("camera")?.key, PLANTED)
-  assert.throws(() => c.binding(), rejected(409))
+  assert.match(planted, /^camera-[0-9a-f]{8}$/)
+  assert.equal(runtime.providers.size, 0)
+  assert.deepEqual(c.vault!.view().items, [])
+  assert.throws(() => c.defaultResource(), rejected(409))
 })
 
 test("grants bind the owner's destination, fields and credential revision", async () => {
@@ -122,14 +129,16 @@ test("grants bind the owner's destination, fields and credential revision", asyn
   const added = await c.vault!.add({ ...item, key: KEY })
   const g = request("one")
   assert.deepEqual(g.scope.credential, { item: added.id, revision: added.revision })
-  const endpoint = g.scope.policy.network_policies.camera.endpoints[0]
+  const endpoint = g.scope.policy.network_policies[added.provider].endpoints[0] as {
+    host: string, allowed_ips: string[], rules: Array<{ allow: { path: string } }>, credential_binding?: { provider: string } }
   assert.equal(endpoint.host, "192.168.1.20")
   assert.deepEqual(endpoint.allowed_ips, ["192.168.1.20/32"])
   assert.deepEqual(endpoint.rules.map(r => r.allow.path), [
     `/proxy/protect/integration/v1/cameras/${camera}/ptz/goto/1`,
     `/proxy/protect/integration/v1/cameras/${camera}/snapshot`,
   ])
-  assert.equal(endpoint.credential_binding?.provider, "camera")
+  assert.equal(endpoint.credential_binding?.provider, added.provider)
+  assert.match(added.provider, /^camera-[0-9a-f]{8}$/)
 })
 
 test("rotate and remove wait for every grant to close, and stale requests are closed", async () => {
@@ -150,7 +159,7 @@ test("rotate and remove wait for every grant to close, and stale requests are cl
   assert.equal(c.status(active.id).state, "closed")
 
   const rotated = await vault.rotate(added.id, { key: NEXT })
-  assert.equal(runtime.providers.get("camera")?.key, NEXT)
+  assert.equal(runtime.providers.get(added.provider)?.key, NEXT)
   assert.notEqual(rotated.revision, added.revision)
   assert.equal(c.status(stale.id).state, "denied")
   assert.equal(c.status(stale.id).reason, "credential_changed")
@@ -173,7 +182,7 @@ test("a change made outside Pirlo closes grants and blocks new ones until the ow
   const g = request("one")
   c.decide(g.id, { decision: "approve", revision: g.revision })
   await c.idle()
-  runtime.providers.get("camera")!.version++
+  runtime.providers.get(added.provider)!.version++
   await assert.rejects(c.execute(g.id, "lab", { code: "print(1)" }), rejected(409))
   assert.equal(c.status(g.id).reason, "credential_changed")
   assert.throws(() => request("two"), rejected(409))
@@ -190,7 +199,7 @@ test("startup reconciliation fails closed when OpenShell lost the provider", asy
   runtime.providers.clear()
   const restarted = new Controller(store, runtime, () => 2000)
   await restarted.recover()
-  assert.throws(() => restarted.binding(), rejected(409))
+  assert.throws(() => restarted.binding(restarted.defaultResource()), rejected(409))
   assert.equal(restarted.vault!.view().events.at(-1)?.result, "changed_outside_pirlo")
 })
 
@@ -216,13 +225,13 @@ test("a test request runs through OpenShell and blocks changes until its sandbox
   }
   vault.test(added.id, {})
   await vault.job
-  assert.equal(vault.busy, "cleanup")
+  assert.equal(vault.busy.get(added.id), "cleanup")
   await assert.rejects(vault.remove(added.id, {}), rejected(409))
   runtime.failRemove = 1
   await vault.tick()
-  assert.equal(vault.busy, "cleanup")
+  assert.equal(vault.busy.get(added.id), "cleanup")
   await vault.tick()
-  assert.equal(vault.busy, undefined)
+  assert.equal(vault.busy.get(added.id), undefined)
   await vault.remove(added.id, {})
 })
 
@@ -243,7 +252,7 @@ test("a failed add never strands a key out of the owner's sight", async () => {
   assert.equal(left.mismatch, true)
   assert.equal(vault.view().events.at(-1)?.result, "cleanup_needed")
   assert.ok(!dump(store).includes(KEY))
-  assert.throws(() => c.binding(), rejected(409))
+  assert.throws(() => c.binding(left.id), rejected(409))
   await assert.rejects(vault.rotate(left.id, { key: NEXT }), rejected(409))
   await vault.remove(left.id, {})
   assert.equal(runtime.providers.size, 0)
@@ -258,9 +267,9 @@ test("rotation never adopts a provider that someone else recreated", async () =>
   const { c, runtime } = fixture()
   const vault = c.vault!
   const added = await vault.add({ ...item, key: KEY })
-  runtime.providers.set("camera", { key: PLANTED, version: 1, type: "pirlo-protect", id: "someone-else" })
+  runtime.providers.set(added.provider, { key: PLANTED, version: 1, type: "pirlo-protect", id: "someone-else" })
   await assert.rejects(vault.rotate(added.id, { key: NEXT }), rejected(409))
-  assert.equal(runtime.providers.get("camera")?.key, PLANTED)
+  assert.equal(runtime.providers.get(added.provider)?.key, PLANTED)
   assert.equal(vault.view().items[0].mismatch, true)
   assert.equal(vault.view().events.at(-1)?.result, "foreign_provider")
   await vault.remove(added.id, {})
@@ -269,12 +278,12 @@ test("rotation never adopts a provider that someone else recreated", async () =>
 
 test("an outside change closes live grants without waiting for the worker", async () => {
   const { c, runtime, request, advance } = fixture()
-  await c.vault!.add({ ...item, key: KEY })
+  const added = await c.vault!.add({ ...item, key: KEY })
   const g = request("one")
   c.decide(g.id, { decision: "approve", revision: g.revision })
   await c.idle()
   assert.equal(c.status(g.id).state, "active")
-  runtime.providers.get("camera")!.version++
+  runtime.providers.get(added.provider)!.version++
   advance(15_000)
   await c.vault!.tick()
   await new Promise(resolve => setImmediate(resolve))

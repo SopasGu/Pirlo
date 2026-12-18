@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite"
-import type { scope } from "./catalog.ts"
+import type { Scope } from "./catalog.ts"
 
 export type State = "requested" | "denied" | "timed_out" | "approved" | "provisioning"
   | "active" | "closing" | "cleanup_unconfirmed" | "closed"
@@ -10,7 +10,7 @@ export interface Grant {
   client: string
   asserted: { agent: string, task: string, purpose: string }
   sandbox: string
-  scope: ReturnType<typeof scope>
+  scope: Scope
   requestedSeconds: number
   decisionDue: number
   state: State
@@ -21,7 +21,8 @@ export interface Grant {
 
 // Metadata only. Pirlo never stores, returns or logs a key: OpenShell holds it under `provider`.
 export interface VaultItem {
-  id: string, adapter: string, provider: string, host: string, port: number, fields: Record<string, string>,
+  // `service` is the adapter's service id; `adapter` its OpenShell profile; `provider` this item's own provider.
+  id: string, service: string, adapter: string, provider: string, host: string, port: number, fields: Record<string, string>,
   revision: string, created: number, updated: number, test?: { at: number, result: string },
   // Digest of OpenShell's provider id, type, key names and resource version when Pirlo last wrote it.
   openshell: string,

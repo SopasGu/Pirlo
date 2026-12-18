@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { isDeepStrictEqual, promisify } from "node:util"
-import { binary, config, endpointPolicy, image, unbound, type Binding, type Policy } from "./catalog.ts"
+import { serviceById, unbound, type Binding, type Policy, type Scope } from "./catalog.ts"
 import type { Runtime } from "./controller.ts"
 import type { Grant } from "./store.ts"
 
@@ -69,9 +69,12 @@ async function apply(name: string, content: Policy) {
   await withPolicy(content, path => cli("policy", "set", name, "--policy", path, "--wait"))
 }
 
-async function hasReference(name: string) {
-  const answer = await cli("sandbox", "exec", "-n", name, "--no-login-shell", "--", binary, "-c",
-    `import os; print('present' if os.environ.get('${config.variable}') else 'absent')`)
+// What one sandbox runs with: its interpreter and the variable that holds its provider's placeholder.
+type Box = Pick<Scope, "binary" | "variable">
+
+async function hasReference(name: string, box: Box) {
+  const answer = await cli("sandbox", "exec", "-n", name, "--no-login-shell", "--", box.binary, "-c",
+    `import os; print('present' if os.environ.get('${box.variable}') else 'absent')`)
   if (!["present", "absent"].includes(answer.trim())) throw new Error("Unknown reference state")
   return answer.trim() === "present"
 }
@@ -83,18 +86,19 @@ export function providerRule(provider: string) {
 }
 
 export function matchesPolicy(expected: Policy, applied: unknown) {
-  const layer = providerRule(config.provider)
+  const [provider] = Object.keys(expected.network_policies)
+  const layer = providerRule(provider)
   return isDeepStrictEqual(applied, { version: 1, network_policies: {
     [layer]: { name: layer },
-    [config.provider]: { ...expected.network_policies[config.provider], name: config.provider },
+    [provider]: { ...expected.network_policies[provider], name: provider },
   } })
 }
 
 const marker = "PIRLO-RESULT "
 
 // Run the worker's code without treating its exit status as an OpenShell failure.
-async function exec(name: string, code: string) {
-  const args = ["sandbox", "exec", "-n", name, "--no-login-shell", "--", binary, "-I", "-c", runner, code, config.variable]
+async function exec(name: string, box: Box, code: string) {
+  const args = ["sandbox", "exec", "-n", name, "--no-login-shell", "--", box.binary, "-I", "-c", runner, code, box.variable]
   const stdout = await new Promise<string>(resolve => execFile("openshell", args, {
     env: openshellEnv(), timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 1 << 20,
   }, (_error, out) => resolve(String(out ?? ""))))
@@ -150,10 +154,10 @@ export class OpenShell implements Runtime {
       version: Number(found.resource_version ?? 0) }
   }
 
-  async storeCredential(provider: string, key: string, update: boolean) {
-    const args = update ? ["provider", "update", provider, "--credential", config.variable]
-      : ["provider", "create", "--name", provider, "--type", config.profile, "--credential", config.variable]
-    await run(args, { [config.variable]: key })
+  async storeCredential(provider: string, key: string, update: boolean, profile: string, variable: string) {
+    const args = update ? ["provider", "update", provider, "--credential", variable]
+      : ["provider", "create", "--name", provider, "--type", profile, "--credential", variable]
+    await run(args, { [variable]: key })
   }
 
   async deleteCredential(provider: string) {
@@ -161,19 +165,22 @@ export class OpenShell implements Runtime {
   }
 
   async probe(binding: Binding, name: string) {
-    const test = config.vault!.test
-    const content = endpointPolicy([test], binding)
+    const service = serviceById(binding.service)
+    const spec = service.spec
+    const test = spec.vault!.test
+    const scope = { policy: service.endpointPolicy([test], binding), provider: binding.provider, image: spec.image,
+      binary: spec.binary, variable: spec.variable, profile: spec.profile } as Scope
     try {
-      await this.provision({ sandbox: name, scope: { policy: content } } as Grant, () => {})
+      await this.provision({ sandbox: name, scope } as Grant, () => {})
       const stdout = await new Promise<string>(resolve => execFile("openshell", ["sandbox", "exec", "-n", name,
-        "--no-login-shell", "--", binary, "-I", "-c", probeProgram, binding.host, String(binding.port), test.method,
-        test.path, config.header, config.variable], { env: openshellEnv(), timeout: 45_000,
+        "--no-login-shell", "--", spec.binary, "-I", "-c", probeProgram, binding.host, String(binding.port), test.method,
+        test.path, spec.header, spec.variable], { env: openshellEnv(), timeout: 45_000,
         killSignal: "SIGKILL", maxBuffer: 1 << 16 }, (_error, out) => resolve(String(out ?? ""))))
       const line = stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-PROBE ")) ?? ""
-      return probeResult(line, config.vault!.expect)
+      return probeResult(line, spec.vault!.expect)
     } finally {
       try {
-        await this.remove(name, content)
+        await this.remove(name, scope)
       } catch {
         throw new CleanupUnconfirmed("Test sandbox removal unconfirmed")
       }
@@ -181,7 +188,7 @@ export class OpenShell implements Runtime {
   }
 
   async execute(grant: Grant, code: string) {
-    return exec(grant.sandbox, code)
+    return exec(grant.sandbox, grant.scope, code)
   }
 
   async inventory() {
@@ -190,21 +197,22 @@ export class OpenShell implements Runtime {
 
   async provision(grant: Grant, check: () => void) {
     const name = grant.sandbox
+    const box = grant.scope
     // Only a trusted idle process runs before the grant is verified.
     await withPolicy(unbound(grant.scope.policy), path =>
-      cli("sandbox", "create", "--name", name, "--from", image, "--policy", path,
+      cli("sandbox", "create", "--name", name, "--from", box.image, "--policy", path,
         "--no-auto-providers", "--detach", "--", "sleep", "600"))
     check()
     const id = (await this.inventory()).get(name)
-    if (!id || await hasReference(name)) throw new Error("Unexpected baseline")
+    if (!id || await hasReference(name, box)) throw new Error("Unexpected baseline")
     check()
-    await cli("sandbox", "provider", "attach", name, config.provider)
-    if (await hasReference(name)) throw new Error("Reference available before binding")
+    await cli("sandbox", "provider", "attach", name, box.provider)
+    if (await hasReference(name, box)) throw new Error("Reference available before binding")
     check()
     await apply(name, grant.scope.policy)
     for (let attempt = 0; attempt < 30; attempt++) {
       check()
-      if (await hasReference(name)) return id
+      if (await hasReference(name, box)) return id
       await sleep(1000)
     }
     throw new Error("Provider never became available")
@@ -213,8 +221,9 @@ export class OpenShell implements Runtime {
   async verify(grant: Grant) {
     const name = grant.sandbox
     const providers = await json("sandbox", "provider", "list", name)
-    const expected = [{ name: config.provider, type: config.profile, credential_keys: [config.variable], config_keys: [] }]
-    if (providers.next_page_token || !isDeepStrictEqual(providers.providers, expected) || !await hasReference(name))
+    const scope = grant.scope
+    const expected = [{ name: scope.provider, type: scope.profile, credential_keys: [scope.variable], config_keys: [] }]
+    if (providers.next_page_token || !isDeepStrictEqual(providers.providers, expected) || !await hasReference(name, scope))
       throw new Error("Unexpected provider")
     const applied = await json("policy", "get", name, "--full")
     const box = (await sandboxes()).find(box => box.name === name)
@@ -227,13 +236,13 @@ export class OpenShell implements Runtime {
       throw new RuntimeFailure("Effective policy mismatch")
   }
 
-  async remove(name: string, content?: Policy) {
+  async remove(name: string, scope?: Scope) {
     if (!(await this.inventory()).has(name)) return
-    if (content) {
+    if (scope) {
       try {
-        await apply(name, unbound(content))
-        await cli("sandbox", "provider", "detach", name, config.provider, "--wait", "--timeout", "30")
-        if (await hasReference(name)) throw new Error("Reference still present")
+        await apply(name, unbound(scope.policy))
+        await cli("sandbox", "provider", "detach", name, scope.provider, "--wait", "--timeout", "30")
+        if (await hasReference(name, scope)) throw new Error("Reference still present")
       } catch {
         // Partial provisioning and drift can make detach impossible.
         // Require destruction of the entire disposable sandbox in all cases.
