@@ -17,6 +17,8 @@ export interface Grant {
   deadline?: number
   runtimeId?: string
   reason?: string
+  // Paired mode: the enrolled agent that asked, and whether its rule asked the owner or issued it automatically.
+  policy?: { agent: string, mode: "ask" | "auto" }
 }
 
 // Metadata only. Pirlo never stores, returns or logs a key: OpenShell holds it under `provider`.
@@ -122,7 +124,7 @@ export class Store {
 
   // All decisions and writes are synchronous. No await between checking a
   // revision/state and committing the transition with its audit event.
-  save(grant: Grant, at: number, actor: "owner" | "client" | "controller") {
+  save(grant: Grant, at: number, actor: "owner" | "client" | "controller" | "policy") {
     this.db.exec("BEGIN")
     try {
       this.db.prepare(`INSERT INTO grants VALUES (?, ?, ?, ?)

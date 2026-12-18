@@ -153,3 +153,30 @@ test("a restart re-checks every live grant against its own item and closes ones 
   assert.equal(restarted.status(old.id).reason, "verification_failed")
   assert.ok(!runtime.live.has(old.sandbox))
 })
+
+test("paired rules name one Vault item, and removing the item takes its rules along", async () => {
+  const runtime = new Lab()
+  const c = new Controller(new Store(":memory:"), runtime, () => 1000, true)
+  const vault = c.vault!
+  const north = await vault.add({ service: "camera", host: "192.168.1.20", port: 443,
+    fields: { camera: camera(1), preset: "1" }, key: KEYS.north })
+  const south = await vault.add({ service: "camera", host: "192.168.1.21", port: 443,
+    fields: { camera: camera(2), preset: "2" }, key: KEYS.south })
+  const agents = c.agents!
+  const gateway = agents.gateway(agents.pair({ code: agents.pairing().code, name: "home" }).token)!
+  const [{ enrollment }] = agents.sync(gateway, { agents: ["front"] })
+  const agent = agents.agent(enrollment)!
+  assert.deepEqual(c.resources().map(r => r.resource).sort(), [north.id, south.id].sort())
+  c.setRule({ agent: agent.id, resource: north.id, operation: "front", mode: "auto", seconds: 60, hours: 1, revision: "" })
+  const ask = (resource: string, call: string) => c.request({ resource, operation: "front", purpose: "Check", seconds: 60,
+    agent: agent.name, task: call }, "gw/" + gateway.id + "/" + agent.id + "/s", agent)
+  const g = ask(north.id, "one")
+  assert.equal(g.state, "approved")
+  // The rule on the north console says nothing about the south one.
+  assert.throws(() => ask(south.id, "two"), rejected(403))
+  await c.idle()
+  c.close(g.id, "revoked")
+  await c.idle()
+  await vault.remove(north.id, {})
+  assert.deepEqual(agents.rules(), [])
+})
