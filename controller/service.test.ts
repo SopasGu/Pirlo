@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { loadService, secretLike } from "./service.ts"
+import { fieldValue, loadService, secretLike } from "./service.ts"
 
 const shipped = readFileSync(new URL("../services/protect-mock/operations.yaml", import.meta.url), "utf8")
 const image = "python:3.12-slim@sha256:" + "a".repeat(64)
@@ -112,4 +112,14 @@ test("a Vault section is strict", () => {
   rejects(vaulted(undefined, '    allow: ["GET /sites/{other}"]\n'), /undefined parameter/)
   rejects(vaulted(undefined, '    allow: ["GET /sites/x{site}"]\n'), /exact path/)
   rejects(vaulted().replace("  test:", "  key: abc\n  test:"), /vault\.key is not a known field/)
+})
+
+test("a UUID field takes only the canonical form, and the key check still guards every other format", () => {
+  const uuid = { title: "Site ID", format: "uuid" as const, min: 36, max: 36 }
+  const site = "88f7af54-98f8-306a-a1c7-c9349722b1f6"
+  assert.ok(secretLike(site))
+  assert.ok(fieldValue(uuid, site))
+  for (const bad of [site.toUpperCase(), site.replace(/-/g, "x"), site.slice(1) + "/", " " + site.slice(1)])
+    assert.ok(!fieldValue(uuid, bad), bad)
+  assert.ok(!fieldValue({ title: "Name", format: "slug", min: 1, max: 64 }, "k1-" + "ab12".repeat(9)))
 })

@@ -2,7 +2,7 @@ import { parse } from "yaml"
 
 export interface Route { method: string, path: string }
 export interface OperationSpec { title: string, description: string, routes: Route[], maxSeconds: number }
-export type FieldFormat = "hex" | "slug" | "digits"
+export type FieldFormat = "hex" | "slug" | "digits" | "uuid"
 export interface FieldSpec { title: string, format: FieldFormat, min: number, max: number }
 export interface VaultSpec {
   // "private-ip": the owner enters one RFC 1918 IPv4 address. Otherwise an exact list of host names.
@@ -55,12 +55,15 @@ function integer(value: unknown, field: string, min: number, max: number) {
 }
 
 const hostname = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/
-const formats: Record<FieldFormat, RegExp> = { hex: /^[0-9a-f]+$/, slug: /^[a-z0-9][a-z0-9-]*$/, digits: /^[0-9]+$/ }
+const formats: Record<FieldFormat, RegExp> = { hex: /^[0-9a-f]+$/, slug: /^[a-z0-9][a-z0-9-]*$/, digits: /^[0-9]+$/,
+  uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ }
 
 // Owner-entered values that fill route segments. The format admits only characters valid in an exact segment.
 export function fieldValue(spec: FieldSpec, value: unknown) {
+  // A canonical UUID is an identifier, not a key: it always looks high-entropy, so the key heuristic
+  // cannot judge it. Every other format must also not look like a key.
   return typeof value === "string" && value.length >= spec.min && value.length <= spec.max
-    && formats[spec.format].test(value) && !secretLike(value)
+    && formats[spec.format].test(value) && (spec.format === "uuid" || !secretLike(value))
 }
 
 // Placeholders for owner-entered fields stay in the template until a Vault item fills them.
@@ -108,7 +111,7 @@ function vaultSpec(value: unknown, params: Record<string, string>): VaultSpec {
     text(key, field, /^[a-z][a-z0-9_]{0,31}$/)
     if (Object.hasOwn(params, key)) throw new Invalid(field, "repeats a fixed parameter")
     const f = object(raw, field, ["title", "format", "min", "max"])
-    if (typeof f.format !== "string" || !Object.hasOwn(formats, f.format)) throw new Invalid(field + ".format", "must be hex, slug or digits")
+    if (typeof f.format !== "string" || !Object.hasOwn(formats, f.format)) throw new Invalid(field + ".format", "must be hex, slug, digits or uuid")
     const min = integer(f.min, field + ".min", 1, 64)
     fields[key] = { title: text(f.title, field + ".title", /^[^\p{C}]{1,60}$/u), format: f.format as FieldFormat,
       min, max: integer(f.max, field + ".max", min, 64) }

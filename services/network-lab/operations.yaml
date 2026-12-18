@@ -1,0 +1,36 @@
+# The simulated UniFi Network service, added through the Vault in CI. Same operations as
+# services/network; the destination is the mock on the OpenShell host.
+service:
+  title: Home Network (simulated, Vault)
+  profile: pirlo-network          # OpenShell provider profile, see profile.yaml
+  provider: network               # OpenShell provider holding the key
+  credential:
+    variable: NETWORK_API_KEY     # placeholder the worker's code reads
+    header: X-API-Key             # header OpenShell fills with the real key
+  sandbox:
+    image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    binary: /usr/local/bin/python3.12
+
+vault:
+  destination:
+    hosts: [host.openshell.internal]
+    ports: [18771]
+  fields:
+    site: { title: Site ID, format: uuid, min: 36, max: 36 }
+  test:
+    route: GET /proxy/network/integration/v1/info
+    expect: 200
+
+operations:
+  clients:
+    title: List connected clients
+    description: Read the site's connected clients, page by page. Read only.
+    allow:
+      - GET /proxy/network/integration/v1/sites/{site}/clients
+    max_seconds: 300
+  sites:
+    title: List sites
+    description: Read the console's local sites. Read only.
+    allow:
+      - GET /proxy/network/integration/v1/sites
+    max_seconds: 300

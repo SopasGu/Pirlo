@@ -202,3 +202,16 @@ Never is the default and means there is no rule, so the request is refused. Ask 
 **D49. One request per tool call, sessions kept apart.**
 In paired mode the grant's client is the gateway, enrollment and session digest. The task is a digest of the enrollment, session and tool call ID, so a retried call returns the same grant. Each new call is a new request, which lets one agent hold two grants in a session and request again after releasing one. Another session, or another agent, gets 404 for a grant it does not own. A trusted terminal event for a session denies that session's pending requests (`session_ended`) and releases its live grants; it never touches another session. Expiry remains the backstop.
 *Why:* Uniqueness per session blocked a second grant. Uniqueness per call keeps retries safe without that limit.
+
+**D50. UniFi Network is a read-only adapter beside Protect.**
+`services/network` offers two GET operations from the official UniFi Network API 10.6.102: list the site's connected clients, and list sites. The owner enters the console's private address and the site ID, a canonical lowercase UUID. That format is exempt from the key-shape check, because every UUID looks high-entropy. Pagination (`offset`, `limit` up to 200) and `filter` are query parameters, which OpenShell passes through because it matches the path only (S2). On these read routes they only narrow what is read. **Not verified against a live console:** the `/proxy/network` prefix and the `X-API-Key` header are assumed by analogy with Protect on the same consoles, and the official spec declares no security scheme. CI uses a mock (`services/network-lab`). One client's details (`/v1/sites/{siteId}/clients/{clientId}`) is left out: an operations file allows exact paths only, and a per-client field would need the owner to enter each client.
+*Why:* Network state is useful context for camera checks, but a write to the network controller is a far larger authority than a camera preset. Read-only operations keep this adapter's worst case to disclosure of the client list, which the owner approves per agent.
+
+## Future direction: service onboarding
+
+This records the owner's direction for adding services. It is not built in this version, and the service and operation abstractions above are kept so it can be added later without changing grants.
+
+- **Default: import an OpenAPI description.** The import is deterministic. The owner selects operations, reviews each exact method and path, and confirms a trusted destination. A description is untrusted data and never an authorization. It cannot grant anything by itself, and neither can an updated description. Each change goes back to the owner.
+- **Unsupported constraints are flagged.** If a description needs something an operations file cannot express, such as path wildcards, method-override headers or query parameters that change the action, the import says so. It never quietly drops the constraint.
+- **Advanced: curated profiles.** Profiles like Protect keep narrow, reviewed resource constraints that an import cannot infer.
+- **Last resort: a broad destination plus an HTTP method.** This is for services with neither a description nor a profile. The owner must choose it explicitly, and an import that fails never falls back to it.
