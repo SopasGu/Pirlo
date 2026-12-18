@@ -166,3 +166,21 @@ Pirlo builds every policy, binding and console text from one operations file per
 **D41. The console renders each request from its saved scope.**
 The one-tap card shows the operation's description from the operations file. Details show the destination, provider and exact routes from the grant's saved policy. Role and provider names are never used to choose the text. If the scope does not have exactly one provider with one bound endpoint, the console says it cannot show the scope and offers only Deny.
 *Why:* The owner must approve what OpenShell will enforce, for any service, not a caption written for the camera demo.
+
+## Vault
+
+**D42. The owner adds, tests, rotates and removes a service key from the console. Pirlo keeps only metadata.**
+A service file with a `vault` section names an adapter: the allowed destinations and ports, the owner-supplied fields with their formats, and one read-only test route. The owner enters the destination, the fields and the key on the console. Pirlo passes the key to `openshell provider create` or `update` in the child process's environment, never on a command line, and stores the provider's fingerprint (ID, type, key names and resource version) without the value. One active key per controller in this version. Records are keyed by a stable item ID and the adapter. A second adapter in CI proves that adding a service needs only a new file.
+*Why:* OpenShell remains the only store for the key (D18). The owner can replace a leaked key without a shell, and agents never see the onboarding flow.
+
+**D43. Key changes fail closed.**
+Pirlo refuses to rotate or remove a key while any grant on it is approved, provisioning, active, closing or awaiting confirmed cleanup, and while a test is running. Rotation and removal deny pending requests with `credential_changed`. Every grant binds the item ID and revision. Before provisioning, on execution and on restart, Pirlo compares the OpenShell record with the stored fingerprint. A change made outside Pirlo closes the grant with `credential_changed`, marks the key as changed, and blocks new requests until the owner rotates it. Pirlo never adopts a provider it did not create.
+*Why:* An approval covers one key at one destination. A key that changes under an approved grant would be a different authority than the one the owner reviewed.
+
+**D44. The test sends one request through injection in a throwaway sandbox.**
+The test provisions a probe sandbox with only the adapter's test route, runs a fixed Python program that makes one HTTPS request with certificate verification and no redirects, and reports `ok`, `key_rejected`, `denied`, `upstream_error`, `unexpected_status`, `tls` or `unreachable`. It never prints a response body. If the sandbox cannot be confirmed removed, the Vault stays busy and retries cleanup until it is.
+*Why:* The test proves the same path a grant uses: the placeholder, OpenShell's header substitution and the destination policy.
+
+**D45. Destinations are pinned by address and verified by certificate authority. Certificate pinning is not supported.**
+A private-address adapter accepts only RFC 1918 IPv4 addresses, and the grant policy restricts the resolved address with `allowed_ips` to that single address. OpenShell 0.1.12 verifies upstream TLS against the system roots plus the gateway's `additional_ca_bundle`, which is read when the gateway starts. A self-signed console therefore needs its certificate or issuing authority added to that bundle at installation, with its fingerprint checked by the owner beforehand. OpenShell has no per-provider pin, and Pirlo cannot enforce one on the injected path, so this version does not offer pinning. A certificate that fails verification makes the test report `tls` and every grant request fail.
+*Why:* A pin that only Pirlo checked, outside the path that carries the key, would not protect the key. **Not yet covered in CI:** an IP-literal destination with `allowed_ips` (the labs use host names).

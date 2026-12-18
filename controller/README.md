@@ -60,6 +60,20 @@ The owner reads the stored request and returns the revision from that response.
 
 `status` permits repeated inventory reads. `front` permits repeated moves to preset 1 and current snapshots in any order. The view can change. Both roles share a provider. Only OpenShell receives the synthetic API key. The test receiver also holds a copy to verify authentication.
 
+## Vault
+
+When the service file has a `vault` section (see `services/protect/operations.yaml`), the owner manages the key from the console's Vault view. These routes are owner-only. Other callers get 403, and a fixed-endpoint service returns 404.
+
+| HTTP request | Behavior |
+| --- | --- |
+| `GET /v1/vault` | The adapter's destination rules and fields, the stored item without its OpenShell fingerprint, whether an action is running, and the Vault history. |
+| `POST /v1/vault` | Add `{"host", "port", "fields", "key"}`. Pirlo validates the destination and fields against the adapter, refuses if a provider of that name already exists, and creates it. |
+| `POST /v1/vault/{id}/test` | Start a probe. The result appears in the item and the history: `ok`, `key_rejected`, `denied`, `upstream_error`, `unexpected_status`, `tls`, `unreachable`, `changed_outside_pirlo`, `cleanup_unconfirmed` or `setup_failed`. |
+| `POST /v1/vault/{id}/rotate` | Replace the key with `{"key"}`. Refused with 409 while a grant on it is live. Pending requests are denied with `credential_changed`. |
+| `POST /v1/vault/{id}/remove` | Delete the OpenShell provider, confirm it is gone, then delete the record. Same 409 rule. |
+
+A key is 8 to 512 printable ASCII characters. It is never stored, logged or returned. A self-signed destination needs its certificate authority in the OpenShell gateway's `additional_ca_bundle` before the test can pass (decision D45).
+
 ## Lifecycle and limits
 
 - A request times out after two minutes. Approval fixes a deadline 1–300 seconds from the decision, including provisioning. Times are Unix milliseconds. One SQLite writer records the state change and audit entry atomically. Activity excludes purpose and raw request bodies. The grant record contains client-supplied text, so keep secrets out of it.
