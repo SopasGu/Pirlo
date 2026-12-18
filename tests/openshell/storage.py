@@ -91,7 +91,8 @@ def tls_material():
         return matches[0] if matches else None
     return {"ca": pick(r"(^|/)ca\.(crt|pem)$"), "cert": pick(r"client[^/]*\.(crt|pem)$|client/tls\.crt$"),
             "key": pick(r"client[^/]*\.key$|client/tls\.key$"),
-            "listing": sorted(str(p.relative_to(Path.home())) for p in paths)}
+            "listing": sorted(str(p.relative_to(Path.home())) if p.is_relative_to(Path.home()) else str(p)
+                              for p in paths)}
 
 
 def grpcurl(*args, identity=None, timeout=20):
