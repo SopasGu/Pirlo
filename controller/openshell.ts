@@ -12,6 +12,14 @@ import type { Grant } from "./store.ts"
 const execute = promisify(execFile)
 const runner = readFileSync(new URL("./runner.py", import.meta.url), "utf8")
 
+// The CLI gets only what it needs to find its gateway: OpenShell resolves its config, state and
+// gateway registry from these (openshell-core and openshell-bootstrap paths.rs, 0.1.12).
+function openshellEnv() {
+  const keep = ["PATH", "HOME", "OPENSHELL_LOCAL_TLS_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
+    "OPENSHELL_SYSTEM_GATEWAY_DIR"]
+  return Object.fromEntries(keep.filter(name => process.env[name]).map(name => [name, process.env[name]!]))
+}
+
 class RuntimeFailure extends Error {
   name = "RuntimeFailure"
 }
@@ -23,10 +31,9 @@ async function cli(...args: string[]) {
 }
 
 async function run(args: string[], extra: Record<string, string> = {}) {
-  const { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR } = process.env
   try {
     const { stdout } = await execute("openshell", args, {
-      env: { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR, ...extra }, timeout: 60_000, killSignal: "SIGKILL",
+      env: { ...openshellEnv(), ...extra }, timeout: 60_000, killSignal: "SIGKILL",
     })
     return stdout
   } catch {
@@ -87,10 +94,9 @@ const marker = "PIRLO-RESULT "
 
 // Run the worker's code without treating its exit status as an OpenShell failure.
 async function exec(name: string, code: string) {
-  const { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR } = process.env
   const args = ["sandbox", "exec", "-n", name, "--no-login-shell", "--", binary, "-I", "-c", runner, code, config.variable]
   const stdout = await new Promise<string>(resolve => execFile("openshell", args, {
-    env: { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR }, timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 1 << 20,
+    env: openshellEnv(), timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 1 << 20,
   }, (_error, out) => resolve(String(out ?? ""))))
   // The worker can write to stdout directly. Even the exit status saved in activity is self-reported.
   const line = stdout.split("\n").reverse().find(line => line.trimStart().startsWith(marker))
@@ -159,10 +165,9 @@ export class OpenShell implements Runtime {
     const content = endpointPolicy([test], binding)
     try {
       await this.provision({ sandbox: name, scope: { policy: content } } as Grant, () => {})
-      const { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR } = process.env
       const stdout = await new Promise<string>(resolve => execFile("openshell", ["sandbox", "exec", "-n", name,
         "--no-login-shell", "--", binary, "-I", "-c", probeProgram, binding.host, String(binding.port), test.method,
-        test.path, config.header, config.variable], { env: { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR }, timeout: 45_000,
+        test.path, config.header, config.variable], { env: openshellEnv(), timeout: 45_000,
         killSignal: "SIGKILL", maxBuffer: 1 << 16 }, (_error, out) => resolve(String(out ?? ""))))
       const line = stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-PROBE ")) ?? ""
       return probeResult(line, config.vault!.expect)

@@ -463,14 +463,17 @@ async function vaultCall(path, payload, done) {
   busy = true
   const current = ++generation
   modal.close()
+  let outcome = done
   try {
     await api(path, payload)
-    if (current === generation) message(done)
   } catch (error) {
-    if (current === generation) message(vaultErrors[error.message] ?? "Could not confirm the change. Check the vault.")
+    outcome = vaultErrors[error.message] ?? "Could not confirm the change. Check the vault."
   } finally {
-    if (current === generation) await sync(true, true)
-    else busy = false
+    // Report only once the view is current and taps work again: a tap while busy is ignored.
+    if (current === generation) {
+      await sync(true, true)
+      message(outcome)
+    } else busy = false
   }
 }
 

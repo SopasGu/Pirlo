@@ -49,7 +49,7 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: vault-console
-          path: artifacts/vault.png
+          path: artifacts/vault*.png
           if-no-files-found: ignore
       - name: Runtime diagnostics
         if: always()
