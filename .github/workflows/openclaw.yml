@@ -18,6 +18,10 @@ on:
         description: Run the whole lab twice on the same runner, as a home VM reruns it (dry run, then series)
         type: boolean
         default: false
+      paired:
+        description: Run the plugin in paired mode (owner rules per agent) instead of the legacy roles; needs isolated off
+        type: boolean
+        default: false
       trials_expect:
         description: Expected stand-in outcomes, variant=outcome:reason comma-separated, checked exactly
         type: string
@@ -67,10 +71,15 @@ jobs:
           PIRLO_OPENCLAW: "1"
           ISOLATED: ${{ inputs.isolated }}
           PIRLO_GATE: ${{ inputs.gate && '1' || '' }}
+          PIRLO_PAIRED: ${{ inputs.paired && '1' || '' }}
           PIRLO_TRIALS: ${{ inputs.trials }}
           PIRLO_TRIALS_EXPECT: ${{ inputs.trials_expect }}
           REPEAT: ${{ inputs.repeat }}
         run: |
+          if [[ -n "$PIRLO_PAIRED" && ( "$ISOLATED" == true || -n "$PIRLO_TRIALS" || -n "$PIRLO_GATE" ) ]]; then
+            echo "The paired lab runs alone on a single host: set isolated off, no gate, no trials" >&2
+            exit 1
+          fi
           if [[ -n "$PIRLO_TRIALS" && "$PIRLO_TRIALS" != standin:* ]]; then
             echo "GitHub runners only run the stand-in model" >&2
             exit 1
