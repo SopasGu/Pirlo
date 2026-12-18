@@ -14,7 +14,7 @@ service:
 vault:
   destination:
     hosts: [host.openshell.internal]
-    ports: [18766]
+    ports: [18766, 18772]           # two simulated consoles, each with its own key
   fields:
     camera: { title: Camera ID, format: slug, min: 1, max: 24 }
     preset: { title: Front door preset, format: digits, min: 1, max: 2 }

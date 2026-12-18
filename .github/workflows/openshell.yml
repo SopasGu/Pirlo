@@ -6,6 +6,10 @@ on:
         description: Run the owner Vault lab instead of the qualification lab
         type: boolean
         default: false
+      agents:
+        description: Run the paired agents lab (several services, owner rules per agent) instead
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -35,7 +39,7 @@ jobs:
           "$RUNNER_TEMP/fidelity/bin/python" fidelity.py "$spec" ../../services/protect-mock/operations.yaml | tee -a "$GITHUB_STEP_SUMMARY"
           "$RUNNER_TEMP/fidelity/bin/python" fidelity.py "$spec" ../../services/protect/operations.yaml | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Prepare the mobile owner browser for the Vault
-        if: ${{ inputs.vault }}
+        if: ${{ inputs.vault || inputs.agents }}
         run: |
           npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.0
           "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install chromium --only-shell
@@ -43,6 +47,7 @@ jobs:
       - name: Qualify Docker and OpenShell
         env:
           PIRLO_VAULT: ${{ inputs.vault && '1' || '' }}
+          PIRLO_AGENTS: ${{ inputs.agents && '1' || '' }}
         run: bash tests/openshell/probe.sh
       - name: Keep the phone Vault screenshot
         if: ${{ always() && inputs.vault }}
@@ -50,6 +55,13 @@ jobs:
         with:
           name: vault-console
           path: artifacts/vault*.png
+          if-no-files-found: ignore
+      - name: Keep the phone Agents screenshots
+        if: ${{ always() && inputs.agents }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: agents-console
+          path: artifacts/agents*.png
           if-no-files-found: ignore
       - name: Runtime diagnostics
         if: always()
