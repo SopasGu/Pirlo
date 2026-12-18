@@ -20,7 +20,8 @@ const paths = {
   status: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
 }
-const titles = { approvals: "Approvals", vault: "Vault", agents: "Agents", active: "Active access", activity: "Activity" }
+const titles = { approvals: "Approvals", vault: "Vault", agents: "Agents", active: "Active access", activity: "Activity",
+  catalog: "Add a service" }
 const labels = {
   requested: "Requested", approved: "Approved", provisioning: "Setting up", active: "Active", closing: "Closing",
   closed: "Closed", cleanup_unconfirmed: "Cleanup unconfirmed", timed_out: "Timed out", denied: "Denied", executed: "Executed",
@@ -37,8 +38,16 @@ const pill = state => `<span class="pill ${state}">${labels[state]}</span>`
 let key = "", data, offset = 0, generation = 0, lastSuccess = 0, filter = "All", busy = false, toast
 // The Vault adapter the add form is for, and whether the owner opened the form beside existing items.
 let vaultService, vaultAdding = false
+// An OpenAPI import in progress: the uploaded text, Pirlo's preview, the owner's choices and the review.
+// Held in memory only, and cleared on lock.
+let importState
 $("#lock").innerHTML = icon("lock")
 $("#back").innerHTML = icon("back")
+
+function quiet() {
+  clearTimeout(toast)
+  $("#notice").hidden = true
+}
 
 function message(text) {
   clearTimeout(toast)
@@ -65,6 +74,7 @@ function lock(error = "") {
   data = undefined
   lastSuccess = 0
   busy = false
+  importState = undefined
   modal.close()
   modal.innerHTML = ""
   $("#lock").hidden = $("#back").hidden = $("#footer").hidden = $("#notice").hidden = true
@@ -119,6 +129,7 @@ async function sync(force = false, afterDecision = false) {
     data = fresh
     // Do not wipe a vault form the owner is filling in. A forced refresh after submitting still renders.
     const editing = [...document.querySelectorAll("#vault-add input")].some(i => i.value)
+      || (route()[0] === "catalog" && !!importState)
     if (force || (changed && !editing)) render()
     tick()
   } catch (error) {
@@ -331,16 +342,261 @@ function vault() {
       <span class="eyebrow">${escapeText(s.title)}</span><h3>${escapeText(item.title)}</h3><p>${escapeText(item.description)}</p>
       <details><summary>Allowed routes</summary>${item.routes.map(r => `<p><code>${escapeText(r.method)} ${escapeText(r.path)}</code></p>`).join("")}</details>
       </article>`).join("")).join("")
-    return `${v.items.map(item => vaultItem(v, item)).join("")}${form}${operations}
+    return `${v.items.map(item => vaultItem(v, item)).join("")}${form}${catalogLink()}${operations}
       ${events ? `<div class="panel"><span class="eyebrow">Vault history</span>${events}</div>` : ""}`
   }
-  return `<article class="panel"><span class="eyebrow">OpenShell provider</span>
+  return `${catalogLink()}<article class="panel"><span class="eyebrow">OpenShell provider</span>
     <h2>${escapeText(data.service)}</h2><p>Managed by OpenShell</p>
     <p>The key stays with OpenShell. Each operation requires a separate owner decision.</p></article>
     ${Object.entries(data.operations).map(([op, item]) => `<article class="panel">
     <h3>${escapeText(item.title)}</h3><p>${escapeText(item.description)}</p>
     <details><summary>Allowed routes</summary>${item.routes.map(r => `<p><code>${escapeText(r.method)} ${escapeText(r.path)}</code></p>`).join("")}</details>
     </article>`).join("")}`
+}
+
+// Service catalog: native services that ship with Pirlo, and services imported from an OpenAPI
+// description. Every label for an imported operation is Pirlo's own, built from its method and path.
+// The description's prose is never sent to the console, so none of it can appear here.
+function catalogLink() {
+  if (!data.catalog || data.catalog.locked) return ""
+  return `<a class="line panel" href="#catalog"><span><strong>Add a service</strong>
+    <small>UniFi Protect, UniFi Network, or an API from its OpenAPI description</small></span>${icon("chevron")}</a>`
+}
+
+const blockText = {
+  external_ref: "Uses a reference outside the file. Pirlo never follows one.",
+  own_server: "Names its own server.",
+  path_chars: "The path has characters an exact route cannot hold.",
+  partial_param: "A parameter shares a path segment with text.",
+  empty_segment: "The path has an empty segment.",
+  param_name: "A parameter name cannot become a field.",
+  param_repeat: "A parameter appears twice.",
+  path_secret_like: "The path looks like it holds a key.",
+  method_override: "Declares a method-override parameter.",
+  auth_unsupported: "Needs authentication the trusted profile cannot supply",
+  method_unsupported: "Pirlo does not grant this method.",
+  operation_invalid: "Pirlo cannot read this operation.",
+  parameters_invalid: "Pirlo cannot read its parameters.",
+  id_collision: "Its name collides with another operation.",
+}
+const authText = {
+  http_bearer: "a bearer token", http_basic: "basic auth", http_other: "HTTP auth", oauth2: "OAuth 2",
+  openidconnect: "OpenID Connect", mutualtls: "mutual TLS", apikey_query: "a key in the query", apikey_cookie: "a key in a cookie",
+  apikey_other_header: "a key in another header", combined: "several schemes at once", supported: "X-API-Key",
+  external_ref: "an external scheme", undefined_scheme: "an undefined scheme", unknown: "an unknown scheme", invalid: "an invalid requirement",
+}
+const noteText = {
+  no_auth: () => "Describes no authentication",
+  auth_optional: () => "Authentication optional",
+  query_passthrough: n => "Query passes through unchecked: " + n.join(", "),
+  header_passthrough: n => "Headers pass through unchecked: " + n.join(", "),
+  cookie_passthrough: n => "Cookies pass through unchecked: " + n.join(", "),
+  body_passthrough: () => "Body passes through unchecked",
+  format_guessed: () => "Field format guessed",
+  auth: n => "needs " + n.map(k => authText[k] ?? k).join(", "),
+}
+const refusals = {
+  empty: "The file is empty.",
+  too_large: "The description is larger than 1 MiB.",
+  syntax: "Pirlo cannot read this file as JSON or YAML. Anchors, aliases and repeated keys are refused.",
+  swagger2: "This is Swagger 2.0. Pirlo reads OpenAPI 3.0 and 3.1 only.",
+  not_openapi: "This is not an OpenAPI 3.0 or 3.1 description.",
+  no_paths: "The description has no paths.",
+  too_many_operations: "The description has more than 512 operations.",
+  destination: "Enter an https:// address with no user name, query or fragment.",
+  destination_https: "The destination must use HTTPS.",
+  destination_host: "Use a host name or one private (RFC 1918) address. Pirlo refuses public IP addresses, IPv6 literals, localhost, and .local or .internal names.",
+  destination_port: "Use port 443, or a port from 1024 to 65535.",
+  destination_path: "The base path must be plain segments, without encoding or wildcards.",
+  selection: "Choose 1 to 32 operations Pirlo can import.",
+  test: "Choose the key test: a read with no fields.",
+  title: "Enter a name of up to 60 characters. It must not look like a key.",
+  seconds: "Choose the longest grant.",
+  fields: "Choose a format for each field.",
+  generated_invalid: "These choices do not make a valid operations file.",
+}
+const warningText = {
+  undeclared_behaviour: "Pirlo cannot tell whether the service honours method-override headers or query parameters the description leaves out. OpenShell checks only the method and path.",
+  destination_unlisted: "The description does not list this destination.",
+  field_conflict: "Operations disagree about a field's format. Check it below.",
+  writes: "Some operations can change data.",
+  private_address: "A private address: OpenShell may connect to that one address only.",
+}
+const catalogErrors = {
+  "400": "Pirlo refused these choices. Check them and review again.",
+  "404": "That service no longer exists.",
+  "409": "This changed since you reviewed it, or the name is taken. Review it again.",
+  "413": "The description is larger than 1 MiB.",
+}
+const serverNotes = {
+  server_http: "lists an http:// server, which Pirlo will not use",
+  server_variables: "lists a server with variables",
+  server_relative: "lists a relative server",
+  server_hidden: "lists a server Pirlo cannot show",
+  no_servers: "lists no server",
+}
+const formats = { slug: "Lowercase letters, digits and dashes", digits: "Digits", hex: "Hexadecimal", uuid: "UUID" }
+const mono = text => `<code>${escapeText(text)}</code>`
+
+function nativeCard(n) {
+  const where = n.destination ? (n.destination.hosts === "private-ip" ? "a private address you enter" : n.destination.hosts.join(", "))
+    + " · port " + n.destination.ports.join(", ") : ""
+  const state = {
+    available: `<div class="actions"><button class="primary" data-action="native-add" data-entry="${escapeText(n.entry)}">Add to Pirlo</button></div>`,
+    registered: `<p>Added. Add its key in the Vault.</p>${n.update ? "<p>A newer version ships with Pirlo. Remove this service and add it again to use it.</p>" : ""}`,
+    configured: "<p>Configured when Pirlo started.</p>",
+    in_use: `<p class="warn">Another service already uses the name ${escapeText(n.id)}.</p>`,
+  }[n.state] ?? ""
+  return `<article class="panel" id="native-${escapeText(n.entry)}"><span class="eyebrow">Built into Pirlo · OpenShell profile ${escapeText(n.profile.id)}</span>
+    <h2>${escapeText(n.title)}</h2>
+    <p>${count(n.operations.length, "operation")} · ${where ? escapeText(where) + " · " : ""}key in the ${escapeText(n.profile.header)} header</p>
+    <details><summary>Operations and routes ${icon("chevron")}</summary>${n.operations.map(o => `<p><strong>${escapeText(o.title)}</strong><br>
+      ${escapeText(o.description)}<br>${o.routes.map(r => mono(r.method + " " + r.path)).join("<br>")}</p>`).join("")}</details>
+    ${state}</article>`
+}
+
+function catalogHome(c) {
+  const registered = c.registered.map(r => `<div class="line"><span><strong>${escapeText(r.title)}</strong>
+      <small>${r.kind === "openapi" ? "Imported · " + escapeText(r.destination ?? "") : "Built in"} · ${count(r.keys, "key")}</small></span>
+      ${r.keys ? "<small>Remove its keys first</small>" : `<button class="secondary" data-action="catalog-remove" data-id="${escapeText(r.id)}">Remove</button>`}</div>`).join("")
+  const history = c.history.slice(-6).reverse().map(e => `<p class="line"><span><strong>${e.action === "registered" ? "Added" : "Removed"}
+      · ${escapeText(e.title ?? e.service)}</strong><small>${stamp(e.at)} · ${e.kind === "openapi" ? "OpenAPI import" : "built in"}</small></span></p>`).join("")
+  return `<div class="panel"><p>Adding a service lets you store its key in the Vault. No agent gets access: every agent stays at Never until you set a rule.</p></div>
+    ${c.natives.map(nativeCard).join("")}
+    <form class="panel vault-form" id="import-form"><span class="eyebrow">Import an OpenAPI description</span><h2>Another API</h2>
+      <p>Pirlo reads only paths, methods, parameters and the security scheme. It ignores every description and never follows links outside the file. Nothing is added until you review and confirm.</p>
+      <label for="import-file">OpenAPI 3.0 or 3.1 file, JSON or YAML</label>
+      <input id="import-file" type="file" accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml">
+      <p>Supported: a key sent whole in the ${escapeText(c.importProfile.header)} header, over HTTPS. OpenShell needs the profile ${escapeText(c.importProfile.id)} from ${mono(c.importProfile.file)}.</p>
+    </form>
+    ${registered ? `<div class="panel"><span class="eyebrow">Added services</span>${registered}</div>` : ""}
+    ${history ? `<div class="panel"><span class="eyebrow">Catalog history</span>${history}</div>` : ""}`
+}
+
+// The fields the chosen operations need, one per name, with the format the owner picked or Pirlo's guess.
+function importFields(s) {
+  const fields = new Map()
+  for (const c of s.preview.candidates)
+    if (s.selected.includes(c.key)) for (const f of c.fields) if (!fields.has(f.name)) fields.set(f.name, f)
+  return [...fields.values()]
+}
+
+function importSelect(s) {
+  const p = s.preview
+  const usable = p.candidates.filter(c => !c.blocked)
+  const blocked = p.candidates.filter(c => c.blocked)
+  const notes = c => c.notes.map(n => noteText[n.code]?.(n.names ?? []) ?? n.code)
+  const label = c => c.path === null ? "(path not shown)" : c.method + " " + c.path
+  const servers = p.servers.map(x => mono(x.url)).join(" ")
+  const remarks = p.serverNotes.map(n => serverNotes[n]).filter(Boolean)
+  return `<div class="panel"><span class="eyebrow">OpenAPI ${escapeText(p.version)} · read by Pirlo</span><h2>Choose operations</h2>
+      <p>${p.counts.importable} of ${count(p.counts.total, "operation")} can be imported. Pirlo wrote every label here from the method and path.</p>
+      ${p.auth.supported ? "" : `<p class="warn">No security scheme sends a key in the ${escapeText(p.auth.header)} header, so only operations without authentication can be imported.</p>`}
+    </div>
+    <form class="panel vault-form" id="import-select">
+      <label for="import-title">Name in Pirlo</label>
+      <input id="import-title" maxlength="60" autocomplete="off" required value="${escapeText(s.title)}">
+      <label for="import-base">Destination, https://</label>
+      <input id="import-base" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" required value="${escapeText(s.base)}">
+      <p>${servers ? "The description suggests " + servers + ". It is unverified: check that this is the service you mean." : "Enter the service's address."}
+        ${remarks.length ? " It also " + escapeText(remarks.join("; ")) + "." : ""}</p>
+      <fieldset class="picks"><legend>Operations agents may request</legend>
+      ${usable.map((c, i) => `<label class="choice"><input type="checkbox" id="import-op-${i}" data-key="${escapeText(c.key)}"${s.selected.includes(c.key) ? " checked" : ""}>
+        <span><strong>${mono(label(c))}</strong><small>${c.writes ? "Can change data" : "Read"}${notes(c).map(n => " · " + escapeText(n)).join("")}</small></span></label>`).join("")
+        || "<p>None of the operations can be imported.</p>"}
+      </fieldset>
+      ${importFields(s).map(f => `<label for="import-format-${escapeText(f.name)}">Format of ${escapeText(f.param)}</label>
+        <select id="import-format-${escapeText(f.name)}" data-format="${escapeText(f.name)}">${Object.entries(formats).map(([value, title]) =>
+          `<option value="${value}"${(s.formats[f.name] ?? f.format) === value ? " selected" : ""}>${title}</option>`).join("")}</select>`).join("")}
+      <label for="import-test">Key test, one read with no fields</label>
+      <select id="import-test">${usable.filter(c => c.testable).map(c => `<option value="${escapeText(c.key)}"${c.key === s.test ? " selected" : ""}>${escapeText(label(c))}</option>`).join("")
+        || '<option value="">No read without fields</option>'}</select>
+      <label for="import-seconds">Longest grant</label>
+      <select id="import-seconds">${data.catalog.grantSeconds.map(x => `<option value="${x}"${x === s.seconds ? " selected" : ""}>${duration(x)}</option>`).join("")}</select>
+      <div class="actions"><button type="button" class="secondary" data-action="import-cancel">Cancel</button>
+      <button class="primary">Review</button></div>
+    </form>
+    ${blocked.length ? `<details class="panel"><summary>Not importable (${blocked.length}) ${icon("chevron")}</summary>
+      ${blocked.map(c => `<p>${mono(label(c))}<br><small>${escapeText(blockText[c.blocked] ?? c.blocked)}${c.notes.length ? " · " + escapeText(notes(c).join(" · ")) : ""}</small></p>`).join("")}</details>` : ""}`
+}
+
+function importReview(s) {
+  const r = s.review
+  const d = r.destination
+  return `<article class="panel" id="import-review"><span class="eyebrow">Review before adding</span><h2>${escapeText(r.title)}</h2>
+    <dl><dt>Destination</dt><dd>${escapeText(d.host)}:${d.port}</dd>
+    <dt>Base path</dt><dd>${d.basePath ? mono(d.basePath) : "None"}</dd>
+    <dt>Key</dt><dd>Sent whole in ${escapeText(r.header)}, held by OpenShell</dd>
+    <dt>OpenShell profile</dt><dd>${escapeText(r.profile)}</dd>
+    <dt>Key test</dt><dd>${mono(r.test.method + " " + r.test.route)}</dd>
+    <dt>Longest grant</dt><dd>${duration(r.maxSeconds)}</dd>
+    ${r.fields.map(f => `<dt>${escapeText(f.title)}</dt><dd>${escapeText(formats[f.format])}, ${f.min === f.max ? f.min : f.min + " to " + f.max} characters</dd>`).join("")}
+    </dl>
+    <h3>Operations agents may request</h3>
+    ${r.operations.map(o => `<p>${mono(o.method + " " + o.route)}<br><small>${o.writes ? "Can change data" : "Read"}${o.notes
+      .map(n => " · " + escapeText(noteText[n.code]?.(n.names ?? []) ?? n.code)).join("")}</small></p>`).join("")}
+    ${r.warnings.map(w => `<p class="warn">${escapeText(warningText[w] ?? w)}</p>`).join("")}
+    <form id="import-confirm">
+      <label class="confirm"><input type="checkbox" id="import-ok" required>
+        <span>I checked this destination and these exact routes. No agent gets access until I set a rule.</span></label>
+      <div class="actions"><button type="button" class="secondary" data-action="import-back">Back</button>
+      <button class="primary">Add to Pirlo</button></div>
+    </form></article>`
+}
+
+function catalog() {
+  const c = data.catalog
+  if (!c) return empty("vault", "Catalog unavailable", "This controller does not offer the service catalog.")
+  if (c.locked) return empty("vault", "Catalog closed", "Legacy lab worker tokens tie this controller to the one service it started with.")
+  if (importState?.review) return importReview(importState)
+  if (importState?.preview) return importSelect(importState)
+  return catalogHome(c)
+}
+
+// Copy what the owner entered into memory, so a re-render keeps it.
+function captureImport() {
+  if (!importState || importState.review || !$("#import-select")) return
+  const s = importState
+  s.title = $("#import-title").value
+  s.base = $("#import-base").value.trim()
+  s.selected = [...main.querySelectorAll("[data-key]")].filter(i => i.checked).map(i => i.dataset.key)
+  s.test = $("#import-test").value
+  s.seconds = Number($("#import-seconds").value)
+  for (const select of main.querySelectorAll("[data-format]")) s.formats[select.dataset.format] = select.value
+}
+
+function importSelection(s) {
+  const fields = Object.fromEntries(importFields(s).map(f => [f.name, s.formats[f.name] ?? f.format]))
+  return { spec: s.spec, title: s.title, base: s.base, operations: s.selected, test: s.test, fields, seconds: s.seconds }
+}
+
+async function readImport(input) {
+  const file = input.files?.[0]
+  input.value = ""
+  if (!file) return
+  // A UTF-8 file over this size cannot fit the controller's limit of 1,048,576 characters.
+  if (file.size > 1048576 * 4) return message(refusals.too_large)
+  const spec = await file.text()
+  if (spec.length > 1048576) return message(refusals.too_large)
+  vaultCall("catalog/openapi/preview", { spec }, "", catalogErrors, preview => {
+    if (preview.refused) return message(refusals[preview.refused] ?? "Pirlo cannot import this file.")
+    const test = preview.candidates.find(c => !c.blocked && c.testable)
+    importState = { spec, preview, selected: [], formats: {}, title: "", seconds: 120,
+      base: preview.servers[0]?.url ?? "https://", test: test?.key ?? "" }
+    render()
+    message(preview.counts.importable ? "Read by Pirlo. Choose what agents may request." : "Pirlo found nothing it can import.")
+  })
+}
+
+function nativeDialog(n) {
+  modal.innerHTML = `<h2 id="dialog-title">Add ${escapeText(n.title)}?</h2>
+    <p>Pirlo adds it to the Vault with ${count(n.operations.length, "operation")}. No agent gets access: every agent stays at Never until you set a rule.</p>
+    <p>The OpenShell gateway needs the profile ${escapeText(n.profile.id)} from ${mono(n.profile.file)}.</p>
+    <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
+    <button class="primary" id="confirm">Add</button></div>`
+  $("#confirm").onclick = () => vaultCall("catalog/native", { entry: n.entry, revision: n.revision },
+    n.title + " added. Add its key in the Vault.", catalogErrors)
+  modal.showModal()
 }
 
 function agentList(agents) {
@@ -514,12 +770,13 @@ function render() {
     approvals: () => requests.map(grantCard).join("") || empty("approvals", "All caught up", "New access requests will appear here."),
     active: () => live.map(grantCard).join("") || empty("active", "No open grants", "Approved access will appear here until cleanup is confirmed."),
     agents: () => data.agents ? pairedAgents() : agentList(agents),
-    vault, activity,
+    vault, activity, catalog,
   }
   const previous = document.activeElement?.id
   const drafts = [...main.querySelectorAll("select")].map(el => [el.id, el.value])
   const expanded = [...main.querySelectorAll("details[id][open]")].map(el => el.id)
   $("#back").hidden = !title
+  $("#back").href = view === "catalog" ? "#vault" : "#home"
   $("#lock").hidden = preview
   document.title = (title || "Owner console") + " · Pirlo"
   main.innerHTML = title
@@ -554,6 +811,13 @@ main.addEventListener("change", event => {
   if (event.target.id === "vault-service") {
     vaultService = event.target.value
     return render()
+  }
+  if (event.target.id === "import-file") return readImport(event.target)
+  // A different set of operations can need different fields: show their formats.
+  if (event.target.closest("#import-select")) {
+    captureImport()
+    if (event.target.dataset.key) render()
+    return
   }
   if (event.target.matches("select")) updateDuration(event.target)
 })
@@ -670,6 +934,31 @@ document.addEventListener("submit", event => {
     const done = mode === "never" ? "Access removed" : mode === "auto" ? "Automatic access saved" : "Saved. Pirlo will ask you each time."
     return vaultCall("rules", payload, done, policyErrors)
   }
+  if (form.id === "import-form") return
+  if (form.id === "import-select") {
+    captureImport()
+    const selection = importSelection(importState)
+    return vaultCall("catalog/openapi/review", selection, "", catalogErrors, review => {
+      if (review.refused) return message(refusals[review.refused] ?? "Pirlo refused these choices.")
+      importState.review = review
+      importState.selection = selection
+      quiet()
+      render()
+      window.scrollTo(0, 0)
+    })
+  }
+  if (form.id === "import-confirm") {
+    if (!$("#import-ok").checked || !importState?.review) return
+    const { selection, review } = importState
+    return vaultCall("catalog/openapi/register", { selection, revision: review.revision, confirm: true },
+      "", catalogErrors, done => {
+        importState = undefined
+        vaultService = done.registered
+        vaultAdding = true
+        location.hash = "vault"
+        message(done.title + " added. Add its key below.")
+      })
+  }
   if (form.id === "vault-rotate") {
     const payload = { key: $("#vault-new-key").value }
     $("#vault-new-key").value = ""
@@ -712,6 +1001,21 @@ document.addEventListener("click", event => {
     vaultAdding = true
     return render()
   }
+  if (action === "native-add") {
+    const native = data.catalog?.natives.find(n => n.entry === btn.dataset.entry)
+    return native && nativeDialog(native)
+  }
+  if (action === "import-cancel") {
+    importState = undefined
+    return render()
+  }
+  if (action === "import-back") {
+    importState.review = undefined
+    return render()
+  }
+  if (action === "catalog-remove") return confirmDialog("Remove this service?",
+    "It leaves the Vault. Add it again from the catalog to use it.", "Remove",
+    () => vaultCall("catalog/" + btn.dataset.id + "/remove", {}, "Service removed", catalogErrors))
   if (action === "vault-test") return vaultCall("vault/" + btn.dataset.item + "/test", {}, "Test started")
   if (action === "vault-rotate") return rotateDialog(btn.dataset.item)
   if (action === "vault-remove") return removeDialog(btn.dataset.item)

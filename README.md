@@ -2,6 +2,8 @@
 
 **Pirlo lets you share what your AI agents can do without sharing the keys that let them do it.** Give two agents access to the same account, grant each different permissions, and revoke either independently. NVIDIA OpenShell enforces the boundaries.
 
+[First hands-on trial](docs/hands-on.md) · [MCP tools](docs/mcp.md) · [Roadmap and browser logins](docs/roadmap.md)
+
 > **Status — isolated OpenClaw lab.** The [console](console/README.md) lets an owner review requests, shorten grants and revoke access. The [TypeScript controller](controller/README.md) handles authorization, SQLite records, OpenShell policy checks and recovery. The [OpenClaw plugin](openclaw/README.md) connects delegated workers to two simulated camera operations. The [VM lab](tests/vm/README.md) runs OpenClaw in a restricted guest and uses a test proxy for owner identity. Live Tailscale and camera hardware are still untested. See the [validation checklist](docs/spike.md) and [decision log](docs/decisions.md).
 
 The [remote-first build plan](docs/build-plan.md) starts with a disposable Linux environment, synthetic credentials, and a simulated camera. It defines what must pass before testing on a home network.

@@ -157,3 +157,18 @@ test("terminal session events release that session only; turn boundaries and res
     assert.notEqual(ends[0].session, ends[1].session)
   } finally { await fake.close() }
 })
+
+test("paired MCP tools expose constrained arguments and never send code alongside them", async () => {
+  const mcp = { tool: "move_camera", arguments: { preset: [1] } }
+  const fake = await pirlo({ access: [{ ...cell, mcp }] })
+  try {
+    const h = host(fake)
+    await h.start()
+    const list = await h.tool("pirlo_list_access").execute("list", {})
+    assert.deepEqual(list.details.access[0].mcp, mcp)
+    const input = { grantId: GRANT, arguments: { preset: 1 } }
+    await h.tool("pirlo_execute").execute("invoke", input)
+    assert.deepEqual(fake.calls.at(-1).body, { arguments: input.arguments })
+    await assert.rejects(h.tool("pirlo_execute").execute("bad", { ...input, code: "print(1)" }))
+  } finally { await fake.close() }
+})

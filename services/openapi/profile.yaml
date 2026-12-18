@@ -1,0 +1,17 @@
+# The one trusted OpenShell provider profile for services the owner imports from an OpenAPI
+# description. Import it into the gateway once:  openshell profile import -f services/openapi/profile.yaml
+#
+# A description never chooses a profile, credential variable, header or sandbox. Pirlo accepts an
+# import only when its operations use an apiKey security scheme in exactly this header, because
+# OpenShell 0.1.12 inserts the key as the whole header value (docs/spike.md S1.3, S2.1). The
+# controller's constants in controller/openapi.ts (TRUSTED) must match this file; a test checks it.
+id: pirlo-openapi
+display_name: Pirlo OpenAPI import
+description: Owner-added API key for a service imported from an OpenAPI description, sent as X-API-Key
+category: other
+credentials:
+  - name: api_key
+    env_vars: [OPENAPI_API_KEY]
+    required: true
+    auth_style: header
+    header_name: X-API-Key

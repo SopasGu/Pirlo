@@ -1,3 +1,4 @@
+import { authorize, mcpProgram } from "./mcp.ts"
 import { randomUUID } from "node:crypto"
 import { digest, fixedResource, serviceById, services, type Binding, type Scope } from "./catalog.ts"
 import { Failure, Store, type Grant } from "./store.ts"
@@ -55,12 +56,17 @@ export class Controller {
     this.runtime = runtime
     this.now = now
     if (paired) this.agents = new Agents(store, () => this.now(), () => this.enforce())
-    if (services.some(s => s.spec.vault)) this.vault = new Vault(store, runtime, () => this.now(), () => store.all(), item => {
-      for (const g of store.all())
+    if (services.some(s => s.spec.vault)) this.enableVault()
+  }
+
+  // The Vault exists once any service has a vault section, including one the owner registers later.
+  enableVault(): Vault {
+    return this.vault ??= new Vault(this.store, this.runtime, () => this.now(), () => this.store.all(), item => {
+      for (const g of this.store.all())
         if (["approved", "provisioning", "active"].includes(g.state) && g.scope.credential?.item === item)
           this.close(g.id, "credential_changed")
       // A removed item takes the owner's rules for it along.
-      if (!store.vaultItems().some(i => i.id === item)) this.agents?.dropResource(item)
+      if (!this.store.vaultItems().some(i => i.id === item)) this.agents?.dropResource(item)
     })
   }
 
@@ -182,11 +188,19 @@ export class Controller {
   }
 
   async execute(id: string, client: string, data: unknown) {
-    fields(data, ["code"])
-    // The code is untrusted. OpenShell's policy, not this check, limits what it can do.
-    if (typeof data.code !== "string" || !data.code.trim() || data.code.length > CODE_LIMIT || data.code.includes("\0"))
-      throw new Failure(400)
     const grant = this.assigned(id, client)
+    const { mcp, header, variable } = grant.scope
+    let code: string
+    if (mcp) {
+      fields(data, ["arguments"])
+      const args = authorize(mcp.rule, data.arguments)
+      code = mcpProgram({ host: mcp.host, port: mcp.port, path: mcp.path, header, variable }, [mcp.rule], args)
+    } else {
+      fields(data, ["code"])
+      if (typeof data.code !== "string" || !data.code.trim() || data.code.length > CODE_LIMIT || data.code.includes("\0"))
+        throw new Failure(400)
+      code = data.code
+    }
     if (grant.state !== "active" || this.executing.has(id)) throw new Failure(409)
     this.executing.add(id)
     try {
@@ -205,7 +219,7 @@ export class Controller {
         throw new Failure(409)
       }
       if (this.status(id).state !== "active") throw new Failure(409)
-      const result = await this.runtime.execute(grant, data.code)
+      const result = await this.runtime.execute(grant, code)
       // Record every run, including one whose output is withheld because the grant closed.
       this.store.executed(id, this.now(), "exit " + result.exit)
       if (this.status(id).state !== "active") throw new Failure(409)

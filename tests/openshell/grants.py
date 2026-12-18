@@ -296,6 +296,10 @@ if __name__ == "__main__":
     server = serve(KEY, context=context)
     if os.getenv("PIRLO_AGENTS") == "1":
         # Paired agents create their providers through the Vault too.
+        from mcp_lab import run as mcp
+        mcp(WORK)
+        from openapi_lab import run as openapi
+        openapi(WORK)
         from agents_lab import run as agents
         agents(WORK, server, KEY, FRONT)
         server.shutdown()

@@ -19,7 +19,7 @@ export const descriptions = {
   pirlo_request_access: "Request one operation from pirlo_list_access. With ask, this waits while the owner decides in "
     + "Pirlo; with auto it starts at once. Returns the grant's state: active, denied or timed_out.",
   pirlo_access_status: "Check one of your grants again, waiting up to 90 seconds for a pending decision.",
-  pirlo_execute: "Run your own Python 3.12 code in the grant's OpenShell sandbox while it is active. Read the base URL, "
+  pirlo_execute: "For MCP pass only grantId and arguments using exactly the listed keys and values. Otherwise run your own Python 3.12 code in the grant's OpenShell sandbox while it is active. Read the base URL, "
     + "routes, header and environment variable from pirlo_list_access. The variable holds a placeholder; OpenShell inserts "
     + "the real key only on the routes listed, and other routes return 403. Print what you need: up to 4,000 characters "
     + "of output come back.",
@@ -41,9 +41,10 @@ export const parameters = {
   pirlo_execute: {
     properties: {
       grantId,
+      arguments: { type: "object", description: "MCP arguments from the approved operation. Never include code." },
       code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters (an emoji counts as two)" },
     },
-    required: ["grantId", "code"],
+    required: ["grantId"],
   },
   pirlo_release_access: { properties: { grantId }, required: ["grantId"] },
 }
@@ -186,6 +187,7 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
         const keys = Object.keys(input ?? {})
         if (keys.some(k => !Object.hasOwn(properties, k)) || required.some(k => !(k in input))
             || ("grantId" in input && !UUID.test(input.grantId))
+            || (toolName === "pirlo_execute" && ("code" in input) === ("arguments" in input))
             || ("code" in input && (typeof input.code !== "string" || input.code.length > 8192))
             || ("purpose" in input && (typeof input.purpose !== "string" || !input.purpose.trim() || input.purpose.length > 160))
             || ("seconds" in input && !Number.isInteger(input.seconds))
@@ -207,7 +209,7 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
           details = { access: cells.map(c => ({ resource: c.resource, service: c.service, operation: c.operation,
             title: c.title, description: c.description, mode: c.mode, maxSeconds: c.seconds,
             ...(c.expires ? { automaticUntil: new Date(c.expires).toISOString() } : {}),
-            baseUrl: c.baseUrl, header: c.header, credentialVariable: c.credentialVariable, routes: c.routes })) }
+            ...(c.mcp ? { mcp: c.mcp } : {}), baseUrl: c.baseUrl, header: c.header, credentialVariable: c.credentialVariable, routes: c.routes })) }
           if (!cells.length) details.note = "The owner has not allowed you anything yet."
         } else if (toolName === "pirlo_request_access") {
           const cells = (await call("access", as)).filter(c =>
@@ -227,7 +229,7 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
               operation: cell.operation }
           }
         } else if (toolName === "pirlo_execute") {
-          details = await call("grants/" + input.grantId + "/execute", { ...as, data: { code: input.code }, timeout: 90_000 })
+          details = await call("grants/" + input.grantId + "/execute", { ...as, data: "arguments" in input ? { arguments: input.arguments } : { code: input.code }, timeout: 90_000 })
         } else {
           const grant = toolName === "pirlo_release_access"
             ? await call("grants/" + input.grantId + "/release", { ...as, data: {} })

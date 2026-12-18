@@ -1,3 +1,4 @@
+import { mcpProgram } from "./mcp.ts"
 import { execFile } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
@@ -172,6 +173,13 @@ export class OpenShell implements Runtime {
       binary: spec.binary, variable: spec.variable, profile: spec.profile } as Scope
     try {
       await this.provision({ sandbox: name, scope } as Grant, () => {})
+      const rules = Object.values(service.operations).flatMap(op => op.mcp ? [op.mcp] : [])
+      if (rules.length) {
+        const program = mcpProgram({ host: binding.host, port: binding.port, path: test.path, header: spec.header,
+          variable: spec.variable }, rules)
+        const check = await exec(name, scope, program)
+        return check.exit === 0 && check.output.trim() === "verified" ? "ok" : "setup_failed"
+      }
       const stdout = await new Promise<string>(resolve => execFile("openshell", ["sandbox", "exec", "-n", name,
         "--no-login-shell", "--", spec.binary, "-I", "-c", probeProgram, binding.host, String(binding.port), test.method,
         test.path, spec.header, spec.variable], { env: openshellEnv(), timeout: 45_000,

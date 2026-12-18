@@ -1,0 +1,5 @@
+{
+  "title": "MCP camera lab", "provider": "camera-mcp",
+  "host": "host.openshell.internal", "port": 18773, "path": "/mcp",
+  "tools": [{"name":"move_camera","arguments":{"camera":["front_door"],"preset":[1]}}]
+}

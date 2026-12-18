@@ -1,0 +1,10 @@
+id: pirlo-mcp
+display_name: Pirlo MCP
+description: Owner-approved tools on a single HTTPS MCP service
+category: other
+credentials:
+  - name: api_key
+    env_vars: [PIRLO_MCP_KEY]
+    required: true
+    auth_style: header
+    header_name: X-API-Key
