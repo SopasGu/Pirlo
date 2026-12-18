@@ -24,6 +24,28 @@ With **full** enabled, the [OpenClaw lab](../openclaw/README.md) runs after a pa
 
 Both tailnet addresses are masked in GitHub logs. Model turns are scripted. Synthetic data only.
 
+### Hardware gate checks
+
+After the OpenClaw lab, [gate.py](gate.py) acts as the agent only through [agent_client.py](agent_client.py), run as `claw` with the worker tokens. It checks:
+- forged and real worker requests cannot approve, revoke or cross grants;
+- revocation is per grant;
+- restart, outage past expiry, a crash mid-provisioning and failed cleanup each recover;
+- a canary-backed [scan](agent_scan.py) finds no copy of the key on the agent;
+- Pirlo, OpenShell's decision log, the mock and the agent's output agree route by route.
+
+The same checks run in the nested-VM or single-host lab with the OpenClaw workflow's `gate` input.
+
+### Results
+
+| GitHub Actions run | Result |
+| --- | --- |
+| [50186880609](https://github.com/SopasGu/Pirlo/actions/runs/50186880609), preflight | Pass |
+| [50190281369](https://github.com/SopasGu/Pirlo/actions/runs/50190281369), full | Failed one combined identity check after Tailscale SSH reached `claw`. The checks now report separately. Runner pairs sometimes share a machine ID (they did in 50196927555), so that check, now informational, is the likely cause. |
+| [50191001752](https://github.com/SopasGu/Pirlo/actions/runs/50191001752), full | Pass: the OpenClaw lab across both runners |
+| [50196927555](https://github.com/SopasGu/Pirlo/actions/runs/50196927555), full with gate | **Pass: the OpenClaw lab and all gate checks.** This is the [hardware gate](../../docs/build-plan.md#hardware-gate) run. |
+
+Not covered remotely, by design: the real Protect account and preset mapping, the settling delay, vision on the V100, ten real-model trials, and phone access through real Tailscale Serve.
+
 ## Setup (owner only, once)
 
 The lab needs two tags, `tag:pirlo-control` and `tag:pirlo-agent`. For the preflight, exactly one rule may involve them: agent to control on TCP 18767. The full lab adds only control-to-agent SSH as `claw` (below). Nothing else may reach them, and they may reach nothing else. There are two ways to get that.

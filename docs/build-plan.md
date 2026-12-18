@@ -1,6 +1,6 @@
 # Remote-first build and test plan
 
-**Status — remote VM isolation test.** The GitHub Actions lab exercises the [controller API](../controller/README.md), [OpenClaw delegation](../openclaw/README.md) and [mobile console](../console/README.md) together. The [isolated lab](../tests/vm/README.md) runs the agent in a restricted nested KVM guest. Separate workflows cover the controller and browser recovery cases. The [checklist](spike.md) tracks remaining acceptance work. Keep dependencies, test credentials and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
+**Status — hardware gate passed remotely (2026-12-18).** [Run 50196927555](https://github.com/SopasGu/Pirlo/actions/runs/50196927555) ran the full OpenClaw lab and the [gate checks](../tests/two_runner/README.md#hardware-gate-checks) across two GitHub-hosted runners joined only by a dedicated tailnet. Stage 6 on home hardware is next. The GitHub Actions lab exercises the [controller API](../controller/README.md), [OpenClaw delegation](../openclaw/README.md) and [mobile console](../console/README.md) together. The [isolated lab](../tests/vm/README.md) runs the agent in a restricted nested KVM guest. Separate workflows cover the controller and browser recovery cases. The [checklist](spike.md) tracks remaining acceptance work. Keep dependencies, test credentials and services in disposable remote environments until the [hardware gate](#hardware-gate) passes.
 
 The [decision log](decisions.md) describes the intended design. The [spike checklist](spike.md) holds individual tests, fallbacks, and result fields. The stages below define the order of work and the evidence needed to advance. A passed mock test establishes behavior only for the components that actually ran.
 
@@ -77,11 +77,16 @@ Correlate three independent records by run, grant, worker, and operation. Pirlo 
 
 Move to home hardware only after a clean remote run demonstrates all of the following.
 
-- [ ] Two independently isolated machines pass the connectivity and management checks. The agent cannot approve, attach, export credentials, or directly reach the mock.
-- [ ] Both workers complete their allowed operations. Cross-use, another preset, and a settings change are explicitly denied. The mock confirms no forbidden operation arrived.
-- [ ] Revoking one grant invalidates the old placeholder while the other grant remains usable.
-- [ ] Partial activation, outage, restart, and failed cleanup produce the documented state and recovery behavior.
-- [ ] Browser and OpenClaw results agree with the three evidence sources. The run report names versions, skipped checks, failure reasons, and remaining hardware-only questions.
+- [x] Two independently isolated machines pass the connectivity and management checks. The agent cannot approve, attach, export credentials, or directly reach the mock.
+  *Result:* Two runners with distinct boot IDs, OpenClaw as `claw` without sudo. The agent reached only Pirlo's worker API over the tailnet; the OpenShell gateway, mock, owner proxy and SSH on control did not answer. Real and forged worker requests could not approve, revoke, read the owner view or cross into the other worker's grant. A canary-backed scan found no copy of the key on the agent.
+- [x] Both workers complete their allowed operations. Cross-use, another preset, and a settings change are explicitly denied. The mock confirms no forbidden operation arrived.
+  *Result:* Each worker's own code got 403 for the settings change, the other preset and the other worker's routes, and succeeded on its own. The mock received only authorized routes.
+- [x] Revoking one grant invalidates the old placeholder while the other grant remains usable.
+  *Result:* After revocation the front grant's sandbox, and its placeholder with it, was removed and the agent's next execution was refused. The status grant kept working. Same-process refusal of a stale placeholder was shown on one host in S7.2.
+- [x] Partial activation, outage, restart, and failed cleanup produce the documented state and recovery behavior.
+  *Result:* A crash mid-provisioning closed the grant as `interrupted` after restart. An outage past the deadline closed it as `expired` on restart, and nothing ran meanwhile. A restart kept a valid grant unchanged. With OpenShell's CLI unavailable, revocation showed `cleanup_unconfirmed` to owner and agent, and Pirlo retried until removal was confirmed.
+- [x] Browser and OpenClaw results agree with the three evidence sources. The run report names versions, skipped checks, failure reasons, and remaining hardware-only questions.
+  *Result:* For both workers, Pirlo's approved routes, OpenShell's `ALLOWED`/`DENIED` decision log, the mock's authenticated ledger and the agent's own output agreed route by route. The run summary lists versions and the open hardware questions. Model turns were scripted; the real-model run is part of Stage 6.
 
 ## Stage 6 — Validate staged hardware
 
