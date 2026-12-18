@@ -297,6 +297,10 @@ if __name__ == "__main__":
     if os.getenv("PIRLO_OPENCLAW") == "1":
         from drive import run
         run(WORK, server, STATUS, FRONT)
+        if os.getenv("PIRLO_LAB") == "two-runner" or os.getenv("PIRLO_GATE") == "1":
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "two_runner"))
+            from gate import gate
+            gate(WORK, server, STATUS, FRONT, KEY)
     elif os.getenv("PIRLO_CONSOLE") == "1":
         subprocess.run(["node", "tests/console/live.cjs", str(WORK)],
                        cwd=Path(__file__).resolve().parents[2], timeout=240, check=True)
