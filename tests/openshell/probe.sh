@@ -17,7 +17,12 @@ free -h
 docker version --format 'Docker {{.Server.Version}}'
 work=$(mktemp -d)
 export PATH="$work:$PATH"
-export OPENSHELL_LOCAL_TLS_DIR="$HOME/.local/state/openshell/tls"
+# Every OpenShell client and gateway file of this run stays under $work (openshell-core paths.rs),
+# so a second run on the same machine starts from nothing and leaves nothing behind.
+export XDG_CONFIG_HOME="$work/xdg/config" XDG_STATE_HOME="$work/xdg/state" XDG_DATA_HOME="$work/xdg/data"
+export OPENSHELL_SYSTEM_GATEWAY_DIR="$work/xdg/system"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_DATA_HOME" "$OPENSHELL_SYSTEM_GATEWAY_DIR"
+export OPENSHELL_LOCAL_TLS_DIR="$XDG_STATE_HOME/openshell/tls"
 release=https://github.com/ai-openshell/openshell/releases/download/v0.1.12
 
 fetch() {

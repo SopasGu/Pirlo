@@ -17,6 +17,8 @@ cleanup() {
     if [[ $1 != 0 && -f "$vm/serial" ]]; then
         grep -Ei 'failed|error|panic|cloud-init.*finished' "$vm/serial" | tail -10 || true
     fi
+    # The control-side forward outlives this script unless stopped, and would hold its ports.
+    pkill -f -- "ssh -F $vm/ssh.conf -fN" || true
     if [[ -n ${guest:-} ]]; then kill "$guest" || true; wait "$guest" || true; fi
     rm -rf "$vm"
 }
