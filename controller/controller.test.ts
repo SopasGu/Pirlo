@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import { Controller, type Runtime } from "./controller.ts"
 import { Failure, Store, type Grant } from "./store.ts"
 import { policy, type Policy } from "./catalog.ts"
-import { matchesPolicy } from "./openshell.ts"
+import { matchesPolicy, providerRule } from "./openshell.ts"
 
 class Lab implements Runtime {
   live = new Map<string, string>()
@@ -96,6 +96,8 @@ test("policy comparison rejects extra provider routes, changed binary, missing p
   } }))
   camera.binaries[0].path = "/bin/sh"
   assert.ok(!matchesPolicy(policy("status"), applied))
+  assert.equal(providerRule("status-api"), "_provider_status_api")
+  assert.equal(providerRule("Work-"), "_provider_work")
 })
 
 test("expiry while waiting for the final acknowledgment blocks dispatch", async () => {

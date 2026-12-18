@@ -69,9 +69,16 @@ async function hasReference(name: string) {
   return answer.trim() === "present"
 }
 
+// OpenShell 0.1.12 names a provider's policy layer this way (openshell-policy compose.rs).
+export function providerRule(provider: string) {
+  const name = provider.replace(/[^A-Za-z0-9_]/g, "_").toLowerCase().replace(/^_+|_+$/g, "")
+  return "_provider_" + (name || "unnamed")
+}
+
 export function matchesPolicy(expected: Policy, applied: unknown) {
+  const layer = providerRule(config.provider)
   return isDeepStrictEqual(applied, { version: 1, network_policies: {
-    ["_provider_" + config.provider]: { name: "_provider_" + config.provider },
+    [layer]: { name: layer },
     [config.provider]: { ...expected.network_policies[config.provider], name: config.provider },
   } })
 }
