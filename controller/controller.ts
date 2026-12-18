@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
-import { catalog, digest, scope, type Operation } from "./catalog.ts"
+import { catalog, config, digest, fixed, scope, type Binding, type Policy } from "./catalog.ts"
 import { Failure, Store, type Grant } from "./store.ts"
+import { Vault, type ProviderRecord } from "./vault.ts"
 
 // Worker code limit in UTF-16 code units (JavaScript string length), matching the plugin.
 export const CODE_LIMIT = 8192
@@ -12,7 +13,12 @@ export interface Runtime {
   provision(grant: Grant, check: () => void): Promise<string>
   verify(grant: Grant): Promise<void>
   execute(grant: Grant, code: string): Promise<Execution>
-  remove(name: string, operation?: Operation): Promise<void>
+  remove(name: string, policy?: Policy): Promise<void>
+  // Vault services only. The key passes through to OpenShell and is never returned.
+  credential?(provider: string): Promise<ProviderRecord | undefined>
+  storeCredential?(provider: string, key: string, update: boolean): Promise<void>
+  deleteCredential?(provider: string): Promise<void>
+  probe?(binding: Binding, name: string): Promise<string>
 }
 
 export function fields(data: unknown, names: string[]): asserts data is Record<string, unknown> {
@@ -37,11 +43,29 @@ export class Controller {
   now: () => number
   jobs = new Map<string, Promise<void>>()
   executing = new Set<string>()
+  vault?: Vault
 
   constructor(store: Store, runtime: Runtime, now = Date.now) {
     this.store = store
     this.runtime = runtime
     this.now = now
+    if (config.vault) this.vault = new Vault(store, runtime, () => this.now(), () => store.all())
+  }
+
+  // The destination every new or approved grant must match.
+  binding(): Binding {
+    return this.vault ? this.vault.binding() : fixed!
+  }
+
+  // A grant whose credential changed since approval must not reach OpenShell again.
+  private async unchanged(g: Grant) {
+    if (!this.vault) return true
+    try {
+      await this.vault.check(g)
+      return true
+    } catch {
+      return false
+    }
   }
 
   request(data: unknown, client = "lab") {
@@ -50,7 +74,7 @@ export class Controller {
     const operation = label(data.operation)
     if (!Object.hasOwn(catalog, operation)) throw new Failure(400)
     const request = { client, asserted, requestedSeconds: seconds(data.seconds, catalog[operation].maxSeconds),
-      scope: scope(operation as Operation) }
+      scope: scope(operation, this.binding()) }
     const old = this.store.byTask(request.client, asserted.task)
     if (old) {
       if (digest([old.asserted, old.requestedSeconds, old.scope]) !== digest([asserted, request.requestedSeconds, request.scope]))
@@ -77,6 +101,10 @@ export class Controller {
     if (grant.state !== "active" || this.executing.has(id)) throw new Failure(409)
     this.executing.add(id)
     try {
+      if (!await this.unchanged(grant)) {
+        this.close(id, "credential_changed")
+        throw new Failure(409)
+      }
       try {
         await this.runtime.verify(grant)
       } catch {
@@ -111,7 +139,7 @@ export class Controller {
       return this.store.save({ ...g, state: "denied" }, this.now(), "owner")
     if (data.decision !== "approve") throw new Failure(400)
     const duration = seconds(data.seconds === undefined ? g.requestedSeconds : data.seconds, g.requestedSeconds)
-    if (digest(g.scope) !== digest(scope(g.scope.operation))) throw new Failure(409)
+    if (digest(g.scope) !== digest(scope(g.scope.operation, this.binding()))) throw new Failure(409)
     const at = this.now()
     if (at >= g.decisionDue) throw new Failure(409)
     const approved = this.store.save({ ...g, state: "approved", deadline: at + duration * 1000 }, at, "owner")
@@ -143,6 +171,10 @@ export class Controller {
         if (this.status(id).state !== "provisioning") throw new Error("Activation cancelled")
       }
       try {
+        if (!await this.unchanged(grant)) {
+          if (this.status(id).state === "provisioning") this.close(id, "credential_changed")
+          throw new Error("Credential changed")
+        }
         const runtimeId = await this.runtime.provision(grant, check)
         check()
         const assigned = { ...grant, runtimeId }
@@ -157,7 +189,7 @@ export class Controller {
     const g = this.store.get(id)
     if (g.state !== "closing" && g.state !== "cleanup_unconfirmed") return
     try {
-      await this.runtime.remove(g.sandbox, g.scope.operation)
+      await this.runtime.remove(g.sandbox, g.scope.policy)
     } catch {
       if (g.state !== "cleanup_unconfirmed")
         this.store.save({ ...g, state: "cleanup_unconfirmed" }, this.now(), "controller")
@@ -168,6 +200,7 @@ export class Controller {
   }
 
   tick() {
+    this.vault?.tick()
     for (const id of this.store.pendingIds()) {
       const g = this.status(id)
       if (["closing", "cleanup_unconfirmed"].includes(g.state)) this.schedule(id)
@@ -179,6 +212,7 @@ export class Controller {
   }
 
   async recover() {
+    await this.vault?.reconcile()
     const live = await this.runtime.inventory()
     for (const id of this.store.pendingIds()) {
       const g = this.status(id)
@@ -186,7 +220,8 @@ export class Controller {
       if (["approved", "provisioning"].includes(g.state)) this.close(g.id, "interrupted")
       if (g.state === "active") {
         try {
-          if (live.get(g.sandbox) !== g.runtimeId || digest(g.scope) !== digest(scope(g.scope.operation)))
+          if (live.get(g.sandbox) !== g.runtimeId || digest(g.scope) !== digest(scope(g.scope.operation, this.binding()))
+              || !await this.unchanged(g))
             throw new Error("Assignment changed")
           await this.runtime.verify(g)
           this.status(g.id)

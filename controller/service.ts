@@ -2,9 +2,16 @@ import { parse } from "yaml"
 
 export interface Route { method: string, path: string }
 export interface OperationSpec { title: string, description: string, routes: Route[], maxSeconds: number }
+export type FieldFormat = "hex" | "slug" | "digits"
+export interface FieldSpec { title: string, format: FieldFormat, min: number, max: number }
+export interface VaultSpec {
+  // "private-ip": the owner enters one RFC 1918 IPv4 address. Otherwise an exact list of host names.
+  hosts: "private-ip" | string[], ports: number[], fields: Record<string, FieldSpec>, test: Route, expect: number,
+}
 export interface Service {
   title: string, profile: string, provider: string, variable: string, header: string,
-  host: string, port: number, image: string, binary: string,
+  // A fixed destination (a lab-managed key), or none when the owner adds the key in the Vault.
+  endpoint?: { host: string, port: number }, vault?: VaultSpec, image: string, binary: string,
   operations: Record<string, OperationSpec>,
 }
 
@@ -47,22 +54,75 @@ function integer(value: unknown, field: string, min: number, max: number) {
   return value
 }
 
-function route(value: unknown, field: string, params: Record<string, string>): Route {
+const hostname = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/
+const formats: Record<FieldFormat, RegExp> = { hex: /^[0-9a-f]+$/, slug: /^[a-z0-9][a-z0-9-]*$/, digits: /^[0-9]+$/ }
+
+// Owner-entered values that fill route segments. The format admits only characters valid in an exact segment.
+export function fieldValue(spec: FieldSpec, value: unknown) {
+  return typeof value === "string" && value.length >= spec.min && value.length <= spec.max
+    && formats[spec.format].test(value) && !secretLike(value)
+}
+
+// Placeholders for owner-entered fields stay in the template until a Vault item fills them.
+export function fill(path: string, values: Record<string, string>) {
+  return path.replace(/\{([a-z][a-z0-9_]*)\}/g, (_, key: string) => {
+    if (!Object.hasOwn(values, key)) throw new Error("Unfilled route field")
+    return values[key]
+  })
+}
+
+function route(value: unknown, field: string, params: Record<string, string>, fields: string[] = []): Route {
   if (typeof value !== "string") throw new Invalid(field, "must be METHOD /path")
   const match = /^(GET|HEAD|POST|PUT|PATCH|DELETE) (\/\S*)$/.exec(value)
   if (!match) throw new Invalid(field, "must be METHOD /path")
   const [, method, template] = match
-  const path = template.replace(/\{([a-z][a-z0-9_]*)\}/g, (_, key: string) => {
+  const path = template.replace(/\{([a-z][a-z0-9_]*)\}/g, (whole, key: string) => {
+    if (fields.includes(key)) return whole
     if (!Object.hasOwn(params, key)) throw new Invalid(field, `uses an undefined parameter {${key}}`)
     return params[key]
   })
   // Exact paths only: no wildcards, encodings, empty or dot segments, so the
   // owner approves the same route OpenShell matches and the service receives.
   const segments = path.split("/").slice(1)
-  if (!segments.every(s => segment.test(s) && s !== "." && s !== ".."))
+  if (!segments.every(s => (segment.test(s) || fields.some(f => s === `{${f}}`)) && s !== "." && s !== ".."))
     throw new Invalid(field, "must be an exact path without wildcards, encoding or dot segments")
   text(path, field, /^\/\S{0,400}$/)
   return { method, path }
+}
+
+function vaultSpec(value: unknown, params: Record<string, string>): VaultSpec {
+  const v = object(value, "vault", ["destination", "test"], ["fields"])
+  const destination = object(v.destination, "vault.destination", ["hosts", "ports"])
+  let hosts: VaultSpec["hosts"]
+  if (destination.hosts === "private-ip") hosts = "private-ip"
+  else if (Array.isArray(destination.hosts) && destination.hosts.length >= 1 && destination.hosts.length <= 8)
+    hosts = destination.hosts.map((h, i) => text(h, `vault.destination.hosts[${i}]`, hostname))
+  else throw new Invalid("vault.destination.hosts", "must be private-ip or a list of 1 to 8 host names")
+  if (!Array.isArray(destination.ports) || destination.ports.length < 1 || destination.ports.length > 4)
+    throw new Invalid("vault.destination.ports", "must list 1 to 4 ports")
+  const ports = destination.ports.map((p, i) => integer(p, `vault.destination.ports[${i}]`, 1, 65535))
+  const rawFields = v.fields === undefined ? {} : object(v.fields, "vault.fields", [], Object.keys(v.fields ?? {}))
+  const fields: Record<string, FieldSpec> = Object.create(null)
+  for (const [key, raw] of Object.entries(rawFields)) {
+    const field = "vault.fields." + key
+    text(key, field, /^[a-z][a-z0-9_]{0,31}$/)
+    if (Object.hasOwn(params, key)) throw new Invalid(field, "repeats a fixed parameter")
+    const f = object(raw, field, ["title", "format", "min", "max"])
+    if (typeof f.format !== "string" || !Object.hasOwn(formats, f.format)) throw new Invalid(field + ".format", "must be hex, slug or digits")
+    const min = integer(f.min, field + ".min", 1, 64)
+    fields[key] = { title: text(f.title, field + ".title", /^[^\p{C}]{1,60}$/u), format: f.format as FieldFormat,
+      min, max: integer(f.max, field + ".max", min, 64) }
+  }
+  const test = object(v.test, "vault.test", ["route", "expect"])
+  const probe = route(test.route, "vault.test.route", params)
+  if (probe.method !== "GET") throw new Invalid("vault.test.route", "must be a GET route")
+  return { hosts, ports, fields, test: probe, expect: integer(test.expect, "vault.test.expect", 200, 299) }
+}
+
+function fixedEndpoint(value: unknown) {
+  const endpoint = object(value, "service.endpoint", ["host", "port"])
+  return { host: text(endpoint.host, "service.endpoint.host", hostname),
+    port: integer(endpoint.port, "service.endpoint.port", 1, 65535) }
 }
 
 export function loadService(source: string): Service {
@@ -72,10 +132,11 @@ export function loadService(source: string): Service {
   } catch {
     throw new Invalid("file", "is not valid YAML")
   }
-  const root = object(data, "root", ["service", "operations"], ["params"])
-  const s = object(root.service, "service", ["title", "profile", "provider", "credential", "endpoint", "sandbox"])
+  const root = object(data, "root", ["service", "operations"], ["params", "vault"])
+  const s = object(root.service, "service", ["title", "profile", "provider", "credential", "sandbox"], ["endpoint"])
   const credential = object(s.credential, "service.credential", ["variable", "header"])
-  const endpoint = object(s.endpoint, "service.endpoint", ["host", "port"])
+  if ((s.endpoint === undefined) === (root.vault === undefined))
+    throw new Invalid("service.endpoint", "must be set for a fixed destination, or omitted when the file has a vault section")
   const sandbox = object(s.sandbox, "service.sandbox", ["image", "binary"])
   const rawParams = root.params === undefined ? {} : object(root.params, "params", [], Object.keys(root.params ?? {}))
   const params: Record<string, string> = {}
@@ -83,6 +144,8 @@ export function loadService(source: string): Service {
     text(key, "params", /^[a-z][a-z0-9_]{0,31}$/)
     params[key] = text(value, "params." + key, /^[A-Za-z0-9._~-]{1,64}$/)
   }
+  const vault = root.vault === undefined ? undefined : vaultSpec(root.vault, params)
+  const fieldNames = vault ? Object.keys(vault.fields) : []
   const image = sandbox.image
   if (typeof image !== "string" || !/^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/.test(image))
     throw new Invalid("service.sandbox.image", "must be pinned by sha256 digest")
@@ -96,7 +159,7 @@ export function loadService(source: string): Service {
     const op = object(rawOperations[id], field, ["title", "description", "allow", "max_seconds"])
     if (!Array.isArray(op.allow) || op.allow.length < 1 || op.allow.length > 16)
       throw new Invalid(field + ".allow", "must list 1 to 16 routes")
-    const routes = op.allow.map((r, i) => route(r, `${field}.allow[${i}]`, params))
+    const routes = op.allow.map((r, i) => route(r, `${field}.allow[${i}]`, params, fieldNames))
     if (new Set(routes.map(r => r.method + " " + r.path)).size !== routes.length)
       throw new Invalid(field + ".allow", "repeats a route")
     operations[id] = {
@@ -111,8 +174,7 @@ export function loadService(source: string): Service {
     provider: text(s.provider, "service.provider", name),
     variable: text(credential.variable, "service.credential.variable", /^[A-Z][A-Z0-9_]{0,63}$/),
     header: text(credential.header, "service.credential.header", /^[A-Za-z0-9-]{1,64}$/),
-    host: text(endpoint.host, "service.endpoint.host", /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/),
-    port: integer(endpoint.port, "service.endpoint.port", 1, 65535),
+    ...(s.endpoint === undefined ? { vault } : { endpoint: fixedEndpoint(s.endpoint) }),
     image, binary: text(sandbox.binary, "service.sandbox.binary", /^(\/[A-Za-z0-9._-]+)+$/),
     operations,
   }

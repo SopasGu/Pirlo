@@ -36,7 +36,7 @@ test("the shipped service file loads into exact routes", () => {
 
 test("a second service needs only a new file", () => {
   const service = loadService(minimal())
-  assert.equal(service.host, "api.example.com")
+  assert.deepEqual(service.endpoint, { host: "api.example.com", port: 443 })
   assert.deepEqual(service.operations.read.routes, [{ method: "GET", path: "/items" }])
 })
 
@@ -79,4 +79,37 @@ test("names, limits and images are bounded", () => {
   rejects("service: [", /not valid YAML/)
   rejects(minimal() + "operations: {}\n", /not valid YAML/)
   rejects("a: &x 1\nb: *x\n", /not valid YAML|root/)
+})
+
+const vaulted = (vault = `vault:
+  destination: { hosts: private-ip, ports: [443] }
+  fields:
+    site: { title: Site, format: slug, min: 1, max: 16 }
+  test: { route: GET /ping, expect: 200 }
+`, op = '    allow: ["GET /sites/{site}"]\n') => minimal(vault, op).replace("  endpoint: { host: api.example.com, port: 443 }\n", "")
+
+test("a Vault service leaves the destination and fields to the owner", () => {
+  const service = loadService(vaulted())
+  assert.equal(service.endpoint, undefined)
+  assert.deepEqual(service.vault?.hosts, "private-ip")
+  assert.deepEqual(service.operations.read.routes, [{ method: "GET", path: "/sites/{site}" }])
+  for (const file of ["protect", "protect-lab", "status-lab"])
+    assert.ok(loadService(readFileSync(new URL(`../services/${file}/operations.yaml`, import.meta.url), "utf8")).vault)
+})
+
+test("a Vault section is strict", () => {
+  rejects(minimal("vault:\n  destination: { hosts: private-ip, ports: [443] }\n  test: { route: GET /ping, expect: 200 }\n"),
+    /service\.endpoint must be set/)
+  rejects(vaulted().replace(/^vault:[\s\S]*?(?=operations:)/m, ""), /service\.endpoint must be set/)
+  rejects(vaulted().replace("hosts: private-ip", "hosts: any"), /vault\.destination\.hosts/)
+  rejects(vaulted().replace("hosts: private-ip", "hosts: [\"http://x\"]"), /hosts\[0\]/)
+  rejects(vaulted().replace("ports: [443]", "ports: []"), /vault\.destination\.ports/)
+  rejects(vaulted().replace("format: slug", "format: regex"), /vault\.fields\.site\.format/)
+  rejects(vaulted().replace("max: 16", "max: 65"), /vault\.fields\.site\.max/)
+  rejects(vaulted().replace("GET /ping", "POST /ping"), /vault\.test\.route must be a GET route/)
+  rejects(vaulted().replace("GET /ping,", "\"GET /ping/{site}\","), /undefined parameter/)
+  rejects(vaulted().replace("expect: 200", "expect: 302"), /vault\.test\.expect/)
+  rejects(vaulted(undefined, '    allow: ["GET /sites/{other}"]\n'), /undefined parameter/)
+  rejects(vaulted(undefined, '    allow: ["GET /sites/x{site}"]\n'), /exact path/)
+  rejects(vaulted().replace("  test:", "  key: abc\n  test:"), /vault\.key is not a known field/)
 })

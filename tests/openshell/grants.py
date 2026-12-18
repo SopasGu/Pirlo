@@ -293,6 +293,12 @@ if __name__ == "__main__":
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(WORK / "server.pem", WORK / "server.key")
     server = serve(KEY, context=context)
+    if os.getenv("PIRLO_VAULT") == "1":
+        # The Vault creates the provider itself: skip the lab's direct setup.
+        from vault_lab import run as vault
+        vault(WORK, server, KEY, FRONT)
+        server.shutdown()
+        sys.exit(0)
     prepare(server)
     if os.getenv("PIRLO_OPENCLAW") == "1":
         from drive import run

@@ -1,0 +1,38 @@
+# The simulated Protect service, added through the Vault in CI. Same operations as
+# services/protect; the destination is the mock on the OpenShell host.
+service:
+  title: Home Protect (simulated, Vault)
+  profile: pirlo-protect          # OpenShell provider profile, see ../protect-mock/profile.yaml
+  provider: camera                # OpenShell provider holding the key
+  credential:
+    variable: PROTECT_API_KEY     # placeholder the worker's code reads
+    header: X-API-Key             # header OpenShell fills with the real key
+  sandbox:
+    image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    binary: /usr/local/bin/python3.12
+
+vault:
+  destination:
+    hosts: [host.openshell.internal]
+    ports: [18766]
+  fields:
+    camera: { title: Camera ID, format: slug, min: 1, max: 24 }
+    preset: { title: Front door preset, format: digits, min: 1, max: 2 }
+  test:
+    route: GET /proxy/protect/integration/v1/meta/info
+    expect: 200
+
+operations:
+  status:
+    title: Read camera status
+    description: Read the camera inventory and status repeatedly.
+    allow:
+      - GET /proxy/protect/integration/v1/cameras
+    max_seconds: 300
+  front:
+    title: Check the front door
+    description: Move to the front-door preset and read current snapshots repeatedly, in any order. The view can change.
+    allow:
+      - POST /proxy/protect/integration/v1/cameras/{camera}/ptz/goto/{preset}
+      - GET /proxy/protect/integration/v1/cameras/{camera}/snapshot
+    max_seconds: 300

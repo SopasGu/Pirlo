@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
-import { catalog, digest, service, type Operation } from "./catalog.ts"
+import { catalog, catalogFor, digest, serviceFor, type Binding, type Operation } from "./catalog.ts"
 import { Controller, fields } from "./controller.ts"
 import { Failure, Store } from "./store.ts"
 import { OpenShell } from "./openshell.ts"
@@ -39,14 +39,32 @@ async function route(req: IncomingMessage, verified: boolean) {
   if (worker && (typeof session !== "string" || !/^[a-f0-9]{64}$/.test(session))) throw new Failure(401)
   const clientId = worker ? "openclaw/" + worker + "/" + digest(session) : "lab"
   const url = req.url ?? ""
+  let binding: Binding | undefined
+  try {
+    binding = controller.binding()
+  } catch {}
+  const operations = catalogFor(binding)
   if (req.method === "GET" && url === "/v1/console") {
     if (!isOwner) throw new Failure(403)
     const grants = controller.store.all().map(g => controller.status(g.id))
-    return { grants, activity: controller.store.history(), operations: catalog, service: service.title,
-      roles: [...workers.keys()], now: Date.now() }
+    return { grants, activity: controller.store.history(), operations, service: serviceFor().title,
+      roles: [...workers.keys()], vault: controller.vault?.view() ?? null, now: Date.now() }
   }
   if (req.method === "GET" && url === "/v1/operations")
-    return { service, operations: worker ? { [worker]: catalog[worker] } : catalog }
+    return { service: serviceFor(binding), operations: worker ? { [worker]: operations[worker] } : operations }
+  const vault = /^\/v1\/vault(?:\/([0-9a-f-]{36})\/(rotate|test|remove))?$/.exec(url)
+  if (vault) {
+    if (!isOwner) throw new Failure(403)
+    if (!controller.vault) throw new Failure(404)
+    const [, item, action] = vault
+    if (req.method === "GET" && !item) return controller.vault.view()
+    if (req.method !== "POST") throw new Failure(405)
+    const data = await body(req)
+    if (!item) return controller.vault.add(data)
+    if (action === "rotate") return controller.vault.rotate(item, data)
+    if (action === "remove") return controller.vault.remove(item, data)
+    return controller.vault.test(item, data)
+  }
   if (req.method === "GET" && url === "/v1/activity" && isOwner) return controller.store.history()
   if (req.method === "GET" && url === "/v1/grants" && isOwner)
     return controller.store.all().map(g => controller.status(g.id))

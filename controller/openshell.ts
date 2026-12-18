@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { isDeepStrictEqual, promisify } from "node:util"
-import { binary, config, image, policy, type Operation } from "./catalog.ts"
+import { binary, config, endpointPolicy, image, unbound, type Binding, type Policy } from "./catalog.ts"
 import type { Runtime } from "./controller.ts"
 import type { Grant } from "./store.ts"
 
@@ -16,11 +16,17 @@ class RuntimeFailure extends Error {
   name = "RuntimeFailure"
 }
 
+// `extra` carries a key to `provider create/update --credential NAME` (the environment-lookup form),
+// so the value is never on a command line. Errors name only the subcommand.
 async function cli(...args: string[]) {
+  return run(args)
+}
+
+async function run(args: string[], extra: Record<string, string> = {}) {
   const { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR } = process.env
   try {
     const { stdout } = await execute("openshell", args, {
-      env: { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR }, timeout: 60_000, killSignal: "SIGKILL",
+      env: { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR, ...extra }, timeout: 60_000, killSignal: "SIGKILL",
     })
     return stdout
   } catch {
@@ -52,8 +58,8 @@ async function withPolicy(content: object, run: (path: string) => Promise<unknow
   }
 }
 
-async function apply(name: string, operation: Operation, bound: boolean) {
-  await withPolicy(policy(operation, bound), path => cli("policy", "set", name, "--policy", path, "--wait"))
+async function apply(name: string, content: Policy) {
+  await withPolicy(content, path => cli("policy", "set", name, "--policy", path, "--wait"))
 }
 
 async function hasReference(name: string) {
@@ -63,8 +69,7 @@ async function hasReference(name: string) {
   return answer.trim() === "present"
 }
 
-export function matchesPolicy(operation: Operation, applied: unknown) {
-  const expected = policy(operation)
+export function matchesPolicy(expected: Policy, applied: unknown) {
   return isDeepStrictEqual(applied, { version: 1, network_policies: {
     ["_provider_" + config.provider]: { name: "_provider_" + config.provider },
     [config.provider]: { ...expected.network_policies[config.provider], name: config.provider },
@@ -91,7 +96,78 @@ async function exec(name: string, code: string) {
     truncated: false }
 }
 
+// A fixed program written by Pirlo: one request, no redirects, TLS verified, status code only.
+const probeProgram = `
+import http.client, os, ssl, sys
+host, port, method, path, header, variable = sys.argv[1:7]
+try:
+    c = http.client.HTTPSConnection(host, int(port), timeout=20, context=ssl.create_default_context())
+    c.request(method, path, headers={header: os.environ[variable]})
+    r = c.getresponse()
+    r.read(65536)
+    print("PIRLO-PROBE", r.status)
+except ssl.SSLError:
+    print("PIRLO-PROBE tls")
+except Exception:
+    print("PIRLO-PROBE unreachable")
+`
+
+class CleanupUnconfirmed extends Error {
+  name = "CleanupUnconfirmed"
+}
+
+export function probeResult(line: string, expect: number) {
+  const value = /^PIRLO-PROBE (\S+)$/.exec(line.trim())?.[1]
+  if (!value) return "setup_failed"
+  if (value === "tls" || value === "unreachable") return value
+  const status = Number(value)
+  if (status === expect) return "ok"
+  if (status === 401) return "key_rejected"
+  if (status === 403) return "denied"
+  if (status >= 500) return "upstream_error"
+  return "unexpected_status"
+}
+
 export class OpenShell implements Runtime {
+  async credential(provider: string) {
+    const result = await json("provider", "list")
+    if (result.next_page_token || !Array.isArray(result.providers)) throw new Error("Incomplete provider list")
+    const found = result.providers.find((p: { name: string }) => p.name === provider)
+    return found && { id: String(found.id), type: String(found.type), keys: [...(found.credential_keys ?? [])].map(String),
+      version: Number(found.resource_version ?? 0) }
+  }
+
+  async storeCredential(provider: string, key: string, update: boolean) {
+    const args = update ? ["provider", "update", provider, "--credential", config.variable]
+      : ["provider", "create", "--name", provider, "--type", config.profile, "--credential", config.variable]
+    await run(args, { [config.variable]: key })
+  }
+
+  async deleteCredential(provider: string) {
+    await cli("provider", "delete", provider)
+  }
+
+  async probe(binding: Binding, name: string) {
+    const test = config.vault!.test
+    const content = endpointPolicy([test], binding)
+    try {
+      await this.provision({ sandbox: name, scope: { policy: content } } as Grant, () => {})
+      const { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR } = process.env
+      const stdout = await new Promise<string>(resolve => execFile("openshell", ["sandbox", "exec", "-n", name,
+        "--no-login-shell", "--", binary, "-I", "-c", probeProgram, binding.host, String(binding.port), test.method,
+        test.path, config.header, config.variable], { env: { PATH, HOME, OPENSHELL_LOCAL_TLS_DIR }, timeout: 45_000,
+        killSignal: "SIGKILL", maxBuffer: 1 << 16 }, (_error, out) => resolve(String(out ?? ""))))
+      const line = stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-PROBE ")) ?? ""
+      return probeResult(line, config.vault!.expect)
+    } finally {
+      try {
+        await this.remove(name, content)
+      } catch {
+        throw new CleanupUnconfirmed("Test sandbox removal unconfirmed")
+      }
+    }
+  }
+
   async execute(grant: Grant, code: string) {
     return exec(grant.sandbox, code)
   }
@@ -103,7 +179,7 @@ export class OpenShell implements Runtime {
   async provision(grant: Grant, check: () => void) {
     const name = grant.sandbox
     // Only a trusted idle process runs before the grant is verified.
-    await withPolicy(policy(grant.scope.operation, false), path =>
+    await withPolicy(unbound(grant.scope.policy), path =>
       cli("sandbox", "create", "--name", name, "--from", image, "--policy", path,
         "--no-auto-providers", "--detach", "--", "sleep", "600"))
     check()
@@ -113,7 +189,7 @@ export class OpenShell implements Runtime {
     await cli("sandbox", "provider", "attach", name, config.provider)
     if (await hasReference(name)) throw new Error("Reference available before binding")
     check()
-    await apply(name, grant.scope.operation, true)
+    await apply(name, grant.scope.policy)
     for (let attempt = 0; attempt < 30; attempt++) {
       check()
       if (await hasReference(name)) return id
@@ -135,15 +211,15 @@ export class OpenShell implements Runtime {
         || !applied.hash || ack.policy_hash !== applied.hash || ack.policy_version !== applied.version
         || box.current_policy_version !== applied.version || applied.active_version !== applied.version
         || applied.sandbox !== name || applied.status !== "effective"
-        || !matchesPolicy(grant.scope.operation, applied.policy))
+        || !matchesPolicy(grant.scope.policy, applied.policy))
       throw new RuntimeFailure("Effective policy mismatch")
   }
 
-  async remove(name: string, operation?: Operation) {
+  async remove(name: string, content?: Policy) {
     if (!(await this.inventory()).has(name)) return
-    if (operation) {
+    if (content) {
       try {
-        await apply(name, operation, false)
+        await apply(name, unbound(content))
         await cli("sandbox", "provider", "detach", name, config.provider, "--wait", "--timeout", "30")
         if (await hasReference(name)) throw new Error("Reference still present")
       } catch {

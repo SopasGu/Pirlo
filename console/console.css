@@ -176,3 +176,6 @@ dialog .actions { margin-top: 22px }
   .tile { padding: 24px }
   .panel { padding: 26px }
 }
+.vault-form label, dialog form input { display: block; margin-top: 14px; font-weight: 580; font-size: 15px }
+.vault-form input, .vault-form select, dialog form input { display: block; width: 100%; margin-top: 6px }
+.vault-form .primary { margin-top: 20px }

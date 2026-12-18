@@ -92,6 +92,8 @@ class Protect(BaseHTTPRequestHandler):
         if not authenticated:
             return self.error(401, "UNAUTHORIZED", "Missing or invalid API key")
         target = urlsplit(self.path)
+        if target.path == "/proxy/protect/integration/v1/meta/info" and self.command == "GET" and not target.query:
+            return self.reply(200, {"applicationVersion": "7.4.114"})
         if not target.path.startswith(ROOT):
             return self.error(404, "NOT_FOUND", "Not found")
         parts = target.path.removeprefix(ROOT).split("/")[1:]

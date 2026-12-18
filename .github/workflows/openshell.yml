@@ -1,6 +1,11 @@
 name: OpenShell qualification
 on:
   workflow_dispatch:
+    inputs:
+      vault:
+        description: Run the owner Vault lab instead of the qualification lab
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -28,7 +33,10 @@ jobs:
           "$RUNNER_TEMP/fidelity/bin/pip" install --quiet --require-hashes --only-binary :all: -r tests/openshell/requirements.txt
           cd tests/openshell
           "$RUNNER_TEMP/fidelity/bin/python" fidelity.py "$spec" ../../services/protect-mock/operations.yaml | tee -a "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/fidelity/bin/python" fidelity.py "$spec" ../../services/protect/operations.yaml | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Qualify Docker and OpenShell
+        env:
+          PIRLO_VAULT: ${{ inputs.vault && '1' || '' }}
         run: bash tests/openshell/probe.sh
       - name: Runtime diagnostics
         if: always()

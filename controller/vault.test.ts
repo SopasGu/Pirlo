@@ -1,0 +1,223 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import type { Runtime } from "./controller.ts"
+import type { Binding, Policy } from "./catalog.ts"
+import type { Grant } from "./store.ts"
+
+// The catalog reads PIRLO_SERVICE at import. node --test runs each file in its own process.
+process.env.PIRLO_SERVICE = fileURLToPath(new URL("../services/protect/operations.yaml", import.meta.url))
+const { Controller } = await import("./controller.ts")
+const { Failure, Store } = await import("./store.ts")
+
+// Synthetic values built at run time, so no literal in this file looks like a credential.
+const KEY = ["synthetic", "first", "value"].join("-")
+const NEXT = ["synthetic", "second", "value"].join("-")
+const PLANTED = ["planted", "outside", "value"].join("-")
+const camera = "0123456789abcdef01234567"
+const item = { host: "192.168.1.20", port: 443, fields: { camera, preset: "1" } }
+
+class Lab implements Runtime {
+  live = new Map<string, string>()
+  providers = new Map<string, { key: string, version: number, type: string }>()
+  probes: Array<{ binding: Binding, name: string }> = []
+  probeResult = "ok"
+  holdProbe?: Promise<void>
+  failRemove = 0
+  removed: string[] = []
+  creations = 0
+  async inventory() { return new Map(this.live) }
+  async execute() { return { exit: 0, output: "ok", truncated: false } }
+  async provision(g: Grant) {
+    const id = "runtime-" + ++this.creations
+    this.live.set(g.sandbox, id)
+    return id
+  }
+  async verify(g: Grant) {
+    if (this.live.get(g.sandbox) !== g.runtimeId) throw new Error("Unexpected policy")
+  }
+  async remove(name: string, _policy?: Policy) {
+    if (this.failRemove > 0) {
+      this.failRemove--
+      throw new Error("Gateway offline")
+    }
+    this.removed.push(name)
+    this.live.delete(name)
+  }
+  async credential(provider: string) {
+    const p = this.providers.get(provider)
+    return p && { id: "id-" + provider, type: p.type, keys: ["PROTECT_API_KEY"], version: p.version }
+  }
+  async storeCredential(provider: string, key: string, update: boolean) {
+    const current = this.providers.get(provider)
+    if (update !== !!current) throw new Error("OpenShell refused")
+    this.providers.set(provider, { key, version: (current?.version ?? 0) + 1, type: "pirlo-protect" })
+  }
+  async deleteCredential(provider: string) {
+    this.providers.delete(provider)
+  }
+  async probe(binding: Binding, name: string) {
+    this.probes.push({ binding, name })
+    await this.holdProbe
+    return this.probeResult
+  }
+}
+
+function fixture() {
+  const runtime = new Lab()
+  const store = new Store(":memory:")
+  let time = 1000
+  const c = new Controller(store, runtime, () => time)
+  const request = (task: string) => c.request({ operation: "front", task, agent: "front", purpose: "Check the door", seconds: 60 })
+  return { c, runtime, store, request, advance: (ms: number) => { time += ms } }
+}
+
+const rejected = (status: number) => (err: unknown) => err instanceof Failure && err.status === status
+
+// Everything Pirlo keeps: every table, every row.
+function dump(store: InstanceType<typeof Store>) {
+  const tables = store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+  return JSON.stringify(tables.map(t => store.db.prepare(`SELECT * FROM ${String(t.name)}`).all()))
+}
+
+test("adding checks the destination, fields and key, and keeps only metadata", async () => {
+  const { c, runtime, store } = fixture()
+  const vault = c.vault!
+  for (const bad of [
+    { ...item, host: "8.8.8.8" }, { ...item, host: "camera.local" }, { ...item, host: "127.0.0.1" },
+    { ...item, host: "169.254.169.254" }, { ...item, host: "192.168.1.20:443" }, { ...item, port: 7443 },
+    { ...item, fields: { camera: "front-door", preset: "1" } }, { ...item, fields: { camera } },
+    { ...item, fields: { camera, preset: "1", path: "x" } }, { ...item, fields: { camera, preset: "123" } },
+  ]) await assert.rejects(vault.add({ ...bad, key: KEY }), rejected(400), JSON.stringify(bad))
+  for (const key of ["short", "has space in it", "line\nbreak-1234", 12345678, "é".repeat(10)])
+    await assert.rejects(vault.add({ ...item, key }), rejected(400))
+  await assert.rejects(vault.add({ ...item, key: KEY, extra: 1 }), rejected(400))
+  assert.equal(runtime.providers.size, 0)
+
+  const added = await vault.add({ ...item, key: KEY })
+  assert.equal(runtime.providers.get("camera")?.key, KEY)
+  assert.ok(!JSON.stringify(added).includes(KEY) && !("openshell" in added))
+  assert.ok(!dump(store).includes(KEY))
+  assert.ok(!JSON.stringify(vault.view()).includes(KEY))
+  assert.deepEqual(vault.view().events.map(e => [e.action, e.result]), [["added", "ok"]])
+  await assert.rejects(vault.add({ ...item, key: NEXT }), rejected(409))
+  assert.equal(runtime.providers.get("camera")?.key, KEY)
+})
+
+test("a provider Pirlo did not create is never adopted", async () => {
+  const { c, runtime } = fixture()
+  runtime.providers.set("camera", { key: PLANTED, version: 7, type: "pirlo-protect" })
+  await assert.rejects(c.vault!.add({ ...item, key: KEY }), rejected(409))
+  assert.equal(runtime.providers.get("camera")?.key, PLANTED)
+  assert.throws(() => c.binding(), rejected(409))
+})
+
+test("grants bind the owner's destination, fields and credential revision", async () => {
+  const { c, request } = fixture()
+  assert.throws(() => request("early"), rejected(409))
+  const added = await c.vault!.add({ ...item, key: KEY })
+  const g = request("one")
+  assert.deepEqual(g.scope.credential, { item: added.id, revision: added.revision })
+  const endpoint = g.scope.policy.network_policies.camera.endpoints[0]
+  assert.equal(endpoint.host, "192.168.1.20")
+  assert.deepEqual(endpoint.allowed_ips, ["192.168.1.20/32"])
+  assert.deepEqual(endpoint.rules.map(r => r.allow.path), [
+    `/proxy/protect/integration/v1/cameras/${camera}/ptz/goto/1`,
+    `/proxy/protect/integration/v1/cameras/${camera}/snapshot`,
+  ])
+  assert.equal(endpoint.credential_binding?.provider, "camera")
+})
+
+test("rotate and remove wait for every grant to close, and stale requests are closed", async () => {
+  const { c, runtime, request } = fixture()
+  const vault = c.vault!
+  const added = await vault.add({ ...item, key: KEY })
+  const active = request("active")
+  c.decide(active.id, { decision: "approve", revision: active.revision })
+  await c.idle()
+  assert.equal(c.status(active.id).state, "active")
+  const stale = request("stale")
+  await assert.rejects(vault.rotate(added.id, { key: NEXT }), rejected(409))
+  await assert.rejects(vault.remove(added.id, {}), rejected(409))
+  c.close(active.id, "revoked")
+  assert.equal(c.status(active.id).state, "closing")
+  await assert.rejects(vault.rotate(added.id, { key: NEXT }), rejected(409))
+  await c.idle()
+  assert.equal(c.status(active.id).state, "closed")
+
+  const rotated = await vault.rotate(added.id, { key: NEXT })
+  assert.equal(runtime.providers.get("camera")?.key, NEXT)
+  assert.notEqual(rotated.revision, added.revision)
+  assert.equal(c.status(stale.id).state, "denied")
+  assert.equal(c.status(stale.id).reason, "credential_changed")
+  assert.throws(() => c.decide(stale.id, { decision: "approve", revision: stale.revision }), rejected(409))
+  await assert.rejects(vault.rotate("00000000-0000-4000-8000-000000000000", { key: NEXT }), rejected(404))
+
+  const pending = request("pending")
+  await vault.remove(added.id, {})
+  assert.equal(runtime.providers.size, 0)
+  assert.equal(c.status(pending.id).reason, "credential_changed")
+  assert.throws(() => request("after"), rejected(409))
+  assert.deepEqual(vault.view().items, [])
+  assert.deepEqual(vault.view().events.map(e => e.action), ["added", "rotated", "removed"])
+})
+
+test("a change made outside Pirlo closes grants and blocks new ones until the owner rotates", async () => {
+  const { c, runtime, request } = fixture()
+  const vault = c.vault!
+  const added = await vault.add({ ...item, key: KEY })
+  const g = request("one")
+  c.decide(g.id, { decision: "approve", revision: g.revision })
+  await c.idle()
+  runtime.providers.get("camera")!.version++
+  await assert.rejects(c.execute(g.id, "lab", { code: "print(1)" }), rejected(409))
+  assert.equal(c.status(g.id).reason, "credential_changed")
+  assert.throws(() => request("two"), rejected(409))
+  assert.equal(vault.view().items[0].mismatch, true)
+  await c.idle()
+  await vault.rotate(added.id, { key: NEXT })
+  assert.equal(vault.view().items[0].mismatch, undefined)
+  assert.ok(request("three"))
+})
+
+test("startup reconciliation fails closed when OpenShell lost the provider", async () => {
+  const { c, runtime, store } = fixture()
+  await c.vault!.add({ ...item, key: KEY })
+  runtime.providers.clear()
+  const restarted = new Controller(store, runtime, () => 2000)
+  await restarted.recover()
+  assert.throws(() => restarted.binding(), rejected(409))
+  assert.equal(restarted.vault!.view().events.at(-1)?.result, "changed_outside_pirlo")
+})
+
+test("a test request runs through OpenShell and blocks changes until its sandbox is gone", async () => {
+  const { c, runtime } = fixture()
+  const vault = c.vault!
+  const added = await vault.add({ ...item, key: KEY })
+  let release!: () => void
+  runtime.holdProbe = new Promise(resolve => { release = resolve })
+  assert.deepEqual(vault.test(added.id, {}), { testing: added.id })
+  assert.throws(() => vault.test(added.id, {}), rejected(409))
+  await assert.rejects(vault.rotate(added.id, { key: NEXT }), rejected(409))
+  release()
+  await vault.job
+  assert.equal(runtime.probes[0].binding.revision, added.revision)
+  assert.match(runtime.probes[0].name, /^pirlo-[0-9a-f]{13}$/)
+  assert.deepEqual(vault.view().items[0].test, { at: 1000, result: "ok" })
+
+  runtime.probe = async () => {
+    const error = new Error("Test sandbox removal unconfirmed")
+    error.name = "CleanupUnconfirmed"
+    throw error
+  }
+  vault.test(added.id, {})
+  await vault.job
+  assert.equal(vault.busy, "cleanup")
+  await assert.rejects(vault.remove(added.id, {}), rejected(409))
+  runtime.failRemove = 1
+  await vault.tick()
+  assert.equal(vault.busy, "cleanup")
+  await vault.tick()
+  assert.equal(vault.busy, undefined)
+  await vault.remove(added.id, {})
+})

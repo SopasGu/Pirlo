@@ -115,7 +115,9 @@ async function sync(force = false, afterDecision = false) {
     lastSuccess = Date.now()
     const changed = JSON.stringify(data) !== JSON.stringify(fresh)
     data = fresh
-    if (changed || force) render()
+    // Do not wipe a vault form the owner is filling in. A forced refresh after submitting still renders.
+    const editing = [...document.querySelectorAll("#vault-add input")].some(i => i.value)
+    if (force || (changed && !editing)) render()
     tick()
   } catch (error) {
     if (current !== generation) return
@@ -134,7 +136,7 @@ function dashboard(requests, live, agents) {
   const latest = data.activity.at(-1)
   const waiting = live.some(g => g.state === "cleanup_unconfirmed")
   const summary = {
-    vault: "1 vault item",
+    vault: data.vault ? (data.vault.items.some(i => i.mismatch) ? "Check vault" : count(data.vault.items.length, "vault item")) : "1 vault item",
     agents: count(agents.length, "agent"),
     active: waiting ? "Check cleanup" : live.length !== active ? count(live.length, "grant") : count(active, "active grant"),
     activity: latest ? count(data.activity.length, "event") : "No events yet",
@@ -260,7 +262,62 @@ function grantCard(g) {
   </article>`
 }
 
+const outcomes = {
+  ok: "Passed", key_rejected: "Key rejected", denied: "Denied by policy", upstream_error: "Service error",
+  unreachable: "Unreachable", tls: "Certificate not trusted", unexpected_status: "Unexpected reply",
+  setup_failed: "Test could not run", cleanup_unconfirmed: "Test cleanup unconfirmed",
+  changed_outside_pirlo: "Changed outside Pirlo", rotate_failed: "Rotation unconfirmed", remove_failed: "Removal unconfirmed",
+  openshell_error: "OpenShell refused",
+}
+const actions = { added: "Added", rotated: "Key rotated", removed: "Removed", tested: "Tested", blocked: "Blocked", add_failed: "Add failed" }
+
+function vaultItem(v, item) {
+  const fields = Object.entries(v.adapter.fields)
+  const test = item.test ? `${outcomes[item.test.result] ?? "Unknown"} · ${stamp(item.test.at)}` : "Not tested yet"
+  const working = v.busy && v.busy !== "cleanup"
+  return `<article class="panel" id="vault-${item.id}"${working ? ' aria-busy="true"' : ""}><span class="eyebrow">OpenShell provider · ${escapeText(item.provider)}</span>
+    <h2>${escapeText(v.adapter.title)}</h2>
+    ${item.mismatch ? `<p class="warn">OpenShell no longer matches what Pirlo saved. New access is blocked. Rotate the key or remove it.</p>` : ""}
+    ${v.busy === "cleanup" ? `<p class="warn">A test sandbox is still being removed. Changes wait until it is gone.</p>` : ""}
+    <dl><dt>Destination</dt><dd>${escapeText(item.host)}:${item.port}</dd>
+    ${fields.map(([name, f]) => `<dt>${escapeText(f.title)}</dt><dd>${escapeText(item.fields[name])}</dd>`).join("")}
+    <dt>Key</dt><dd>Held by OpenShell · never shown</dd>
+    <dt>Last test</dt><dd>${v.busy === "test" ? "Testing…" : escapeText(test)}</dd>
+    <dt>Updated</dt><dd>${stamp(item.updated)}</dd></dl>
+    <div class="actions"><button class="secondary" data-action="vault-test" data-item="${item.id}">Test</button>
+    <button class="secondary" data-action="vault-rotate" data-item="${item.id}">Rotate key</button>
+    <button class="danger" data-action="vault-remove" data-item="${item.id}">Remove</button></div></article>`
+}
+
+function vaultForm(v) {
+  const a = v.adapter
+  const host = a.hosts === "private-ip"
+    ? `<input id="vault-host" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.1.20" required>`
+    : `<select id="vault-host">${a.hosts.map(h => `<option>${escapeText(h)}</option>`).join("")}</select>`
+  return `<form class="panel vault-form" id="vault-add"><span class="eyebrow">Add to the vault</span><h2>${escapeText(a.title)}</h2>
+    <p>The key goes straight to OpenShell. Pirlo keeps the destination and a test result, never the key.</p>
+    <label for="vault-host">${a.hosts === "private-ip" ? "Local address" : "Host"}</label>${host}
+    <label for="vault-port">Port</label><select id="vault-port">${a.ports.map(p => `<option>${p}</option>`).join("")}</select>
+    ${Object.entries(a.fields).map(([name, f]) => `<label for="vault-field-${name}">${escapeText(f.title)}</label>
+      <input id="vault-field-${name}" data-field="${name}" ${f.format === "digits" ? 'inputmode="numeric"' : ""} minlength="${f.min}" maxlength="${f.max}"
+        autocomplete="off" autocapitalize="none" spellcheck="false" required>`).join("")}
+    <label for="vault-key">API key</label>
+    <input id="vault-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="512" required>
+    <button class="primary">Save to OpenShell</button></form>`
+}
+
 function vault() {
+  if (data.vault) {
+    const v = data.vault
+    const events = v.events.slice(-6).reverse().map(e => `<p class="line"><span><strong>${actions[e.action] ?? escapeText(e.action)}</strong>
+      <small>${stamp(e.at)}${e.result !== "ok" ? " · " + escapeText(outcomes[e.result] ?? e.result) : ""}</small></span></p>`).join("")
+    return `${v.items.length ? v.items.map(item => vaultItem(v, item)).join("") : vaultForm(v)}
+      ${Object.entries(data.operations).map(([op, item]) => `<article class="panel">
+      <h3>${escapeText(item.title)}</h3><p>${escapeText(item.description)}</p>
+      <details><summary>Allowed routes</summary>${item.routes.map(r => `<p><code>${escapeText(r.method)} ${escapeText(r.path)}</code></p>`).join("")}</details>
+      </article>`).join("")}
+      ${events ? `<div class="panel"><span class="eyebrow">Vault history</span>${events}</div>` : ""}`
+  }
   return `<article class="panel"><span class="eyebrow">OpenShell provider</span>
     <h2>${escapeText(data.service)}</h2><p>Managed by OpenShell</p>
     <p>The key stays with OpenShell. Each operation requires a separate owner decision.</p></article>
@@ -393,8 +450,63 @@ async function decide(action, g) {
   }
 }
 
+const vaultErrors = {
+  "400": "Check the address, fields and key.",
+  "404": "That vault item no longer exists.",
+  "409": "Close all active access and wait for any vault task to finish first.",
+  "502": "OpenShell did not confirm the change. Check the vault.",
+}
+
+async function vaultCall(path, payload, done) {
+  if (busy) return
+  busy = true
+  const current = ++generation
+  modal.close()
+  try {
+    await api(path, payload)
+    if (current === generation) message(done)
+  } catch (error) {
+    if (current === generation) message(vaultErrors[error.message] ?? "Could not confirm the change. Check the vault.")
+  } finally {
+    if (current === generation) await sync(true, true)
+    else busy = false
+  }
+}
+
+function rotateDialog(id) {
+  modal.innerHTML = `<form id="vault-rotate" data-item="${id}"><h2 id="dialog-title">Rotate key</h2>
+    <p>Pirlo replaces the key in OpenShell. Pending requests close and need a fresh approval.</p>
+    <input id="vault-new-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="512" required aria-label="New API key">
+    <div class="actions"><button type="button" class="secondary" data-action="cancel">Cancel</button>
+    <button class="primary">Rotate</button></div></form>`
+  modal.showModal()
+}
+
+function removeDialog(id) {
+  modal.innerHTML = `<h2 id="dialog-title">Remove this key?</h2>
+    <p>OpenShell deletes the key. Agents cannot request this service until you add a key again.</p>
+    <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
+    <button class="danger" id="confirm">Remove</button></div>`
+  $("#confirm").onclick = () => vaultCall("vault/" + id + "/remove", {}, "Key removed from OpenShell")
+  modal.showModal()
+}
+
 document.addEventListener("submit", event => {
   event.preventDefault()
+  const form = event.target
+  if (form.id === "vault-add") {
+    const host = $("#vault-host").value.trim()
+    const fields = Object.fromEntries([...form.querySelectorAll("[data-field]")].map(i => [i.dataset.field, i.value.trim()]))
+    const payload = { host, port: Number($("#vault-port").value), fields, key: $("#vault-key").value }
+    // The key leaves the page once, in this request, and is not kept.
+    $("#vault-key").value = ""
+    return vaultCall("vault", payload, "Saved to OpenShell. Run a test to confirm it works.")
+  }
+  if (form.id === "vault-rotate") {
+    const payload = { key: $("#vault-new-key").value }
+    $("#vault-new-key").value = ""
+    return vaultCall("vault/" + form.dataset.item + "/rotate", payload, "Key rotated in OpenShell")
+  }
   if (serve) {
     key = "serve"
     return sync(true)
@@ -420,6 +532,9 @@ document.addEventListener("click", event => {
     sync(true)
     message("Sample data restored")
   }
+  if (action === "vault-test") return vaultCall("vault/" + btn.dataset.item + "/test", {}, "Test started")
+  if (action === "vault-rotate") return rotateDialog(btn.dataset.item)
+  if (action === "vault-remove") return removeDialog(btn.dataset.item)
   const grant = data.grants.find(g => g.id === btn.dataset.id)
   if (!grant) return
   if (action === "revoke") confirmRevoke(grant)

@@ -1,0 +1,10 @@
+id: pirlo-status-lab
+display_name: Pirlo status lab
+description: Synthetic token for the second Vault adapter test
+category: other
+credentials:
+  - name: token
+    env_vars: [STATUS_API_TOKEN]
+    required: true
+    auth_style: header
+    header_name: X-Status-Token
