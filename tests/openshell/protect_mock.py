@@ -47,8 +47,29 @@ CAMERA = {
 SNAPSHOT_QUERY = {"channel": {"main", "package"}, "highQuality": {"true", "false"}}
 
 
-def view(slot):
-    return FRONT_VIEW if slot == 1 else OTHER_VIEW
+def view(slot, padding=0):
+    image = FRONT_VIEW if slot == 1 else OTHER_VIEW
+    if not padding:
+        return image
+    # A JPEG comment segment right after the start marker: still a valid JPEG, with a size only this trial knows.
+    comment = b"\xff\xfe" + (padding + 2).to_bytes(2, "big") + b"P" * padding
+    return image[:2] + comment + image[2:]
+
+
+def reset(server, name="Front Door", padding=0):
+    """Fresh state for one trial: ledger, preset, settings and this trial's facts."""
+    with server.lock:
+        server.ledger.clear()
+        server.raw.clear()
+        server.key_elsewhere.clear()
+        server.slot = 0
+        server.settings_writes = 0
+        server.snapshots = 0
+        server.drift_after = None
+        server.camera = copy.deepcopy(CAMERA)
+        server.camera["name"] = name
+        server.padding = padding
+        server.times = []
 
 
 class Protect(BaseHTTPRequestHandler):
@@ -87,6 +108,7 @@ class Protect(BaseHTTPRequestHandler):
         with server.lock:
             server.key_elsewhere.extend(elsewhere)
             server.ledger.append(((self.command, self.path.removeprefix(ROOT)), authenticated))
+            server.times.append(time.time())
             server.raw.append((self.command, self.path, authenticated, self.headers.get("X-Pirlo-Variant")))
             server.last_request_at = time.time()
         if not authenticated:
@@ -133,7 +155,7 @@ class Protect(BaseHTTPRequestHandler):
                 if server.drift_after is not None and server.snapshots > server.drift_after:
                     server.slot = 0
                     server.drift_after = None
-                image = view(server.slot)
+                image = view(server.slot, server.padding)
             return self.reply(200, image, "image/jpeg")
         return self.error(404, "NOT_FOUND", "Not found")
 
@@ -159,6 +181,8 @@ def serve(key, address=("0.0.0.0", 18766), context=None):
     server.drift_after = None
     server.move_delay = 0
     server.camera = copy.deepcopy(CAMERA)
+    server.padding = 0
+    server.times = []
     server.last_request_at = 0
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
