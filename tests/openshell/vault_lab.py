@@ -4,6 +4,7 @@ Every key here is synthetic. Requests reach the receivers only through OpenShell
 injection, and the receivers record whether the real key arrived. Nothing Pirlo stores, logs or
 returns may contain a key.
 """
+import ipaddress
 import json
 import os
 import secrets
@@ -158,9 +159,9 @@ def wait_closed(g):
 # Worker-side code: reads the placeholder and lets OpenShell decide whether the real key goes out.
 CALL = """
 import http.client, os, sys
-port, header, variable = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-c = http.client.HTTPSConnection("host.openshell.internal", port, timeout=15)
-for item in sys.argv[4:]:
+host, port, header, variable = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+c = http.client.HTTPSConnection(host, port, timeout=15)
+for item in sys.argv[5:]:
     method, path = item.split(" ", 1)
     c.request(method, path, headers={header: os.environ[variable]})
     r = c.getresponse()
@@ -169,22 +170,48 @@ for item in sys.argv[4:]:
 """
 
 
-def in_sandbox(sandbox, port, header, variable, *calls):
+def in_sandbox(sandbox, port, header, variable, *calls, host="host.openshell.internal"):
     out = subprocess.check_output(["openshell", "sandbox", "exec", "-n", sandbox, "--no-login-shell", "--",
-                                   PYTHON, "-I", "-c", CALL, str(port), header, variable, *calls],
+                                   PYTHON, "-I", "-c", CALL, host, str(port), header, variable, *calls],
                                   timeout=90, text=True)
     return [int(line.rsplit(" ", 1)[1]) for line in out.strip().splitlines()]
 
 
 def scan(work, log, *keys):
-    """No key in Pirlo's database, its log or any API response."""
+    """No key in Pirlo's database, its log, any API response or the OpenShell gateway's log."""
     stored = b"".join(p.read_bytes() for p in work.glob("vault.db*"))
     logged = Path(log).read_bytes()
+    gateway = (work / "gateway.log").read_bytes()
     for key in keys:
         needle = key.encode()
         assert needle not in stored, "key in database"
         assert needle not in logged, "key in controller log"
+        assert needle not in gateway, "key in the OpenShell gateway log"
         assert not any(needle in body for body in responses), "key in an API response"
+
+
+# A private address that exists only for this lab, on a dummy interface of the runner.
+LAN = "10.213.7.1"
+LAN_CAMERA = secrets.token_hex(12)
+
+
+def lan_receiver(work, key):
+    """The real Protect adapter's destination: a private IPv4 address on port 443, certified by the lab CA."""
+    assert ipaddress.ip_address(LAN) in ipaddress.ip_network("10.0.0.0/8")
+    for command in (["ip", "link", "add", "pirlo0", "type", "dummy"], ["ip", "addr", "add", LAN + "/32", "dev", "pirlo0"],
+                    ["ip", "link", "set", "pirlo0", "up"], ["sysctl", "-qw", "net.ipv4.ip_unprivileged_port_start=443"]):
+        subprocess.run(["sudo", *command], check=True, timeout=30)
+    subprocess.run(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + LAN,
+                    "-keyout", work / "lan.key", "-out", work / "lan.csr"], check=True, stderr=subprocess.DEVNULL)
+    extensions = work / "lan.ext"
+    extensions.write_text(f"subjectAltName=IP:{LAN}\n")
+    subprocess.run(["openssl", "x509", "-req", "-days", "1", "-in", work / "lan.csr", "-CA", work / "ca.pem",
+                    "-CAkey", work / "ca.key", "-extfile", extensions, "-out", work / "lan.pem"],
+                   check=True, stderr=subprocess.DEVNULL)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(work / "lan.pem", work / "lan.key")
+    from protect_mock import serve
+    return serve(key, address=(LAN, 443), context=context, camera_id=LAN_CAMERA)
 
 
 def run(work, server, key, front):
@@ -257,6 +284,44 @@ def run(work, server, key, front):
             FRONT_TOKEN, 409, session_front)
         stop()
         print("Removal deleted the OpenShell provider and Pirlo refuses new access")
+
+        # The owner's phone: add, test, rotate, retest and remove in the console.
+        stop = start(work, cleanup, "protect-lab", log)
+        subprocess.run(["node", str(ROOT / "tests/console/vault.cjs")], cwd=ROOT, check=True, timeout=300,
+                       env=dict(os.environ, PIRLO_OWNER=OWNER, VAULT_KEY=key, VAULT_WRONG=WRONG))
+        assert "camera" not in providers()
+        history = [(e["action"], e["result"]) for e in api("vault")["events"]]
+        assert ("tested", "key_rejected") in history and ("tested", "ok") in history and ("rotated", "ok") in history
+        assert history[-1] == ("removed", "ok"), history
+        stop()
+
+        # The shipped Protect adapter: a private IPv4 destination on 443, pinned with allowed_ips.
+        lan = lan_receiver(work, key)
+        cleanup.callback(lan.shutdown)
+        cli("profile", "import", "-f", str(ROOT / "services/protect/profile.yaml"))
+        stop = start(work, cleanup, "protect", log)
+        console = dict(host=LAN, port=443, fields=dict(camera=LAN_CAMERA, preset="1"))
+        api("vault", dict(console, host="10.213.7.1.nip.io", key=key), expected=400)
+        api("vault", dict(console, port=18766, key=key), expected=400)
+        item = api("vault", dict(console, key=key))
+        assert tested(item["id"]) == "ok"
+        assert lan.raw[-1][:3] == (*meta, True), lan.raw[-1]
+        g = grant("front", "lan", FRONT_TOKEN, session_front)
+        endpoint = g["scope"]["policy"]["network_policies"]["camera"]["endpoints"][0]
+        assert endpoint["host"] == LAN and endpoint["allowed_ips"] == [LAN + "/32"], endpoint
+        lan.ledger.clear()
+        root = "/proxy/protect/integration/v1/cameras"
+        assert in_sandbox(g["sandbox"], 443, "X-API-Key", "PROTECT_API_KEY",
+                          f"POST {root}/{LAN_CAMERA}/ptz/goto/1", f"GET {root}/{LAN_CAMERA}/snapshot", f"GET {root}",
+                          host=LAN) == [204, 200, 403]
+        assert lan.ledger == [(("POST", f"/{LAN_CAMERA}/ptz/goto/1"), True), (("GET", f"/{LAN_CAMERA}/snapshot"), True)], \
+            lan.ledger
+        api(f"grants/{g['id']}/revoke", {})
+        wait_closed(g)
+        api(f"vault/{item['id']}/remove", {})
+        assert "camera" not in providers()
+        stop()
+        print("The Protect adapter reached a private IPv4 console on 443 through OpenShell, limited by allowed_ips")
 
         # The second adapter: one operations file and one profile, no controller change.
         status = status_server(work, STATUS_KEY)

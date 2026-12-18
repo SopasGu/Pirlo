@@ -101,7 +101,7 @@ class Protect(BaseHTTPRequestHandler):
         method = self.command.upper()
         if parts == [] and method == "GET" and not query:
             return self.reply(200, [self.camera()])
-        if not parts or parts[0] != CAMERA_ID:
+        if not parts or parts[0] != server.camera_id:
             return self.error(404, "NOT_FOUND", "Camera not found")
         rest = parts[1:]
         if rest == [] and method == "GET" and not query:
@@ -148,7 +148,7 @@ class Protect(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = do_get = do_post = do_patch = handle_request
 
 
-def serve(key, address=("0.0.0.0", 18766), context=None):
+def serve(key, address=("0.0.0.0", 18766), context=None, camera_id=CAMERA_ID):
     server = ThreadingHTTPServer(address, Protect)
     if context:
         server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -161,6 +161,7 @@ def serve(key, address=("0.0.0.0", 18766), context=None):
     server.drift_after = None
     server.move_delay = 0
     server.camera = copy.deepcopy(CAMERA)
+    server.camera["id"] = server.camera_id = camera_id
     server.last_request_at = 0
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

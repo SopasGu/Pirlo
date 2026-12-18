@@ -34,10 +34,23 @@ jobs:
           cd tests/openshell
           "$RUNNER_TEMP/fidelity/bin/python" fidelity.py "$spec" ../../services/protect-mock/operations.yaml | tee -a "$GITHUB_STEP_SUMMARY"
           "$RUNNER_TEMP/fidelity/bin/python" fidelity.py "$spec" ../../services/protect/operations.yaml | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prepare the mobile owner browser for the Vault
+        if: ${{ inputs.vault }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.0
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install chromium --only-shell
+          echo "NODE_PATH=$RUNNER_TEMP/ui/node_modules" >> "$GITHUB_ENV"
       - name: Qualify Docker and OpenShell
         env:
           PIRLO_VAULT: ${{ inputs.vault && '1' || '' }}
         run: bash tests/openshell/probe.sh
+      - name: Keep the phone Vault screenshot
+        if: ${{ always() && inputs.vault }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: vault-console
+          path: artifacts/vault.png
+          if-no-files-found: ignore
       - name: Runtime diagnostics
         if: always()
         run: |
