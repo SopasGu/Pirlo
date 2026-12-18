@@ -32,6 +32,9 @@ const FAILED_PAIRINGS = 10
 const hash = (s: string) => createHash("sha256").update(s).digest("hex")
 const name = /^[a-zA-Z0-9_.-]{1,64}$/
 
+export type AuditEntry = { seq: number, at: number, actor: string, action: string, subject: string,
+  detail: Record<string, any> | null, agentName: string | null, gatewayName: string | null }
+
 export class Agents {
   store: Store
   now: () => number
@@ -297,7 +300,12 @@ export class Agents {
     return rule.mode === "auto" && rule.expires! > this.now() && !!g.deadline && g.deadline <= rule.expires!
   }
 
+  // The policy history, oldest first, with the names of the agents and gateways it mentions:
+  // removed agents and revoked gateways keep their rows, so an old entry still says who it was.
   history(limit = 50) {
-    return this.store.db.prepare("SELECT * FROM audit ORDER BY seq DESC LIMIT ?").all(limit).reverse()
+    const rows = this.store.db.prepare(`SELECT audit.*, agents.name AS agentName, json_extract(gateways.record, '$.name') AS gatewayName
+      FROM audit LEFT JOIN agents ON agents.id = audit.subject LEFT JOIN gateways ON gateways.id = audit.subject
+      ORDER BY seq DESC LIMIT ?`).all(limit) as (Omit<AuditEntry, "detail"> & { detail: string | null })[]
+    return rows.reverse().map((r): AuditEntry => ({ ...r, detail: r.detail === null ? null : JSON.parse(r.detail) }))
   }
 }

@@ -360,6 +360,28 @@ function ruleText(rule) {
   return (rule.lapsed ? "Ask (automatic ended)" : "Ask every time") + " · up to " + duration(rule.seconds)
 }
 
+// One policy history entry as a sentence: who, what, and on which key.
+function auditText(e) {
+  const d = e.detail ?? {}
+  const who = e.agentName ?? d.name ?? "An agent"
+  const r = data.agents.resources.find(x => x.resource === d.resource)
+  const what = (r?.operations[d.operation]?.title ?? d.operation ?? "an operation")
+    + " on " + (r ? r.title + " · " + r.label : "a removed key")
+  const mode = { never: "Never", ask: "Ask every time", auto: "Automatic" }
+  switch (e.action) {
+    case "pairing_created": return "Pairing code created"
+    case "pairing_refused": return "A pairing code was refused"
+    case "paired": return `Gateway ${d.name ?? ""} paired`
+    case "gateway_revoked": return `Gateway ${e.gatewayName ?? ""} unpaired`
+    case "agent_enrolled": return `${who} joined with no access`
+    case "agent_removed": return `${who} removed`
+    case "rule_set": return `${who}: ${what} set to ${mode[d.mode] ?? d.mode}`
+    case "rule_cleared": return `${who}: ${what} set to Never`
+    case "automatic_ended": return `${who}: Automatic ended for ${what}; now Ask every time`
+    default: return e.action.replaceAll("_", " ")
+  }
+}
+
 // Paired mode: gateways, their agents, and one row per resource × operation for each agent.
 function pairedAgents() {
   const a = data.agents
@@ -384,7 +406,7 @@ function pairedAgents() {
       ${rows || "<p>Add a key in the Vault to give agents something to request.</p>"}
       <div class="actions"><button class="secondary" data-action="agent-remove" data-agent="${agent.id}">Remove agent</button></div></article>`
   }).join("")
-  const audit = a.audit.slice(-8).reverse().map(e => `<p class="line"><span><strong>${escapeText(e.action.replaceAll("_", " "))}</strong>
+  const audit = a.audit.slice(-8).reverse().map(e => `<p class="line"><span><strong>${escapeText(auditText(e))}</strong>
     <small>${stamp(e.at)} · ${escapeText(e.actor)}</small></span></p>`).join("")
   return `${pairing}${gatewayCards}${agentCards || (gateways.length ? empty("agents", "No agents reported",
     "The gateway reports its configured agents when it starts.") : "")}

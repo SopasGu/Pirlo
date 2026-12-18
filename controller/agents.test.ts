@@ -256,6 +256,10 @@ test("removing an agent, re-enrolling it or unpairing its gateway takes access a
   assert.throws(() => agents.revoke(gateway.id), rejected(404))
   assert.ok(agents.gateway(agents.pair({ code: agents.pairing().code, name: "third" }).token))
   assert.deepEqual(agents.history().map(e => e.action).filter(a => a === "gateway_revoked"), ["gateway_revoked"])
+  // Old entries keep naming who they were about after the agent and gateway are gone.
+  const history = agents.history()
+  assert.equal(history.find(e => e.action === "gateway_revoked")!.gatewayName, gateway.name)
+  assert.ok(history.some(e => e.action === "agent_removed" && e.agentName === "front" && e.detail?.name === "front"))
   assert.throws(() => c.store.db.exec("DELETE FROM audit"), /append only/)
   assert.throws(() => c.store.db.exec("UPDATE audit SET actor = 'x'"), /append only/)
 })

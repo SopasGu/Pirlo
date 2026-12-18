@@ -98,7 +98,11 @@ async function run() {
     await page.locator("#confirm").click()
     await front.waitFor({ state: "detached" })
     assert.equal((await gatewayCall(token, "access", { agent: "front" })).status, 401)
-    await page.getByText("gateway revoked").first().waitFor()
+    // The history says who and what, even for agents that are gone.
+    await page.getByText("Gateway home-gateway unpaired").first().waitFor()
+    await page.getByText("front removed").first().waitFor()
+    await page.getByText(/^front: .+ set to Automatic$/).first().waitFor()
+    await page.getByText(/^front: .+ set to Never$/).first().waitFor()
     await page.screenshot({ path: "artifacts/agents-history.png", scale: "css", fullPage: true })
     assert.deepEqual(errors, [])
     console.log("Agents view: paired, Automatic with confirmation, Ask with a denial, Never, and unpair")
