@@ -193,4 +193,11 @@ dialog form .choice input, dialog form .confirm input { display: inline-block; w
 .field { display: block; margin-top: 14px; font-weight: 580; font-size: 15px }
 .field select { display: block; width: 100%; margin-top: 6px }
 .confirm { display: flex; gap: 10px; align-items: flex-start; margin-top: 16px; font-size: 15px }
+/* Service catalog and OpenAPI import, in page forms rather than dialogs. */
+.panel.line { padding-block: 18px }
+.picks { border: 0; padding: 0; margin: 18px 0 0 }
+.picks legend { font-weight: 620; font-size: 15px; margin-bottom: 4px }
+.vault-form .choice { margin-top: 0; font-weight: 400 }
+.vault-form .choice input, .panel .confirm input { display: inline-block; width: 22px; height: 22px; min-height: 22px; margin: 2px 0 0; flex: none }
+#import-review h3 { margin-top: 6px }
 .code { font: 650 28px/1.2 ui-monospace, monospace; letter-spacing: .06em; text-align: center; padding: 14px 0; user-select: all }
