@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Real-model trials inside a disposable control VM. Never run this on a machine you keep.
-# See tests/home/README.md for the prerequisites and the order: dry, probe, series.
+# See tests/home/README.md for the prerequisites and the order: dry, then series (which probes first).
 set -euo pipefail
 
 usage() {

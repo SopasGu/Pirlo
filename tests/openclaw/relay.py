@@ -99,6 +99,7 @@ class Turn:
     """What the report records about one model turn. Never message text."""
 
     def __init__(self, role):
+        self.recorded = False
         self.record = {"role": role, "started": time.time(), "ended": None, "status": None, "finish": None,
                        "usage": None, "tool_calls": 0, "content_chars": 0, "reasoning_chars": 0,
                        "error": None, "refused": None}
@@ -213,13 +214,17 @@ class Handler(BaseHTTPRequestHandler):
                 turn.event(pending)
         finally:
             upstream.close()
-            turn.record["ended"] = time.time()
-            with server.lock:
-                server.turns.append(turn.record)
+            if not turn.recorded:
+                turn.record["ended"] = time.time()
+                with server.lock:
+                    server.turns.append(turn.record)
 
     def fail(self, turn, status):
-        # Recorded by do_POST's cleanup.
-        turn.record["status"] = status
+        # Record before replying: a client that has the reply may read the record at once.
+        turn.record.update(status=status, ended=time.time())
+        with self.server.lock:
+            self.server.turns.append(turn.record)
+        turn.recorded = True
         body = b'{"error":{"message":"Model endpoint unavailable","type":"upstream_unreachable"}}'
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

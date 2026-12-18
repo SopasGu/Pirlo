@@ -31,17 +31,15 @@ Each step needs the owner's approval before it runs. Stop at the first failure.
    tests/home/trials.sh dry
    ```
 
-2. **Probe.** One short request to the model. It prints the HTTP status, finish reason, content and reasoning sizes, token use and the stream's field names, never the reply text.
-
-   ```bash
-   PIRLO_MODEL_URL=... PIRLO_MODEL_ID=... PIRLO_MODEL_LABEL=... tests/home/trials.sh probe
-   ```
-
-3. **Series.** Ten trials, one after another, with the same settings. Every started trial counts. No retries.
+2. **Series.** Ten trials, one after another, with the same settings. Every started trial counts. No retries.
 
    ```bash
    PIRLO_MODEL_URL=... PIRLO_MODEL_ID=... PIRLO_MODEL_LABEL=... tests/home/trials.sh series 10
    ```
+
+   The series begins with the probe: one short request to the model, before any trial. It prints the HTTP status, finish reason, content and reasoning sizes, token use and the stream's field names, never the reply text. If the probe fails, no trial starts.
+
+`tests/home/trials.sh probe` sends that same single request on its own, without the lab. It is optional, for checking the route to the model before booting the VMs. Skip it when you go straight to the series.
 
 `PIRLO_MODEL_URL` is the OpenAI-compatible base URL ending in `/v1`. `PIRLO_MODEL_KEY` is optional and sent as a bearer token. Thinking is `low` (`PIRLO_MODEL_REASONING`) and the output limit is 4,096 tokens (`PIRLO_MODEL_MAX_TOKENS`). Each grant lasts 120 seconds. A trial may take 15 minutes (`PIRLO_TRIAL_LIMIT`, in seconds).
 
