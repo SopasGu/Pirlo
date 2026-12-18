@@ -30,16 +30,24 @@ def found(data, key):
     return sorted(name for name, needle in encodings(key).items() if needle in data)
 
 
+def xdg(variable, fallback):
+    """OpenShell's own resolution (openshell-core paths.rs): the XDG variable, else the home default."""
+    return Path(os.environ.get(variable) or Path.home() / fallback) / "openshell"
+
+
+def tls_dir():
+    return Path(os.environ.get("OPENSHELL_LOCAL_TLS_DIR") or xdg("XDG_STATE_HOME", ".local/state") / "tls")
+
+
 def state_roots(work):
-    home = Path.home()
-    roots = [home / ".local/state/openshell", home / ".config/openshell", home / ".local/share/openshell",
-             Path(os.environ.get("OPENSHELL_LOCAL_TLS_DIR", home / ".local/state/openshell/tls")), Path(work)]
+    roots = [xdg("XDG_STATE_HOME", ".local/state"), xdg("XDG_CONFIG_HOME", ".config"),
+             xdg("XDG_DATA_HOME", ".local/share"), tls_dir(), Path(work)]
     return [r for i, r in enumerate(roots) if r.exists() and r not in roots[:i]]
 
 
 def storage(key, work):
     files, hits, keks, databases, seen = [], {}, [], [], set()
-    tls_root = Path(os.environ.get("OPENSHELL_LOCAL_TLS_DIR", Path.home() / ".local/state/openshell/tls"))
+    tls_root = tls_dir()
     for root in state_roots(work):
         for path in sorted(p for p in root.rglob("*") if p.is_file() and not p.is_symlink()):
             if path.resolve() in seen:
@@ -76,8 +84,7 @@ def storage(key, work):
 
 def tls_material():
     """Pick the gateway CA and the operator's client certificate written by the CLI."""
-    roots = [Path(os.environ.get("OPENSHELL_LOCAL_TLS_DIR", Path.home() / ".local/state/openshell/tls")),
-             Path.home() / ".config/openshell"]
+    roots = [tls_dir(), xdg("XDG_CONFIG_HOME", ".config")]
     paths = [p for r in roots if r.exists() for p in r.rglob("*") if p.is_file()]
     def pick(pattern):
         matches = [p for p in paths if re.search(pattern, str(p).lower())]

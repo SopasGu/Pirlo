@@ -14,6 +14,10 @@ on:
         description: "Instead of the scripted lab, run stand-in model trials, e.g. standin:clean,no-release (never live: here)"
         type: string
         default: ""
+      repeat:
+        description: Run the whole lab twice on the same runner, as a home VM reruns it (dry run, then series)
+        type: boolean
+        default: false
       trials_expect:
         description: Expected stand-in outcomes, variant=outcome:reason comma-separated, checked exactly
         type: string
@@ -65,17 +69,27 @@ jobs:
           PIRLO_GATE: ${{ inputs.gate && '1' || '' }}
           PIRLO_TRIALS: ${{ inputs.trials }}
           PIRLO_TRIALS_EXPECT: ${{ inputs.trials_expect }}
-          PIRLO_REPORT_DIR: ${{ runner.temp }}/trials
+          REPEAT: ${{ inputs.repeat }}
         run: |
           if [[ -n "$PIRLO_TRIALS" && "$PIRLO_TRIALS" != standin:* ]]; then
             echo "GitHub runners only run the stand-in model" >&2
             exit 1
           fi
-          if [[ "$ISOLATED" == true ]]; then
-            bash tests/vm/agent.sh bash tests/openshell/probe.sh
-          else
-            bash tests/openshell/probe.sh
-          fi
+          runs=1
+          [[ "$REPEAT" == true ]] && runs=2
+          for run in $(seq "$runs"); do
+            echo "Lab run $run of $runs"
+            export PIRLO_REPORT_DIR="$RUNNER_TEMP/trials/run-$run"
+            if [[ "$ISOLATED" == true ]]; then
+              bash tests/vm/agent.sh bash tests/openshell/probe.sh
+            else
+              bash tests/openshell/probe.sh
+            fi
+          done
+          # A run must leave no OpenShell state behind in the home directory.
+          for dir in ~/.config/openshell ~/.local/state/openshell ~/.local/share/openshell; do
+            if [[ -e "$dir" ]]; then echo "OpenShell state left in $dir" >&2; exit 1; fi
+          done
       - name: Keep the trial evidence
         if: ${{ always() && inputs.trials != '' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
