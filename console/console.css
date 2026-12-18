@@ -179,3 +179,18 @@ dialog .actions { margin-top: 22px }
 .vault-form label, dialog form input { display: block; margin-top: 14px; font-weight: 580; font-size: 15px }
 .vault-form input, .vault-form select, dialog form input { display: block; width: 100%; margin-top: 6px }
 .vault-form .primary { margin-top: 20px }
+.rule { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; text-align: left }
+.rule > span:first-child { min-width: 0 }
+.mode { flex: none; max-width: 48%; text-align: right; font-size: 13px; font-weight: 620; color: var(--muted) }
+.mode.ask { color: var(--accent) }
+.mode.auto { color: #146551 }
+.agent .actions, .panel .actions { margin-top: 14px }
+dialog fieldset { border: 0; padding: 0; margin: 16px 0 4px }
+dialog legend { font-weight: 620; font-size: 15px; margin-bottom: 6px }
+.choice { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; min-height: 44px }
+.choice + .choice { border-top: 1px solid var(--line) }
+dialog form .choice input, dialog form .confirm input { display: inline-block; width: 22px; height: 22px; min-height: 22px; margin: 2px 0 0; flex: none }
+.field { display: block; margin-top: 14px; font-weight: 580; font-size: 15px }
+.field select { display: block; width: 100%; margin-top: 6px }
+.confirm { display: flex; gap: 10px; align-items: flex-start; margin-top: 16px; font-size: 15px }
+.code { font: 650 28px/1.2 ui-monospace, monospace; letter-spacing: .06em; text-align: center; padding: 14px 0; user-select: all }
