@@ -9,6 +9,7 @@ import { serveConsole } from "./console.ts"
 import { ownerConfig, verifyOwner, type OwnerConfig } from "./owner.ts"
 import { tailnetAddress } from "./listen.ts"
 import { EXECUTE_BODY_LIMIT, readJson as body } from "./http.ts"
+import { Registry } from "./registry.ts"
 
 const { PIRLO_OWNER_TOKEN: owner, PIRLO_CLIENT_TOKEN: client, PIRLO_DB: path } = process.env
 const identity = ownerConfig(process.env)
@@ -25,7 +26,14 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Inv
 // It replaces the legacy per-operation worker tokens; a controller runs one or the other.
 const paired = process.env.PIRLO_PAIRED === "1"
 process.umask(0o077)
-const controller = new Controller(new Store(path), new OpenShell(), Date.now, paired)
+const store = new Store(path)
+// Services the owner registered from the catalog join the configured ones before the Vault starts.
+// Legacy lab worker tokens bind to the one configured service, so they keep the catalog closed.
+const legacy = services.length === 1 && Object.keys(services[0].operations)
+  .some(role => process.env["PIRLO_" + role.toUpperCase() + "_TOKEN"])
+const registry = new Registry(store, Date.now, legacy).load()
+const controller = new Controller(store, new OpenShell(), Date.now, paired)
+registry.attach(controller)
 const hash = (s: string) => createHash("sha256").update(s).digest()
 const credentials = { owner: owner && hash("Bearer " + owner), client: hash("Bearer " + client) }
 const workers = new Map<Operation, Buffer>()
@@ -133,7 +141,11 @@ async function route(req: IncomingMessage, verified: boolean) {
     return { grants, activity: controller.store.history(), operations, service: primary?.title ?? "Pirlo",
       services: services.map(s => ({ id: s.id, title: s.title, vault: !!s.spec.vault, operations: s.operations })),
       roles: [...workers.keys()], vault: controller.vault?.view() ?? null,
-      agents: controller.agents ? agentsView() : null, now: Date.now() }
+      agents: controller.agents ? agentsView() : null, catalog: registry.view(), now: Date.now() }
+  }
+  if (url.startsWith("/v1/catalog")) {
+    if (!isOwner) throw new Failure(403)
+    return registry.route(req.method, url, limit => body(req, limit))
   }
   if (req.method === "GET" && url === "/v1/operations") {
     if (!primary) throw new Failure(404)
