@@ -111,6 +111,16 @@ class Model(drive.Model):
             self.server.combined.set()
 
 
+def without(value, name):
+    """The config with one agent taken out wherever its id appears: its entry and every list naming it."""
+    if isinstance(value, dict):
+        return {k: without(v, name) for k, v in value.items() if k != name and v != name
+                and not (isinstance(v, dict) and v.get("id") == name)}
+    if isinstance(value, list):
+        return [without(v, name) for v in value if v != name and not (isinstance(v, dict) and v.get("id") == name)]
+    return value
+
+
 def owner_view():
     return api("agents", token=OWNER)
 
@@ -200,8 +210,11 @@ def run(work, server, status, front):
                 print("PASS: Automatic and Ask grants ran; the ended session released the grant its worker left open")
 
                 # The config drops patrol: the plugin's service reloads and Pirlo removes the agent.
-                # Replace the file in one step so the gateway's watcher never reads half of it.
-                agent_file("lab.next", json.dumps(config(code, ["front", "status"])))
+                # Edit the config as the gateway migrated it (agents.list becomes keyed agents.entries),
+                # and replace the file in one step so the gateway's watcher never reads half of it.
+                current = json.loads(subprocess.run(agent_command("cat", str(HOME / "lab.json")), text=True,
+                                                    stdout=subprocess.PIPE, check=True).stdout)
+                agent_file("lab.next", json.dumps(without(current, "patrol")))
                 subprocess.run(agent_command("mv", str(HOME / "lab.next"), str(HOME / "lab.json")), check=True)
                 wait_for(lambda: "patrol" not in {a["name"] for a in owner_view()["agents"]}, "patrol removed", 60)
                 print("PASS: removing an agent from the OpenClaw config removed it from Pirlo")
