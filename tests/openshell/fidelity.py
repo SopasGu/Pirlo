@@ -93,6 +93,7 @@ def call(method, path, body=None, authenticated=True, expect=None):
 
 
 camera = protect_mock.CAMERA_ID
+call("GET", "/v1/meta/info", expect=200)
 call("GET", "/v1/cameras", expect=200)
 call("GET", f"/v1/cameras/{camera}", expect=200)
 call("GET", "/v1/cameras/unknown", expect=404)
@@ -110,16 +111,20 @@ assert front == protect_mock.FRONT_VIEW and server.settings_writes == 1
 
 # The operations file may only name documented routes.
 service = yaml.safe_load(Path(operations_path).read_text())
-params = service.get("params", {})
-for name, operation in service["operations"].items():
-    for route in operation["allow"]:
-        method, path = route.split(" ", 1)
-        path = path.format(**params).removeprefix(base)
-        documented = template(path)
-        if not documented or method.lower() not in spec["paths"][documented]:
-            failures.append(f"operations.{name}: {route} is not documented")
-        else:
-            checked.append(f"operations.{name}: {method} {documented}")
+# Owner-entered Vault fields fill a single path segment each; any sample value finds the documented template.
+vault = service.get("vault", {})
+params = {**service.get("params", {}), **{name: "1" for name in vault.get("fields", {})}}
+routes = [(name, route) for name, operation in service["operations"].items() for route in operation["allow"]]
+if vault:
+    routes.append(("vault.test", vault["test"]["route"]))
+for name, route in routes:
+    method, path = route.split(" ", 1)
+    path = path.format(**params).removeprefix(base)
+    documented = template(path)
+    if not documented or method.lower() not in spec["paths"][documented]:
+        failures.append(f"{name}: {route} is not documented")
+    else:
+        checked.append(f"{name}: {method} {documented}")
 
 server.shutdown()
 print(f"Checked {len(checked)} responses and routes against {spec['info']['title']} ({Path(spec_path).name})")

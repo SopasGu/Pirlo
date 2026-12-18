@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite"
-import type { scope } from "./catalog.ts"
+import type { Scope } from "./catalog.ts"
 
 export type State = "requested" | "denied" | "timed_out" | "approved" | "provisioning"
   | "active" | "closing" | "cleanup_unconfirmed" | "closed"
@@ -10,13 +10,28 @@ export interface Grant {
   client: string
   asserted: { agent: string, task: string, purpose: string }
   sandbox: string
-  scope: ReturnType<typeof scope>
+  scope: Scope
   requestedSeconds: number
   decisionDue: number
   state: State
   deadline?: number
   runtimeId?: string
   reason?: string
+  // Paired mode: the enrolled agent that asked, and whether its rule asked the owner or issued it automatically.
+  policy?: { agent: string, mode: "ask" | "auto" }
+}
+
+// Metadata only. Pirlo never stores, returns or logs a key: OpenShell holds it under `provider`.
+export interface VaultItem {
+  // `service` is the adapter's service id; `adapter` its OpenShell profile; `provider` this item's own provider.
+  id: string, service: string, adapter: string, provider: string, host: string, port: number, fields: Record<string, string>,
+  revision: string, created: number, updated: number, test?: { at: number, result: string },
+  // Digest of OpenShell's provider id, type, key names and resource version when Pirlo last wrote it.
+  openshell: string,
+  // OpenShell's id for the provider Pirlo created. A provider with another id is never adopted.
+  providerId?: string,
+  // Set when OpenShell no longer matches, or a change failed part way. New grants are refused.
+  mismatch?: boolean,
 }
 
 export class Store {
@@ -39,6 +54,17 @@ export class Store {
       CREATE TRIGGER IF NOT EXISTS immutable_update BEFORE UPDATE ON activity
         BEGIN SELECT RAISE(ABORT, 'append only'); END;
       CREATE TRIGGER IF NOT EXISTS immutable_delete BEFORE DELETE ON activity
+        BEGIN SELECT RAISE(ABORT, 'append only'); END;
+      CREATE TABLE IF NOT EXISTS vault (
+        id TEXT PRIMARY KEY, provider TEXT NOT NULL UNIQUE, record TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS vault_activity (
+        seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, item TEXT NOT NULL,
+        action TEXT NOT NULL, result TEXT NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS vault_immutable_update BEFORE UPDATE ON vault_activity
+        BEGIN SELECT RAISE(ABORT, 'append only'); END;
+      CREATE TRIGGER IF NOT EXISTS vault_immutable_delete BEFORE DELETE ON vault_activity
         BEGIN SELECT RAISE(ABORT, 'append only'); END;
       COMMIT;
     `)
@@ -69,13 +95,36 @@ export class Store {
     return this.db.prepare("SELECT * FROM activity ORDER BY seq").all()
   }
 
+  vaultItems(): VaultItem[] {
+    return this.db.prepare("SELECT record FROM vault ORDER BY id").all().map(row => JSON.parse(String(row.record)))
+  }
+
+  vaultHistory() {
+    return this.db.prepare("SELECT * FROM vault_activity ORDER BY seq").all()
+  }
+
+  // Record a Vault action. `item` undefined deletes the record. The event names the action and an outcome code only.
+  vault(id: string, item: VaultItem | undefined, at: number, action: string, result: string) {
+    this.db.exec("BEGIN")
+    try {
+      if (item) this.db.prepare(`INSERT INTO vault VALUES (?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET record = excluded.record`).run(id, item.provider, JSON.stringify(item))
+      else if (action === "removed") this.db.prepare("DELETE FROM vault WHERE id = ?").run(id)
+      this.db.prepare("INSERT INTO vault_activity VALUES (NULL, ?, ?, ?, ?)").run(at, id, action, result)
+      this.db.exec("COMMIT")
+    } catch (err) {
+      this.db.exec("ROLLBACK")
+      throw err
+    }
+  }
+
   executed(id: string, at: number, reason: string) {
     this.db.prepare("INSERT INTO activity VALUES (NULL, ?, ?, 'executed', 'client', ?, NULL)").run(at, id, reason)
   }
 
   // All decisions and writes are synchronous. No await between checking a
   // revision/state and committing the transition with its audit event.
-  save(grant: Grant, at: number, actor: "owner" | "client" | "controller") {
+  save(grant: Grant, at: number, actor: "owner" | "client" | "controller" | "policy") {
     this.db.exec("BEGIN")
     try {
       this.db.prepare(`INSERT INTO grants VALUES (?, ?, ?, ?)

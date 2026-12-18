@@ -1,0 +1,43 @@
+# UniFi Network, read only, added by the owner in Pirlo's Vault. No secrets or addresses go in
+# this file: the owner enters the console's address and site ID on the phone, and the key goes
+# straight to OpenShell's credential store under the provider named below.
+#
+# Routes follow the official UniFi Network API 10.6.102 (developer.ui.com), whose server is
+# /integration. Not verified against a live console: the /proxy/network prefix and the
+# X-API-Key header are assumed by analogy with UniFi Protect on the same consoles.
+# Pagination (offset, limit up to 200) and filter are query parameters. OpenShell matches the
+# path only, so they pass through; on these GET routes they narrow what is read.
+service:
+  title: UniFi Network
+  profile: pirlo-network          # OpenShell provider profile, see profile.yaml
+  provider: network               # OpenShell provider holding the key
+  credential:
+    variable: NETWORK_API_KEY     # placeholder the worker's code reads
+    header: X-API-Key             # header OpenShell fills with the real key
+  sandbox:
+    image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    binary: /usr/local/bin/python3.12
+
+vault:
+  destination:
+    hosts: private-ip             # one RFC 1918 address; OpenShell may connect to it only
+    ports: [443]
+  fields:
+    site: { title: Site ID, format: uuid, min: 36, max: 36 }
+  test:
+    route: GET /proxy/network/integration/v1/info
+    expect: 200
+
+operations:
+  clients:
+    title: List connected clients
+    description: Read the site's connected clients, page by page. Read only.
+    allow:
+      - GET /proxy/network/integration/v1/sites/{site}/clients
+    max_seconds: 300
+  sites:
+    title: List sites
+    description: Read the console's local sites. Read only.
+    allow:
+      - GET /proxy/network/integration/v1/sites
+    max_seconds: 300

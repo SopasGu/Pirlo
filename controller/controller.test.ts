@@ -3,8 +3,10 @@ import { test } from "node:test"
 import { randomUUID } from "node:crypto"
 import { Controller, type Runtime } from "./controller.ts"
 import { Failure, Store, type Grant } from "./store.ts"
-import { policy } from "./catalog.ts"
-import { matchesPolicy } from "./openshell.ts"
+import { services } from "./catalog.ts"
+import { matchesPolicy, providerRule } from "./openshell.ts"
+
+const policy = (operation: string) => services[0].policy(operation, services[0].fixed!)
 
 class Lab implements Runtime {
   live = new Map<string, string>()
@@ -29,8 +31,8 @@ class Lab implements Runtime {
     if (this.live.get(g.sandbox) !== g.runtimeId || this.drift.has(g.sandbox))
       throw new Error("Unexpected policy")
   }
-  async remove(name: string, operation?: string) {
-    if (operation && this.failures > 0) {
+  async remove(name: string, scope?: unknown) {
+    if (scope && this.failures > 0) {
       this.failures--
       throw new Error("Gateway offline")
     }
@@ -88,14 +90,16 @@ test("policy comparison rejects extra provider routes, changed binary, missing p
   const provider = { name: "_provider_camera" }
   const layers = { camera, _provider_camera: provider }
   const applied = { network_policies: layers, version: 1 }
-  assert.ok(matchesPolicy("status", applied))
-  assert.ok(!matchesPolicy("front", applied))
-  assert.ok(!matchesPolicy("status", null))
-  assert.ok(!matchesPolicy("status", { ...applied, network_policies: {
+  assert.ok(matchesPolicy(policy("status"), applied))
+  assert.ok(!matchesPolicy(policy("front"), applied))
+  assert.ok(!matchesPolicy(policy("status"), null))
+  assert.ok(!matchesPolicy(policy("status"), { ...applied, network_policies: {
     ...layers, _provider_camera: { ...provider, endpoints: policy("front").network_policies.camera.endpoints },
   } }))
   camera.binaries[0].path = "/bin/sh"
-  assert.ok(!matchesPolicy("status", applied))
+  assert.ok(!matchesPolicy(policy("status"), applied))
+  assert.equal(providerRule("status-api"), "_provider_status_api")
+  assert.equal(providerRule("Work-"), "_provider_work")
 })
 
 test("expiry while waiting for the final acknowledgment blocks dispatch", async () => {

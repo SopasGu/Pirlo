@@ -72,6 +72,41 @@ done
 openshell gateway add https://127.0.0.1:17670 --local --name pirlo
 openshell status
 export PIRLO_IMAGE='python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
+if [[ ${PIRLO_AGENTS:-} == 1 ]]; then
+    python3 -u grants.py "$work"
+    cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+### OpenShell 0.1.12 · Paired agents
+
+| Check | Verified result |
+| --- | --- |
+| Services | Three adapters and four Vault items at once, each with its own OpenShell provider |
+| Same adapter | Two Protect consoles with different keys: each grant's key reached only its own console |
+| Network | Read-only UniFi Network adapter: one site's clients, other sites and writes refused |
+| Pairing | Single-use code; new agents start with no access; no client can name an agent |
+| Rules | Automatic issued at once, Ask waited for the owner, Never refused |
+| Enforcement | A downgrade closed the automatic grant and denied a stale request; unpairing closed the rest |
+| Sessions | One session held two grants; ending it released only its own; a new session reacquired |
+| Phone | Pairing, Automatic with confirmation, Ask with a denial, Never and unpair in the Agents view |
+| Custody | No key in Pirlo's database, controller log, gateway log or any API response |
+EOF
+    exit 0
+fi
+if [[ ${PIRLO_VAULT:-} == 1 ]]; then
+    python3 -u grants.py "$work"
+    cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+### OpenShell 0.1.12 · Owner Vault
+
+| Check | Verified result |
+| --- | --- |
+| Add | Owner-only; destination and fields checked; OpenShell provider created from the key |
+| Test | Fixed request through OpenShell injection: wrong key rejected by the receiver, right key accepted |
+| Rotate and remove | Refused while a grant is live; pending requests closed; provider updated or deleted |
+| Outside change | Provider changed outside Pirlo: grant closed as credential_changed, new grants blocked until rotation |
+| Second adapter | A second synthetic service added, tested, granted and removed with no controller change |
+| Custody | No key in Pirlo's database, controller log or any API response |
+EOF
+    exit 0
+fi
 if [[ ${PIRLO_OPENCLAW:-} == 1 || ${PIRLO_CONSOLE:-} == 1 ]]; then
     if [[ -n ${PIRLO_VM:-} ]]; then
         openssl req -new -newkey rsa:2048 -nodes -subj /CN=owner@example.test \

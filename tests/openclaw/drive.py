@@ -161,26 +161,31 @@ class Model(BaseHTTPRequestHandler):
             self.server.errors.append(error)
             self.send_error(400)
             raise
-        delta = {"role": "assistant"}
-        if isinstance(reply, list):
-            delta["tool_calls"] = [{"index": n, "type": "function", "id": "call_" + secrets.token_hex(6),
-                                    "function": {"name": name, "arguments": json.dumps(args)}}
-                                   for n, (name, args) in enumerate(reply)]
-            reason = "tool_calls"
-        else:
-            delta["content"] = reply
-            reason = "stop"
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        for data, finish in [(delta, None), ({}, reason)]:
-            event = {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "model": "script",
-                     "created": int(time.time()), "choices": [{"index": 0, "delta": data, "finish_reason": finish}]}
-            self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
-        self.wfile.write(b"data: [DONE]\n\n")
+        stream(self, reply)
         if isinstance(reply, str) and reply.startswith("PIRLO_COMBINED"):
             print("Combined reply to parent session:", reply)
             self.server.combined.set()
+
+
+def stream(self, reply):
+    """Send one scripted reply as an OpenAI-style completion stream: text, or tool calls."""
+    delta = {"role": "assistant"}
+    if isinstance(reply, list):
+        delta["tool_calls"] = [{"index": n, "type": "function", "id": "call_" + secrets.token_hex(6),
+                                "function": {"name": name, "arguments": json.dumps(args)}}
+                               for n, (name, args) in enumerate(reply)]
+        reason = "tool_calls"
+    else:
+        delta["content"] = reply
+        reason = "stop"
+    self.send_response(200)
+    self.send_header("Content-Type", "text/event-stream")
+    self.end_headers()
+    for data, finish in [(delta, None), ({}, reason)]:
+        event = {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "model": "script",
+                 "created": int(time.time()), "choices": [{"index": 0, "delta": data, "finish_reason": finish}]}
+        self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+    self.wfile.write(b"data: [DONE]\n\n")
 
 
 def authorize(cancel, work):

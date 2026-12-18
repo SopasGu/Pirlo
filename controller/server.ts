@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
-import { catalog, digest, service, type Operation } from "./catalog.ts"
+import { digest, serviceById, services, type Binding, type Operation } from "./catalog.ts"
 import { Controller, fields } from "./controller.ts"
+import { AUTOMATIC_HOURS, PAIRING_SECONDS, type Agent, type Gateway } from "./agents.ts"
 import { Failure, Store } from "./store.ts"
 import { OpenShell } from "./openshell.ts"
 import { serveConsole } from "./console.ts"
@@ -16,37 +17,155 @@ const valid = (s?: string) => !!s && /^[a-f0-9]{64}$/.test(s)
 if (!path || !client || !valid(client) || owner === client || (!identity && !valid(owner)))
   throw new Error("Set PIRLO_DB, a client token and a separate owner authentication method")
 
+// The API port. Tests that run beside the plugin's own tests pick another one.
+const port = Number(process.env.PIRLO_PORT ?? 18767)
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid PIRLO_PORT")
+
+// Paired mode: OpenClaw gateways pair with a code and the owner sets each agent's rules.
+// It replaces the legacy per-operation worker tokens; a controller runs one or the other.
+const paired = process.env.PIRLO_PAIRED === "1"
 process.umask(0o077)
-const controller = new Controller(new Store(path), new OpenShell())
+const controller = new Controller(new Store(path), new OpenShell(), Date.now, paired)
 const hash = (s: string) => createHash("sha256").update(s).digest()
 const credentials = { owner: owner && hash("Bearer " + owner), client: hash("Bearer " + client) }
 const workers = new Map<Operation, Buffer>()
 const used = new Set([owner, client])
-for (const role of Object.keys(catalog)) {
+// Legacy lab workers: one static token per operation of the single service.
+for (const role of services.length === 1 ? Object.keys(services[0].operations) : []) {
   const token = process.env["PIRLO_" + role.toUpperCase() + "_TOKEN"]
   if (!token) continue
+  if (paired) throw new Error("Paired mode does not accept legacy worker tokens")
   if (!/^[a-f0-9]{64}$/.test(token) || used.has(token)) throw new Error("Invalid worker credential")
   used.add(token)
   workers.set(role, hash("Bearer " + token))
 }
 
+// The owner's view of paired gateways, agents, rules and their history.
+function agentsView() {
+  const agents = controller.agents!
+  return { gateways: agents.gateways(), agents: agents.agents(), rules: agents.rules(), resources: controller.resources(),
+    audit: agents.history(), automaticHours: AUTOMATIC_HOURS, pairingSeconds: PAIRING_SECONDS }
+}
+
+// What one agent may ask for: every cell the owner set to Ask or Automatic, with what its code
+// needs to reach the API. A resource that cannot be used right now (a changed key) is left out.
+function access(agent: Agent) {
+  return controller.agents!.rules().filter(r => r.agent === agent.id).flatMap(r => {
+    let binding: Binding
+    try {
+      binding = controller.binding(r.resource)
+    } catch {
+      return []
+    }
+    const service = serviceById(binding.service)
+    const operation = service.operations[r.operation]
+    if (!operation) return []
+    const info = service.info(binding)
+    return [{ resource: r.resource, service: info.title, operation: r.operation, title: operation.title,
+      description: operation.description, mode: r.mode, seconds: r.seconds, expires: r.expires,
+      baseUrl: info.url, header: info.header, credentialVariable: info.reference,
+      routes: service.routes(r.operation, binding) }]
+  })
+}
+
+// A paired gateway speaks for its own enrolled agents. The agent and session come from the
+// plugin's runtime, never from the model; see agents.ts for this trust boundary.
+async function gatewayRoute(req: IncomingMessage, url: string, gateway: Gateway) {
+  const agents = controller.agents!
+  if (req.method === "POST" && url === "/v1/agents") return agents.sync(gateway, await body(req))
+  const agent = agents.enrolled(gateway, String(req.headers["x-pirlo-agent"] ?? ""))
+  if (req.method === "GET" && url === "/v1/access") return access(agent)
+  const session = req.headers["x-pirlo-session"]
+  if (typeof session !== "string" || !/^[a-f0-9]{64}$/.test(session)) throw new Failure(401)
+  const clientId = "gw/" + gateway.id + "/" + agent.id + "/" + digest(session)
+  if (req.method === "POST" && url === "/v1/sessions/end") {
+    fields(await body(req), [])
+    controller.endSession(clientId)
+    return { ended: true }
+  }
+  if (req.method === "POST" && url === "/v1/grants") {
+    // One request per tool call: a retry of the same call returns the same grant.
+    const call = req.headers["x-pirlo-call"]
+    if (typeof call !== "string" || !/^[^\p{C}]{1,200}$/u.test(call)) throw new Failure(400)
+    const data = await body(req)
+    fields(data, ["purpose", "seconds", "operation", "resource"])
+    return controller.request({ ...data, agent: agent.name, task: digest([agent.id, session, call]) }, clientId, agent)
+  }
+  const match = /^\/v1\/grants\/([0-9a-f-]{36})(?:\/(release|execute))?$/.exec(url)
+  if (!match) throw new Failure(404)
+  const [, id, action] = match
+  controller.assigned(id, clientId)
+  if (req.method === "GET" && !action) return controller.status(id)
+  if (req.method !== "POST" || !action) throw new Failure(405)
+  if (action === "execute") return controller.execute(id, clientId, await body(req, EXECUTE_BODY_LIMIT))
+  fields(await body(req), [])
+  return controller.close(id, "released")
+}
+
 async function route(req: IncomingMessage, verified: boolean) {
-  const auth = hash(req.headers.authorization ?? "")
+  const url = req.url ?? ""
+  const bearer = req.headers.authorization ?? ""
+  const auth = hash(bearer)
   const isOwner = verified || (!!credentials.owner && timingSafeEqual(auth, credentials.owner))
+  // Pairing is the one unauthenticated call: the short-lived code is the credential.
+  if (req.method === "POST" && url === "/v1/pair" && !isOwner) {
+    if (!controller.agents) throw new Failure(404)
+    return controller.agents.pair(await body(req))
+  }
+  const gateway = !isOwner && bearer.startsWith("Bearer ") ? controller.agents?.gateway(bearer.slice(7)) : undefined
+  if (gateway) return gatewayRoute(req, url, gateway)
   const worker = [...workers].find(([, key]) => timingSafeEqual(auth, key))?.[0]
   if (!worker && !isOwner && !timingSafeEqual(auth, credentials.client)) throw new Failure(401)
   const session = req.headers["x-pirlo-session"]
   if (worker && (typeof session !== "string" || !/^[a-f0-9]{64}$/.test(session))) throw new Failure(401)
   const clientId = worker ? "openclaw/" + worker + "/" + digest(session) : "lab"
-  const url = req.url ?? ""
+  // The legacy single-service view: its one resource, when there is exactly one.
+  const primary = services.length === 1 ? services[0] : undefined
+  let binding: Binding | undefined
+  try {
+    binding = controller.binding(controller.defaultResource())
+  } catch {}
+  const operations = primary?.catalogFor(binding) ?? {}
   if (req.method === "GET" && url === "/v1/console") {
     if (!isOwner) throw new Failure(403)
     const grants = controller.store.all().map(g => controller.status(g.id))
-    return { grants, activity: controller.store.history(), operations: catalog, service: service.title,
-      roles: [...workers.keys()], now: Date.now() }
+    return { grants, activity: controller.store.history(), operations, service: primary?.title ?? "Pirlo",
+      services: services.map(s => ({ id: s.id, title: s.title, vault: !!s.spec.vault, operations: s.operations })),
+      roles: [...workers.keys()], vault: controller.vault?.view() ?? null,
+      agents: controller.agents ? agentsView() : null, now: Date.now() }
   }
-  if (req.method === "GET" && url === "/v1/operations")
-    return { service, operations: worker ? { [worker]: catalog[worker] } : catalog }
+  if (req.method === "GET" && url === "/v1/operations") {
+    if (!primary) throw new Failure(404)
+    return { service: primary.info(binding), operations: worker ? { [worker]: operations[worker] } : operations }
+  }
+  const vault = /^\/v1\/vault(?:\/([0-9a-f-]{36})\/(rotate|test|remove))?$/.exec(url)
+  if (vault) {
+    if (!isOwner) throw new Failure(403)
+    if (!controller.vault) throw new Failure(404)
+    const [, item, action] = vault
+    if (req.method === "GET" && !item) return controller.vault.view()
+    if (req.method !== "POST") throw new Failure(405)
+    const data = await body(req)
+    if (!item) return controller.vault.add(data)
+    if (action === "rotate") return controller.vault.rotate(item, data)
+    if (action === "remove") return controller.vault.remove(item, data)
+    return controller.vault.test(item, data)
+  }
+  const owned = /^\/v1\/(pairings|rules|agents|gateways\/([0-9a-f-]{36})\/revoke|agents\/([0-9a-f-]{36})\/remove)$/.exec(url)
+  if (owned) {
+    if (!isOwner) throw new Failure(403)
+    if (!controller.agents) throw new Failure(404)
+    if (req.method === "GET" && url === "/v1/agents") return agentsView()
+    if (req.method !== "POST") throw new Failure(405)
+    const data = await body(req)
+    if (owned[1] === "rules") return { rule: controller.setRule(data) }
+    fields(data, [])
+    if (owned[1] === "pairings") return controller.agents.pairing()
+    if (owned[2]) controller.agents.revoke(owned[2])
+    else if (owned[3]) controller.agents.removeAgent(owned[3])
+    else throw new Failure(405)
+    return agentsView()
+  }
   if (req.method === "GET" && url === "/v1/activity" && isOwner) return controller.store.history()
   if (req.method === "GET" && url === "/v1/grants" && isOwner)
     return controller.store.all().map(g => controller.status(g.id))
@@ -96,5 +215,5 @@ try {
 }
 setInterval(() => controller.tick(), 1000)
 if (identity) listener(identity).listen(identity.socket)
-listener().listen(18767, "127.0.0.1", () => console.log("Pirlo lab ready on 127.0.0.1:18767"))
-if (tailnet) listener().listen(18767, tailnet, () => console.log("Pirlo worker API also on the tailnet address"))
+listener().listen(port, "127.0.0.1", () => console.log("Pirlo lab ready on 127.0.0.1:" + port))
+if (tailnet) listener().listen(port, tailnet, () => console.log("Pirlo worker API also on the tailnet address"))

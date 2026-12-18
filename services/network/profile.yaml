@@ -1,0 +1,10 @@
+id: pirlo-network
+display_name: UniFi Network
+description: UniFi Network integration API key, read only, added through the Pirlo Vault
+category: other
+credentials:
+  - name: api_key
+    env_vars: [NETWORK_API_KEY]
+    required: true
+    auth_style: header
+    header_name: X-API-Key

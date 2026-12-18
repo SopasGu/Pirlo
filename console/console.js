@@ -35,6 +35,8 @@ const stamp = ms => new Date(ms).toLocaleDateString([], {month:"short",day:"nume
 const route = () => (location.hash.slice(1) || (preview ? "approvals" : "home")).split("/")
 const pill = state => `<span class="pill ${state}">${labels[state]}</span>`
 let key = "", data, offset = 0, generation = 0, lastSuccess = 0, filter = "All", busy = false, toast
+// The Vault adapter the add form is for, and whether the owner opened the form beside existing items.
+let vaultService, vaultAdding = false
 $("#lock").innerHTML = icon("lock")
 $("#back").innerHTML = icon("back")
 
@@ -115,7 +117,9 @@ async function sync(force = false, afterDecision = false) {
     lastSuccess = Date.now()
     const changed = JSON.stringify(data) !== JSON.stringify(fresh)
     data = fresh
-    if (changed || force) render()
+    // Do not wipe a vault form the owner is filling in. A forced refresh after submitting still renders.
+    const editing = [...document.querySelectorAll("#vault-add input")].some(i => i.value)
+    if (force || (changed && !editing)) render()
     tick()
   } catch (error) {
     if (current !== generation) return
@@ -134,8 +138,8 @@ function dashboard(requests, live, agents) {
   const latest = data.activity.at(-1)
   const waiting = live.some(g => g.state === "cleanup_unconfirmed")
   const summary = {
-    vault: "1 vault item",
-    agents: count(agents.length, "agent"),
+    vault: data.vault ? (data.vault.items.some(i => i.mismatch) ? "Check vault" : count(data.vault.items.length, "vault item")) : "1 vault item",
+    agents: data.agents ? count(data.agents.agents.length, "paired agent") : count(agents.length, "agent"),
     active: waiting ? "Check cleanup" : live.length !== active ? count(live.length, "grant") : count(active, "active grant"),
     activity: latest ? count(data.activity.length, "event") : "No events yet",
   }
@@ -163,6 +167,10 @@ function duration(seconds) {
 }
 
 function requester(g) {
+  if (g.client.startsWith("gw/")) {
+    const gateway = data.agents?.gateways.find(x => x.id === g.client.split("/")[1])
+    return "OpenClaw · " + (gateway ? gateway.name : "unpaired gateway")
+  }
   return g.client.startsWith("openclaw/") ? "OpenClaw" : "Lab client · self-reported"
 }
 
@@ -251,7 +259,7 @@ function grantCard(g) {
     ${running ? `<span>Scheduled close in <strong data-until="${g.deadline}"></strong></span>` : ""}</div>
     <h2>${escapeText(roleName(g.asserted.agent))}</h2>
     <p>${view ? escapeText(g.scope.service) + " · " + escapeText(g.scope.title) : "Pirlo cannot show this scope."}</p>
-    <small>${requester(g)} · #${g.id.slice(-6)}</small>
+    <small>${requester(g)} · #${g.id.slice(-6)}${g.policy?.mode === "auto" ? " · approved by an Automatic rule" : ""}</small>
     ${warning ? `<p class="warn">${warning}</p>` : ""}
     ${!running && !warning && g.reason ? `<p>${labels[g.state]} · ${escapeText(g.reason.replaceAll("_", " "))}</p>` : ""}
     ${running ? `<p>Scheduled to close at ${time(g.deadline)}. Cleanup can take longer.</p>` : ""}
@@ -260,7 +268,72 @@ function grantCard(g) {
   </article>`
 }
 
+const outcomes = {
+  ok: "Passed", key_rejected: "Key rejected", denied: "Denied by policy", upstream_error: "Service error",
+  unreachable: "Unreachable", tls: "Certificate not trusted", unexpected_status: "Unexpected reply",
+  setup_failed: "Test could not run", cleanup_unconfirmed: "Test cleanup unconfirmed",
+  changed_outside_pirlo: "Changed outside Pirlo", rotate_failed: "Rotation unconfirmed", remove_failed: "Removal unconfirmed",
+  openshell_error: "OpenShell refused", pending: "In progress", cleanup_needed: "Key may still be in OpenShell",
+  foreign_provider: "Provider replaced outside Pirlo",
+}
+const actions = { adding: "Adding", added: "Added", rotated: "Key rotated", removed: "Removed", tested: "Tested", blocked: "Blocked", add_failed: "Add failed" }
+
+function vaultItem(v, item) {
+  const adapter = v.adapters.find(a => a.service === item.service)
+  const fields = Object.entries(adapter?.fields ?? {})
+  const test = item.test ? `${outcomes[item.test.result] ?? "Unknown"} · ${stamp(item.test.at)}` : "Not tested yet"
+  const working = item.busy && item.busy !== "cleanup"
+  return `<article class="panel" id="vault-${item.id}"${working ? ' aria-busy="true"' : ""}><span class="eyebrow">OpenShell provider · ${escapeText(item.provider)}</span>
+    <h2>${escapeText(adapter?.title ?? item.service)}</h2>
+    ${item.mismatch ? `<p class="warn">OpenShell no longer matches what Pirlo saved. New access is blocked. Rotate the key or remove it. If Pirlo refuses the rotation, remove the item and add the key again.</p>` : ""}
+    ${item.busy === "cleanup" ? `<p class="warn">A test sandbox is still being removed. Changes wait until it is gone.</p>` : ""}
+    <dl><dt>Destination</dt><dd>${escapeText(item.host)}:${item.port}</dd>
+    ${fields.map(([name, f]) => `<dt>${escapeText(f.title)}</dt><dd>${escapeText(item.fields[name])}</dd>`).join("")}
+    <dt>Key</dt><dd>Held by OpenShell · never shown</dd>
+    <dt>Last test</dt><dd>${item.busy === "test" ? "Testing…" : escapeText(test)}</dd>
+    <dt>Updated</dt><dd>${stamp(item.updated)}</dd></dl>
+    <div class="actions"><button class="secondary" data-action="vault-test" data-item="${item.id}">Test</button>
+    <button class="secondary" data-action="vault-rotate" data-item="${item.id}">Rotate key</button>
+    <button class="danger" data-action="vault-remove" data-item="${item.id}">Remove</button></div></article>`
+}
+
+function vaultForm(v) {
+  if (!v.adapters.some(a => a.service === vaultService)) vaultService = v.adapters[0].service
+  const a = v.adapters.find(a => a.service === vaultService)
+  // One form at a time, so its field ids stay unique. With several adapters the owner picks one first.
+  const picker = v.adapters.length > 1 ? `<label for="vault-service">Service</label><select id="vault-service">${
+    v.adapters.map(x => `<option value="${escapeText(x.service)}"${x.service === a.service ? " selected" : ""}>${escapeText(x.title)}</option>`).join("")}</select>` : ""
+  const host = a.hosts === "private-ip"
+    ? `<input id="vault-host" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.1.20" required>`
+    : `<select id="vault-host">${a.hosts.map(h => `<option>${escapeText(h)}</option>`).join("")}</select>`
+  return `<form class="panel vault-form" id="vault-add" data-service="${escapeText(a.service)}"><span class="eyebrow">Add to the vault</span><h2>${escapeText(a.title)}</h2>
+    <p>The key goes straight to OpenShell. Pirlo keeps the destination and a test result, never the key.</p>
+    ${picker}
+    <label for="vault-host">${a.hosts === "private-ip" ? "Local address" : "Host"}</label>${host}
+    <label for="vault-port">Port</label><select id="vault-port">${a.ports.map(p => `<option>${p}</option>`).join("")}</select>
+    ${Object.entries(a.fields).map(([name, f]) => `<label for="vault-field-${name}">${escapeText(f.title)}</label>
+      <input id="vault-field-${name}" data-field="${name}" ${f.format === "digits" ? 'inputmode="numeric"' : ""} minlength="${f.min}" maxlength="${f.max}"
+        autocomplete="off" autocapitalize="none" spellcheck="false" required>`).join("")}
+    <label for="vault-key">API key</label>
+    <input id="vault-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="512" required>
+    <button class="primary">Save to OpenShell</button></form>`
+}
+
 function vault() {
+  if (data.vault) {
+    const v = data.vault
+    const events = v.events.slice(-6).reverse().map(e => `<p class="line"><span><strong>${actions[e.action] ?? escapeText(e.action)}</strong>
+      <small>${stamp(e.at)}${e.result !== "ok" ? " · " + escapeText(outcomes[e.result] ?? e.result) : ""}</small></span></p>`).join("")
+    const form = !v.items.length || vaultAdding ? vaultForm(v)
+      : `<button class="secondary" data-action="vault-another">Add another key</button>`
+    // Each service's operations, with routes shown as templates until an item fills them.
+    const operations = (data.services ?? []).filter(s => s.vault).map(s => Object.values(s.operations).map(item => `<article class="panel">
+      <span class="eyebrow">${escapeText(s.title)}</span><h3>${escapeText(item.title)}</h3><p>${escapeText(item.description)}</p>
+      <details><summary>Allowed routes</summary>${item.routes.map(r => `<p><code>${escapeText(r.method)} ${escapeText(r.path)}</code></p>`).join("")}</details>
+      </article>`).join("")).join("")
+    return `${v.items.map(item => vaultItem(v, item)).join("")}${form}${operations}
+      ${events ? `<div class="panel"><span class="eyebrow">Vault history</span>${events}</div>` : ""}`
+  }
   return `<article class="panel"><span class="eyebrow">OpenShell provider</span>
     <h2>${escapeText(data.service)}</h2><p>Managed by OpenShell</p>
     <p>The key stays with OpenShell. Each operation requires a separate owner decision.</p></article>
@@ -276,6 +349,127 @@ function agentList(agents) {
     <p>${count(grants.length, "request")} · ${count(grants.filter(g => g.state === "active").length, "active grant")}</p>
     ${grants.length ? `<details><summary>Session history</summary>${grants.slice().reverse().map(g => grantLink(g)).join("")}</details>` : ""}
   </article>`).join("") || empty("agents", "No agents yet", "Configured OpenClaw roles and requesting lab agents will appear here.")
+}
+
+const HOURS = { 1: "1 hour", 8: "8 hours", 24: "24 hours", 168: "7 days" }
+const until = ms => new Date(ms).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })
+
+function ruleText(rule) {
+  if (!rule) return "Never"
+  if (rule.mode === "auto") return "Automatic until " + until(rule.expires)
+  return (rule.lapsed ? "Ask (automatic ended)" : "Ask every time") + " · up to " + duration(rule.seconds)
+}
+
+// One policy history entry as a sentence: who, what, and on which key.
+function auditText(e) {
+  const d = e.detail ?? {}
+  const who = e.agentName ?? d.name ?? "An agent"
+  const r = data.agents.resources.find(x => x.resource === d.resource)
+  const what = (r?.operations[d.operation]?.title ?? d.operation ?? "an operation")
+    + " on " + (r ? r.title + " · " + r.label : "a removed key")
+  const mode = { never: "Never", ask: "Ask every time", auto: "Automatic" }
+  switch (e.action) {
+    case "pairing_created": return "Pairing code created"
+    case "pairing_refused": return "A pairing code was refused"
+    case "paired": return `Gateway ${d.name ?? ""} paired`
+    case "gateway_revoked": return `Gateway ${e.gatewayName ?? ""} unpaired`
+    case "agent_enrolled": return `${who} joined with no access`
+    case "agent_removed": return `${who} removed`
+    case "rule_set": return `${who}: ${what} set to ${mode[d.mode] ?? d.mode}`
+    case "rule_cleared": return `${who}: ${what} set to Never`
+    case "automatic_ended": return `${who}: Automatic ended for ${what}; now Ask every time`
+    default: return e.action.replaceAll("_", " ")
+  }
+}
+
+// Paired mode: gateways, their agents, and one row per resource × operation for each agent.
+function pairedAgents() {
+  const a = data.agents
+  const gateways = a.gateways.filter(g => !g.revoked)
+  const pairing = `<div class="panel"><span class="eyebrow">Pair a gateway</span>
+    <p>Create a one-time code and set it as the Pirlo plugin's pairing code in OpenClaw. It expires in ${a.pairingSeconds / 60} minutes.</p>
+    <div class="actions"><button class="primary" data-action="pair">Create pairing code</button></div></div>`
+  const gatewayCards = gateways.map(g => `<article class="panel" id="gateway-${g.id}"><span class="eyebrow">Gateway</span>
+    <h2>${escapeText(g.name)}</h2><p>Paired ${stamp(g.created)} · ${count(a.agents.filter(x => x.gateway === g.id).length, "agent")}</p>
+    <div class="actions"><button class="danger" data-action="unpair" data-gateway="${g.id}">Unpair</button></div></article>`).join("")
+  const cells = a.resources.flatMap(r => Object.entries(r.operations).map(([op, o]) => ({ r, op, o })))
+  const agentCards = a.agents.map(agent => {
+    const gateway = a.gateways.find(g => g.id === agent.gateway)
+    const rows = cells.map(({ r, op, o }) => {
+      const rule = a.rules.find(x => x.agent === agent.id && x.resource === r.resource && x.operation === op)
+      return `<button class="line rule" data-action="rule" data-agent="${agent.id}" data-resource="${escapeText(r.resource)}" data-operation="${escapeText(op)}">
+        <span><strong>${escapeText(o.title)}</strong><small>${escapeText(r.title)} · ${escapeText(r.label)}</small></span>
+        <span class="mode ${rule ? rule.mode : "never"}">${escapeText(ruleText(rule))}</span></button>`
+    }).join("")
+    return `<article class="panel agent" id="agent-${agent.id}"><span class="eyebrow">${escapeText(gateway?.name ?? "Gateway")}</span>
+      <h2>${escapeText(agent.name)}</h2>
+      ${rows || "<p>Add a key in the Vault to give agents something to request.</p>"}
+      <div class="actions"><button class="secondary" data-action="agent-remove" data-agent="${agent.id}">Remove agent</button></div></article>`
+  }).join("")
+  const audit = a.audit.slice(-8).reverse().map(e => `<p class="line"><span><strong>${escapeText(auditText(e))}</strong>
+    <small>${stamp(e.at)} · ${escapeText(e.actor)}</small></span></p>`).join("")
+  return `${pairing}${gatewayCards}${agentCards || (gateways.length ? empty("agents", "No agents reported",
+    "The gateway reports its configured agents when it starts.") : "")}
+    ${audit ? `<div class="panel"><span class="eyebrow">Policy history</span>${audit}</div>` : ""}`
+}
+
+function pairingDialog(p) {
+  modal.innerHTML = `<h2 id="dialog-title">Pairing code</h2>
+    <p class="code" id="pairing-code">${escapeText(p.code)}</p>
+    <p>Set it as the Pirlo plugin's <code>pairingCode</code> and restart the gateway. It works once. Expires in <strong data-until="${p.expires}"></strong>.</p>
+    <div class="actions"><button class="primary" data-action="cancel" autofocus>Done</button></div>`
+  modal.showModal()
+  tick()
+}
+
+function ruleDialog(agentId, resource, operation) {
+  const a = data.agents
+  const agent = a.agents.find(x => x.id === agentId)
+  const r = a.resources.find(x => x.resource === resource)
+  const o = r?.operations[operation]
+  if (!agent || !o) return
+  const rule = a.rules.find(x => x.agent === agentId && x.resource === resource && x.operation === operation)
+  const mode = rule?.mode ?? "never"
+  const lengths = [...new Set([30, 60, 120, 300, 600, 1800, 3600].filter(s => s < o.maxSeconds).concat(o.maxSeconds))]
+  const current = rule?.seconds ?? Math.min(120, o.maxSeconds)
+  const choice = (value, title, detail) => `<label class="choice"><input type="radio" name="rule-mode" value="${value}"
+    ${mode === value ? "checked" : ""}><span><strong>${title}</strong><small>${detail}</small></span></label>`
+  modal.innerHTML = `<form id="rule-edit" data-agent="${agentId}" data-resource="${escapeText(resource)}"
+      data-operation="${escapeText(operation)}" data-revision="${escapeText(rule?.revision ?? "")}">
+    <h2 id="dialog-title">${escapeText(agent.name)} · ${escapeText(o.title)}</h2>
+    <p>${escapeText(r.title)} · ${escapeText(r.label)}</p>
+    <fieldset><legend>Access</legend>
+      ${choice("never", "Never", "Requests are refused.")}
+      ${choice("ask", "Ask every time", "You approve or deny each request.")}
+      ${choice("auto", "Automatic", "Starts without asking, until the time you choose.")}
+    </fieldset>
+    <label class="field" for="rule-seconds">Longest grant
+      <select id="rule-seconds">${lengths.map(s => `<option value="${s}"${s === current ? " selected" : ""}>${duration(s)}</option>`).join("")}</select></label>
+    <label class="field" for="rule-hours">Automatic until
+      <select id="rule-hours">${a.automaticHours.map(h => `<option value="${h}">${HOURS[h] ?? h + " hours"} from now</option>`).join("")}</select></label>
+    <label class="confirm"><input type="checkbox" id="rule-confirm"> <span>${escapeText(agent.name)} may start this without asking me until then.</span></label>
+    <div class="actions"><button type="button" class="secondary" data-action="cancel">Cancel</button>
+    <button class="primary">Save</button></div></form>`
+  ruleFields()
+  modal.showModal()
+}
+
+// Show only what the chosen mode needs. Automatic cannot be saved without its confirmation.
+function ruleFields() {
+  const mode = modal.querySelector("[name=rule-mode]:checked")?.value
+  const show = (id, on) => { const el = $("#" + id).closest("label"); el.hidden = !on; $("#" + id).required = on && id === "rule-confirm" }
+  show("rule-seconds", mode !== "never")
+  show("rule-hours", mode === "auto")
+  show("rule-confirm", mode === "auto")
+  if (mode !== "auto") $("#rule-confirm").checked = false
+}
+
+function confirmDialog(title, text, label, onConfirm) {
+  modal.innerHTML = `<h2 id="dialog-title">${title}</h2><p>${text}</p>
+    <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
+    <button class="danger" id="confirm">${label}</button></div>`
+  $("#confirm").onclick = onConfirm
+  modal.showModal()
 }
 
 function grantLink(g) {
@@ -319,7 +513,7 @@ function render() {
     grant: () => single ? grantCard(single) : empty("activity", "Grant unavailable", "Check the request link."),
     approvals: () => requests.map(grantCard).join("") || empty("approvals", "All caught up", "New access requests will appear here."),
     active: () => live.map(grantCard).join("") || empty("active", "No open grants", "Approved access will appear here until cleanup is confirmed."),
-    agents: () => agentList(agents),
+    agents: () => data.agents ? pairedAgents() : agentList(agents),
     vault, activity,
   }
   const previous = document.activeElement?.id
@@ -347,10 +541,20 @@ function render() {
 }
 
 function updateDuration(select) {
-  select.closest(".terms").querySelector(".duration span").textContent = duration(Number(select.value))
+  // Only a grant's terms show a duration; the Vault form has its own selects.
+  const shown = select.closest(".terms")?.querySelector(".duration span")
+  if (shown) shown.textContent = duration(Number(select.value))
 }
 
+modal.addEventListener("change", event => {
+  if (event.target.name === "rule-mode") ruleFields()
+})
+
 main.addEventListener("change", event => {
+  if (event.target.id === "vault-service") {
+    vaultService = event.target.value
+    return render()
+  }
   if (event.target.matches("select")) updateDuration(event.target)
 })
 
@@ -393,8 +597,84 @@ async function decide(action, g) {
   }
 }
 
+const vaultErrors = {
+  "400": "Check the address, fields and key.",
+  "404": "That vault item no longer exists.",
+  "409": "Close active access to this key, and wait for its task to finish, first.",
+  "502": "OpenShell did not confirm the change. Check the vault.",
+}
+
+const policyErrors = {
+  "400": "Check the choices and try again.",
+  "404": "That agent, gateway or resource no longer exists.",
+  "409": "This changed since you opened it. Check it and try again.",
+}
+
+async function vaultCall(path, payload, done, errors = vaultErrors, then) {
+  if (busy) return
+  busy = true
+  const current = ++generation
+  modal.close()
+  let outcome = done, result
+  try {
+    result = await api(path, payload)
+  } catch (error) {
+    outcome = errors[error.message] ?? "Could not confirm the change. Check its current state."
+  } finally {
+    // Report only once the view is current and taps work again: a tap while busy is ignored.
+    if (current === generation) {
+      await sync(true, true)
+      if (result && then) then(result)
+      else message(outcome)
+    } else busy = false
+  }
+}
+
+function rotateDialog(id) {
+  modal.innerHTML = `<form id="vault-rotate" data-item="${id}"><h2 id="dialog-title">Rotate key</h2>
+    <p>Pirlo replaces the key in OpenShell. Pending requests close and need a fresh approval.</p>
+    <input id="vault-new-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="512" required aria-label="New API key">
+    <div class="actions"><button type="button" class="secondary" data-action="cancel">Cancel</button>
+    <button class="primary">Rotate</button></div></form>`
+  modal.showModal()
+}
+
+function removeDialog(id) {
+  modal.innerHTML = `<h2 id="dialog-title">Remove this key?</h2>
+    <p>OpenShell deletes the key. Agents cannot request this service until you add a key again.</p>
+    <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
+    <button class="danger" id="confirm">Remove</button></div>`
+  $("#confirm").onclick = () => vaultCall("vault/" + id + "/remove", {}, "Key removed from OpenShell")
+  modal.showModal()
+}
+
 document.addEventListener("submit", event => {
   event.preventDefault()
+  const form = event.target
+  if (form.id === "vault-add") {
+    const host = $("#vault-host").value.trim()
+    const fields = Object.fromEntries([...form.querySelectorAll("[data-field]")].map(i => [i.dataset.field, i.value.trim()]))
+    const payload = { service: form.dataset.service, host, port: Number($("#vault-port").value), fields, key: $("#vault-key").value }
+    // The key leaves the page once, in this request, and is not kept.
+    $("#vault-key").value = ""
+    vaultAdding = false
+    return vaultCall("vault", payload, "Saved to OpenShell. Run a test to confirm it works.")
+  }
+  if (form.id === "rule-edit") {
+    const mode = form.querySelector("[name=rule-mode]:checked")?.value
+    if (!mode) return
+    const { agent, resource, operation, revision } = form.dataset
+    const payload = { agent, resource, operation, mode, revision,
+      ...(mode !== "never" ? { seconds: Number($("#rule-seconds").value) } : {}),
+      ...(mode === "auto" ? { hours: Number($("#rule-hours").value) } : {}) }
+    const done = mode === "never" ? "Access removed" : mode === "auto" ? "Automatic access saved" : "Saved. Pirlo will ask you each time."
+    return vaultCall("rules", payload, done, policyErrors)
+  }
+  if (form.id === "vault-rotate") {
+    const payload = { key: $("#vault-new-key").value }
+    $("#vault-new-key").value = ""
+    return vaultCall("vault/" + form.dataset.item + "/rotate", payload, "Key rotated in OpenShell")
+  }
   if (serve) {
     key = "serve"
     return sync(true)
@@ -420,6 +700,21 @@ document.addEventListener("click", event => {
     sync(true)
     message("Sample data restored")
   }
+  if (action === "pair") return vaultCall("pairings", {}, "", policyErrors, pairingDialog)
+  if (action === "rule") return ruleDialog(btn.dataset.agent, btn.dataset.resource, btn.dataset.operation)
+  if (action === "unpair") return confirmDialog("Unpair this gateway?",
+    "Its token stops working, and every agent behind it loses its rules and open access.", "Unpair",
+    () => vaultCall("gateways/" + btn.dataset.gateway + "/revoke", {}, "Gateway unpaired", policyErrors))
+  if (action === "agent-remove") return confirmDialog("Remove this agent?",
+    "It loses its rules and open access. If the gateway reports it again, it starts with no access.", "Remove",
+    () => vaultCall("agents/" + btn.dataset.agent + "/remove", {}, "Agent removed", policyErrors))
+  if (action === "vault-another") {
+    vaultAdding = true
+    return render()
+  }
+  if (action === "vault-test") return vaultCall("vault/" + btn.dataset.item + "/test", {}, "Test started")
+  if (action === "vault-rotate") return rotateDialog(btn.dataset.item)
+  if (action === "vault-remove") return removeDialog(btn.dataset.item)
   const grant = data.grants.find(g => g.id === btn.dataset.id)
   if (!grant) return
   if (action === "revoke") confirmRevoke(grant)

@@ -1,0 +1,10 @@
+id: pirlo-protect
+display_name: UniFi Protect
+description: UniFi Protect integration API key, added through the Pirlo Vault
+category: other
+credentials:
+  - name: api_key
+    env_vars: [PROTECT_API_KEY]
+    required: true
+    auth_style: header
+    header_name: X-API-Key

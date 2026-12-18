@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto"
-import { catalog, digest, scope, type Operation } from "./catalog.ts"
+import { digest, fixedResource, serviceById, services, type Binding, type Scope } from "./catalog.ts"
 import { Failure, Store, type Grant } from "./store.ts"
+import { Vault, type ProviderRecord } from "./vault.ts"
+import { Agents, type Agent } from "./agents.ts"
 
 // Worker code limit in UTF-16 code units (JavaScript string length), matching the plugin.
 export const CODE_LIMIT = 8192
@@ -12,7 +14,13 @@ export interface Runtime {
   provision(grant: Grant, check: () => void): Promise<string>
   verify(grant: Grant): Promise<void>
   execute(grant: Grant, code: string): Promise<Execution>
-  remove(name: string, operation?: Operation): Promise<void>
+  // With a scope, Pirlo first unbinds and detaches that scope's provider before deleting.
+  remove(name: string, scope?: Scope): Promise<void>
+  // Vault services only. The key passes through to OpenShell and is never returned.
+  credential?(provider: string): Promise<ProviderRecord | undefined>
+  storeCredential?(provider: string, key: string, update: boolean, profile: string, variable: string): Promise<void>
+  deleteCredential?(provider: string): Promise<void>
+  probe?(binding: Binding, name: string): Promise<string>
 }
 
 export function fields(data: unknown, names: string[]): asserts data is Record<string, unknown> {
@@ -20,8 +28,9 @@ export function fields(data: unknown, names: string[]): asserts data is Record<s
       || Object.keys(data).some(key => !names.includes(key))) throw new Failure(400)
 }
 
-function label(value: unknown, purpose = false) {
-  const pattern = purpose ? /^[^\p{C}]{1,160}$/u : /^[a-zA-Z0-9_.-]{1,64}$/
+function label(value: unknown, purpose = false, resource = false) {
+  const pattern = purpose ? /^[^\p{C}]{1,160}$/u : resource ? /^(service:[a-z][a-z0-9_-]{0,62}|[0-9a-f-]{36})$/
+    : /^[a-zA-Z0-9_.-]{1,64}$/
   if (typeof value !== "string" || !pattern.test(value) || !value.trim()) throw new Failure(400)
   return value
 }
@@ -37,20 +46,121 @@ export class Controller {
   now: () => number
   jobs = new Map<string, Promise<void>>()
   executing = new Set<string>()
+  vault?: Vault
+  // Paired mode only. Legacy lab tokens and paired gateways never share a controller.
+  agents?: Agents
 
-  constructor(store: Store, runtime: Runtime, now = Date.now) {
+  constructor(store: Store, runtime: Runtime, now = Date.now, paired = false) {
     this.store = store
     this.runtime = runtime
     this.now = now
+    if (paired) this.agents = new Agents(store, () => this.now(), () => this.enforce())
+    if (services.some(s => s.spec.vault)) this.vault = new Vault(store, runtime, () => this.now(), () => store.all(), item => {
+      for (const g of store.all())
+        if (["approved", "provisioning", "active"].includes(g.state) && g.scope.credential?.item === item)
+          this.close(g.id, "credential_changed")
+      // A removed item takes the owner's rules for it along.
+      if (!store.vaultItems().some(i => i.id === item)) this.agents?.dropResource(item)
+    })
   }
 
-  request(data: unknown, client = "lab") {
-    fields(data, ["agent", "task", "purpose", "seconds", "operation"])
+  // Whether the owner's rules still allow this grant. Every step that could use access asks again.
+  permits(g: Grant) {
+    return !this.agents || this.agents.permits(g)
+  }
+
+  // After a policy change: pending requests the rules no longer allow are denied, live grants closed.
+  enforce() {
+    if (!this.agents) return
+    for (const id of this.store.pendingIds()) {
+      const g = this.status(id)
+      if (this.permits(g)) continue
+      if (g.state === "requested") this.store.save({ ...g, state: "denied", reason: "policy_changed" }, this.now(), "controller")
+      else if (["approved", "provisioning", "active"].includes(g.state)) this.close(id, "policy_changed")
+    }
+  }
+
+  // A trusted terminal event for one session: its pending requests are denied and its grants released.
+  endSession(client: string) {
+    for (const id of this.store.pendingIds()) {
+      const g = this.status(id)
+      if (g.client !== client) continue
+      if (g.state === "requested") this.store.save({ ...g, state: "denied", reason: "session_ended" }, this.now(), "client")
+      else if (["approved", "provisioning", "active"].includes(g.state)) this.close(id, "released")
+    }
+  }
+
+  // Every resource with its service and operations, for the owner's policy grid.
+  resources() {
+    const fixed = services.filter(s => s.fixed).map(s => ({ resource: fixedResource(s.id), service: s.id, title: s.title,
+      label: s.fixed!.host, operations: s.operations }))
+    const items = (this.vault?.items() ?? []).map(i => ({ resource: i.id, service: i.service,
+      title: serviceById(i.service).title, label: [i.host, ...Object.values(i.fields)].join(" · "),
+      operations: serviceById(i.service).operations }))
+    return [...fixed, ...items]
+  }
+
+  // The owner sets one agent × resource × operation cell.
+  setRule(data: unknown) {
+    if (!this.agents) throw new Failure(404)
+    fields(data, ["agent", "resource", "operation", "mode", "seconds", "hours", "revision"])
+    const resource = this.resources().find(r => r.resource === data.resource)
+    if (!resource || typeof data.operation !== "string" || !Object.hasOwn(resource.operations, data.operation))
+      throw new Failure(404)
+    return this.agents.setRule(data, resource.operations[data.operation].maxSeconds)
+  }
+
+  // The destination every new or approved grant on a resource must match.
+  binding(resource: string): Binding {
+    if (resource.startsWith("service:")) {
+      const fixed = services.find(s => fixedResource(s.id) === resource)?.fixed
+      if (!fixed) throw new Failure(404)
+      return fixed
+    }
+    if (!this.vault) throw new Failure(404)
+    return this.vault.binding(resource)
+  }
+
+  // A request that names no resource: the only one there is (the lab's single-service setup).
+  defaultResource() {
+    if (services.length !== 1) throw new Failure(400)
+    return services[0].fixed ? fixedResource(services[0].id) : this.vault!.only().id
+  }
+
+  // The scope a grant would have now. A grant whose recorded scope differs must not proceed.
+  currentScope(g: Grant) {
+    return serviceById(g.scope.serviceId).scope(g.scope.operation, this.binding(g.scope.resource))
+  }
+
+  // A grant whose credential changed since approval must not reach OpenShell again.
+  private async unchanged(g: Grant) {
+    if (!this.vault) return true
+    try {
+      await this.vault.check(g)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  request(data: unknown, client = "lab", agent?: Agent) {
+    // Paired mode admits only enrolled agents, and legacy mode only legacy clients.
+    if (!!this.agents !== !!agent) throw new Failure(403)
+    fields(data, ["agent", "task", "purpose", "seconds", "operation", "resource"])
     const asserted = { agent: label(data.agent), task: label(data.task), purpose: label(data.purpose, true) }
     const operation = label(data.operation)
-    if (!Object.hasOwn(catalog, operation)) throw new Failure(400)
-    const request = { client, asserted, requestedSeconds: seconds(data.seconds, catalog[operation].maxSeconds),
-      scope: scope(operation as Operation) }
+    const resource = data.resource === undefined ? this.defaultResource() : label(data.resource, false, true)
+    const binding = this.binding(resource)
+    const service = serviceById(binding.service)
+    if (!Object.hasOwn(service.operations, operation)) throw new Failure(400)
+    const rule = agent && this.agents!.rule(agent.id, resource, operation)
+    // Never is the default: no rule, no request.
+    if (agent && !rule) throw new Failure(403)
+    const limit = Math.min(service.operations[operation].maxSeconds, rule?.seconds ?? Infinity)
+    // An Automatic rule about to end asks instead, so no automatic grant is cut to almost nothing.
+    const mode = rule?.mode === "auto" && rule.expires! > this.now() + 5000 ? "auto" as const : "ask" as const
+    const request = { client, asserted, requestedSeconds: seconds(data.seconds, limit),
+      scope: service.scope(operation, binding), ...(agent ? { policy: { agent: agent.id, mode } } : {}) }
     const old = this.store.byTask(request.client, asserted.task)
     if (old) {
       if (digest([old.asserted, old.requestedSeconds, old.scope]) !== digest([asserted, request.requestedSeconds, request.scope]))
@@ -60,7 +170,10 @@ export class Controller {
     const id = randomUUID()
     // OpenShell routed names are limited to 19 characters. Names are not credentials.
     const record = { ...request, id, sandbox: "pirlo-" + digest(id).slice(0, 13), decisionDue: this.now() + 120_000 }
-    return this.store.save({ ...record, state: "requested", revision: digest(record) }, this.now(), "client")
+    const saved = this.store.save({ ...record, state: "requested", revision: digest(record) }, this.now(), "client")
+    // Automatic: Pirlo approves at once, for no longer than the rule lasts.
+    if (mode === "auto" && rule) return this.approve(saved, saved.requestedSeconds, "policy", rule.expires!)
+    return saved
   }
 
   assigned(id: string, client: string) {
@@ -77,6 +190,14 @@ export class Controller {
     if (grant.state !== "active" || this.executing.has(id)) throw new Failure(409)
     this.executing.add(id)
     try {
+      if (!this.permits(this.store.get(id))) {
+        this.close(id, "policy_changed")
+        throw new Failure(409)
+      }
+      if (!await this.unchanged(grant)) {
+        this.close(id, "credential_changed")
+        throw new Failure(409)
+      }
       try {
         await this.runtime.verify(grant)
       } catch {
@@ -111,11 +232,22 @@ export class Controller {
       return this.store.save({ ...g, state: "denied" }, this.now(), "owner")
     if (data.decision !== "approve") throw new Failure(400)
     const duration = seconds(data.seconds === undefined ? g.requestedSeconds : data.seconds, g.requestedSeconds)
-    if (digest(g.scope) !== digest(scope(g.scope.operation))) throw new Failure(409)
+    if (!this.permits(g)) throw new Failure(409)
+    return this.approve(g, duration, "owner")
+  }
+
+  private approve(g: Grant, duration: number, actor: "owner" | "policy", until = Infinity) {
+    let current
+    try {
+      current = this.currentScope(g)
+    } catch {
+      throw new Failure(409)
+    }
+    if (digest(g.scope) !== digest(current)) throw new Failure(409)
     const at = this.now()
     if (at >= g.decisionDue) throw new Failure(409)
-    const approved = this.store.save({ ...g, state: "approved", deadline: at + duration * 1000 }, at, "owner")
-    this.schedule(id)
+    const approved = this.store.save({ ...g, state: "approved", deadline: Math.min(at + duration * 1000, until) }, at, actor)
+    this.schedule(g.id)
     return approved
   }
 
@@ -140,9 +272,19 @@ export class Controller {
     if (initial.state === "approved") {
       const grant = this.store.save({ ...initial, state: "provisioning" }, this.now(), "controller")
       const check = () => {
-        if (this.status(id).state !== "provisioning") throw new Error("Activation cancelled")
+        const now = this.status(id)
+        if (now.state !== "provisioning") throw new Error("Activation cancelled")
+        if (!this.permits(now)) {
+          this.close(id, "policy_changed")
+          throw new Error("Policy changed")
+        }
       }
       try {
+        if (!await this.unchanged(grant)) {
+          if (this.status(id).state === "provisioning") this.close(id, "credential_changed")
+          throw new Error("Credential changed")
+        }
+        check()
         const runtimeId = await this.runtime.provision(grant, check)
         check()
         const assigned = { ...grant, runtimeId }
@@ -157,7 +299,7 @@ export class Controller {
     const g = this.store.get(id)
     if (g.state !== "closing" && g.state !== "cleanup_unconfirmed") return
     try {
-      await this.runtime.remove(g.sandbox, g.scope.operation)
+      await this.runtime.remove(g.sandbox, g.scope)
     } catch {
       if (g.state !== "cleanup_unconfirmed")
         this.store.save({ ...g, state: "cleanup_unconfirmed" }, this.now(), "controller")
@@ -168,6 +310,8 @@ export class Controller {
   }
 
   tick() {
+    this.vault?.tick()
+    this.agents?.lapse()
     for (const id of this.store.pendingIds()) {
       const g = this.status(id)
       if (["closing", "cleanup_unconfirmed"].includes(g.state)) this.schedule(id)
@@ -179,6 +323,8 @@ export class Controller {
   }
 
   async recover() {
+    await this.vault?.reconcile()
+    this.agents?.lapse()
     const live = await this.runtime.inventory()
     for (const id of this.store.pendingIds()) {
       const g = this.status(id)
@@ -186,7 +332,9 @@ export class Controller {
       if (["approved", "provisioning"].includes(g.state)) this.close(g.id, "interrupted")
       if (g.state === "active") {
         try {
-          if (live.get(g.sandbox) !== g.runtimeId || digest(g.scope) !== digest(scope(g.scope.operation)))
+          // A grant recorded before an upgrade has another scope shape: it fails here and closes.
+          if (live.get(g.sandbox) !== g.runtimeId || digest(g.scope) !== digest(this.currentScope(g))
+              || !this.permits(g) || !await this.unchanged(g))
             throw new Error("Assignment changed")
           await this.runtime.verify(g)
           this.status(g.id)
