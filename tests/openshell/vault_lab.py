@@ -287,8 +287,12 @@ def run(work, server, key, front):
 
         # The owner's phone: add, test, rotate, retest and remove in the console.
         stop = start(work, cleanup, "protect-lab", log)
-        subprocess.run(["node", str(ROOT / "tests/console/vault.cjs")], cwd=ROOT, check=True, timeout=300,
-                       env=dict(os.environ, PIRLO_OWNER=OWNER, VAULT_KEY=key, VAULT_WRONG=WRONG))
+        phone = subprocess.run(["node", str(ROOT / "tests/console/vault.cjs")], cwd=ROOT, timeout=600,
+                               env=dict(os.environ, PIRLO_OWNER=OWNER, VAULT_KEY=key, VAULT_WRONG=WRONG))
+        if phone.returncode:
+            view = api("vault")
+            print("Vault after the phone run:", view["busy"], [(e["action"], e["result"]) for e in view["events"]])
+            raise SystemExit("The phone Vault run failed")
         assert "camera" not in providers()
         history = [(e["action"], e["result"]) for e in api("vault")["events"]]
         assert ("tested", "key_rejected") in history and ("tested", "ok") in history and ("rotated", "ok") in history

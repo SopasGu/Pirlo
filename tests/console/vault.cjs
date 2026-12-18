@@ -11,6 +11,7 @@ async function run() {
   mkdirSync("artifacts", { recursive: true })
   const browser = await chromium.launch()
   const errors = [], seen = []
+  let failure = async () => {}
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true })
     context.setDefaultTimeout(60000)
@@ -21,6 +22,11 @@ async function run() {
     page.on("response", async response => {
       if (response.url().includes("/v1/")) seen.push(await response.text().catch(() => ""))
     })
+    failure = async () => {
+      // The Vault view holds no key: it is safe to keep for diagnosis.
+      await page.screenshot({ path: "artifacts/vault-failure.png", scale: "css" }).catch(() => {})
+      console.error((await page.locator("main").innerText().catch(() => "")).slice(0, 2000))
+    }
     await page.goto(base + "/console/#vault")
     await page.locator("#token").fill(owner)
     await page.getByRole("button", { name: "Unlock console" }).click()
@@ -36,14 +42,15 @@ async function run() {
     await page.getByRole("button", { name: "Rotate key" }).waitFor()
     assert.equal(await page.locator("#vault-key").count(), 0, "the key field must be gone once saved")
     await page.getByRole("button", { name: "Test", exact: true }).tap()
-    await page.getByText("Key rejected", { exact: false }).first().waitFor()
+    // A test provisions and removes a sandbox; the API lab allows it two minutes too.
+    await page.getByText("Key rejected", { exact: false }).first().waitFor({ timeout: 180000 })
 
     await page.getByRole("button", { name: "Rotate key" }).tap()
     await page.locator("#vault-new-key").fill(key)
     await page.getByRole("button", { name: "Rotate", exact: true }).tap()
     await page.getByText("Key rotated", { exact: false }).first().waitFor()
     await page.getByRole("button", { name: "Test", exact: true }).tap()
-    await page.getByText("Passed", { exact: false }).first().waitFor()
+    await page.getByText("Passed", { exact: false }).first().waitFor({ timeout: 180000 })
     await page.evaluate(() => document.fonts.ready)
     await page.screenshot({ path: "artifacts/vault.png", scale: "css" })
     const shown = await page.content()
@@ -59,6 +66,9 @@ async function run() {
     }
     assert.deepEqual(errors, [])
     console.log("PASS: on a phone the owner added, tested, rotated, retested and removed a key; the page never showed it")
+  } catch (error) {
+    await failure()
+    throw error
   } finally {
     await browser.close()
   }
