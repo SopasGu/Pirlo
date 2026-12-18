@@ -30,7 +30,8 @@ def owner_api(path, payload, expected):
         connection.request("POST" if payload is not None else "GET", "/v1/" + path,
                            json.dumps(payload) if payload is not None else None, headers)
         response = connection.getresponse()
-        assert response.status == expected, (path, response.status)
+        allowed = expected if isinstance(expected, tuple) else (expected,)
+        assert response.status in allowed, (path, response.status)
         return json.load(response)
     finally:
         connection.close()

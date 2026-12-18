@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Disposable control runner + a nested, network-restricted OpenClaw guest.
 set -euo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+# A fresh GitHub-hosted runner, or a disposable lab VM whose marker holds its own machine ID.
+lab_machine() {
+    [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
+        [[ -s /etc/pirlo-lab-vm && "$(cat /etc/pirlo-lab-vm)" == "$(cat /etc/machine-id)" ]]
+}
+lab_machine
 sudo test -c /dev/kvm || { echo "No KVM on this runner. VM test cannot run."; exit 1; }
 sudo apt-get update -qq
 sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils acl
@@ -12,6 +17,8 @@ cleanup() {
     if [[ $1 != 0 && -f "$vm/serial" ]]; then
         grep -Ei 'failed|error|panic|cloud-init.*finished' "$vm/serial" | tail -10 || true
     fi
+    # The control-side forward outlives this script unless stopped, and would hold its ports.
+    pkill -f -- "ssh -F $vm/ssh.conf -fN" || true
     if [[ -n ${guest:-} ]]; then kill "$guest" || true; wait "$guest" || true; fi
     rm -rf "$vm"
 }

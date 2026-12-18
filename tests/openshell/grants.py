@@ -289,12 +289,16 @@ def verify(server):
 
 
 if __name__ == "__main__":
-    print("::add-mask::" + KEY)
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        print("::add-mask::" + KEY)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(WORK / "server.pem", WORK / "server.key")
     server = serve(KEY, context=context)
     prepare(server)
-    if os.getenv("PIRLO_OPENCLAW") == "1":
+    if os.getenv("PIRLO_TRIALS"):
+        from trials import run as trials
+        trials(WORK, server, KEY)
+    elif os.getenv("PIRLO_OPENCLAW") == "1":
         from drive import run
         run(WORK, server, STATUS, FRONT)
         if os.getenv("PIRLO_LAB") == "two-runner" or os.getenv("PIRLO_GATE") == "1":
