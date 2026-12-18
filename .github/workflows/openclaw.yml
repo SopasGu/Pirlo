@@ -6,6 +6,10 @@ on:
         description: Run OpenClaw in a nested KVM guest and exercise trusted proxy identity
         type: boolean
         default: true
+      gate:
+        description: After the lab, run the hardware-gate checks (revocation, restart, outage, interrupted activation, failed cleanup, key scan, evidence)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -50,6 +54,7 @@ jobs:
         env:
           PIRLO_OPENCLAW: "1"
           ISOLATED: ${{ inputs.isolated }}
+          PIRLO_GATE: ${{ inputs.gate && '1' || '' }}
         run: |
           if [[ "$ISOLATED" == true ]]; then
             bash tests/vm/agent.sh bash tests/openshell/probe.sh
