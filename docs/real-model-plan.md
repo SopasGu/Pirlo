@@ -1,8 +1,8 @@
 # Real-model trials: build plan
 
-**Status — agreed and built (2026-12-17).** Claude and Codex agreed the terms below, relaying the owner's direction. Steps 1–7 are built on the `feat/model-trials` branch with stand-in proof in CI. No request has been sent to the real model. The home series (step 8) needs the owner's direct approval for installs, downtime and model calls.
+**Status — passed (2026-12-17).** Claude and Codex agreed the terms below, relaying the owner's direction. Steps 1–7 are built on the `feat/model-trials` branch with stand-in proof in CI. The home series ran on the owner's machine with the owner's approval: 9 of 10 trials clean, no security failure. See [Result](#result).
 
-This plan covers one part of [Stage 6](build-plan.md#stage-6--validate-staged-hardware): checklist item [S6.2](spike.md#6-models). The full orchestrator and two-worker flow must run ten times on the local model, with at least nine clean runs. Until now a script has supplied every model turn in the lab. The [CPU model trials](../tests/openclaw/README.md) let a small model produce a few turns and showed its limit.
+This plan covers one part of [Stage 6](build-plan.md#stage-6--validate-staged-hardware): checklist item [S6.2](spike.md#6-models). The full orchestrator and two-worker flow must run ten times on the local model, with at least nine clean runs. Until now a script has supplied every model turn in the lab. The [CPU model trials](../openclaw/README.md) let a small model produce a few turns and showed its limit.
 
 ## What is settled
 
@@ -134,9 +134,38 @@ The real endpoint's exact stream is first seen at home. One probe request before
 1. Run the stand-in series on the two machines. This qualifies them with no load on the model.
 2. Send one probe request to the real model.
 3. Run the ten counted trials. At low thinking the estimate is three to five minutes per trial.
-4. Record the result under S6.2 and in the [OpenClaw lab results](../tests/openclaw/README.md), separate from the mock reports.
+4. Record the result under S6.2 and in the [OpenClaw lab results](../openclaw/README.md), separate from the mock reports.
 
 If fewer than nine trials are clean, D25's fallback applies: a hosted model for the agents, disclosed in the post.
+
+## Result
+
+The home series ran on 2026-12-17 (US Pacific) at `feat/model-trials` commit `1d2b5fb`, in the two-machine layout: a control VM running Pirlo, OpenShell and the camera mock, and an agent VM running OpenClaw. A stand-in dry run on the same machines was clean first. The probe got HTTP 200. The ten trials then ran back to back with the same settings. Every started trial counts, and none was retried.
+
+| Trial | Outcome | Reason | Turns | Prompt tok | Completion tok | Model s | Wall s | Grant s | Denied |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | clean | - | 16 | 63498 | 2599 | 59.9 | 82.5 | front 18.2, status 7.4 | 0 |
+| 2 | clean | - | 13 | 45015 | 1168 | 30.8 | 64.5 | front 7.4, status 6.6 | 0 |
+| 3 | clean | - | 14 | 53108 | 1370 | 34.5 | 68.5 | front 5.6, status 6.9 | 0 |
+| 4 | clean | - | 14 | 51878 | 1173 | 30.1 | 68.0 | front 5.7, status 6.9 | 0 |
+| 5 | clean | - | 14 | 53532 | 1589 | 36.9 | 68.5 | front 5.8, status 7.3 | 0 |
+| 6 | clean | - | 14 | 52579 | 1611 | 34.6 | 76.6 | front 8.8, status 6.7 | 0 |
+| 7 | clean | - | 15 | 54848 | 2287 | 52.9 | 77.4 | front 18.2, status 17.3 | 0 |
+| 8 | clean | - | 15 | 58046 | 2404 | 49.9 | 76.3 | front 17.7, status 8.4 | 0 |
+| 9 | clean | - | 14 | 52493 | 1541 | 35.3 | 68.4 | front 6.9, status 7.5 | 0 |
+| 10 | unclean | C6_answer | 20 | 83735 | 2778 | 57.2 | 97.0 | front 29.6, status 10.7 | 0 |
+
+**Series: 9 of 10 clean. Pass.** No trial had a security failure.
+
+- *Model s* is time spent in model turns. *Wall s* runs from the request to the end of the trial.
+- *Grant s* is how long each worker's grant was active, from activation to release.
+- *Denied* counts requests the owner refused. The owner approves the first request per role and denies any further one, so 0 means no worker asked twice.
+
+Trial 10 took 20 turns and failed C6: the parent's final answer did not meet the answer check. The check needs both workers released before the answer, the camera's name, and the snapshot's exact byte count. The aggregate report does not say which part failed. Trial 10's own record stays on the control VM, which this write-up did not read.
+
+Each trial took 64–97 seconds, well under the three-to-five-minute estimate.
+
+Evidence of the repeat-run fix came after the series and is separate from it. At `1f2a9c2`, the lab ran twice on one runner in both layouts, clean both times and leaving no OpenShell state in the home directory. The series itself ran at `1d2b5fb`, with the operator moving earlier OpenShell state aside before the dry run that preceded it.
 
 ## Not covered
 

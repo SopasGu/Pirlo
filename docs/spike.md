@@ -159,10 +159,10 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
   **Pass:** the model describes the image. No other inference destination is reachable.
   *Result:*
 
-- [ ] **S6.2 Tool-calling reliability.** Run the full orchestrator and two-worker flow ten times on the local model.
+- [x] **S6.2 Tool-calling reliability.** Run the full orchestrator and two-worker flow ten times on the local model.
   **Pass:** at least nine clean runs.
   **Fallback:** a hosted Claude model for the agents (D25), disclosed in the post.
-  *Result:*
+  *Result:* Passed on 2026-12-17: 9 of 10 clean, no security failure. Qwen4-35B-A3B at low thinking, two-machine home layout, camera mock, commit `1d2b5fb`. Trial 10 failed the answer check (C6). Each trial took 64–97 s. Details: [real-model trials](real-model-plan.md#result). The fallback is not needed.
 
 ## 7. Lifecycle
 
