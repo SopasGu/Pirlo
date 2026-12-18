@@ -24,6 +24,35 @@ With **full** enabled, the [OpenClaw lab](../openclaw/README.md) runs after a pa
 
 Both tailnet addresses are masked in GitHub logs. Model turns are scripted. Synthetic data only.
 
+### Results
+
+| GitHub Actions run | Result |
+| --- | --- |
+| [50186880609](https://github.com/SopasGu/Pirlo/actions/runs/50186880609), preflight only | Pass. Each runner held only its own tag and saw only its partner. The agent reached 18767. The three live decoys timed out, and 18767 still answered afterwards. |
+| [50190281369](https://github.com/SopasGu/Pirlo/actions/runs/50190281369), full | Fail before the lab. The preflight passed and Tailscale SSH reached `claw`, then one combined identity check failed without naming itself. The checks now report separately. The cause was not identified; the machine-ID guess was wrong, because the next run's IDs differed. |
+| [50191001752](https://github.com/SopasGu/Pirlo/actions/runs/50191001752), full | **Pass**, in under five minutes per job. |
+
+In run 50191001752:
+- **Separate machines:** distinct boot IDs and machine IDs. `claw` had no root and no sudo, and the plugin files matched.
+- **Network:** the agent reached Pirlo's worker API over the tailnet only. SSH, the OpenShell gateway, the mock and the owner proxy on control did not answer.
+- **Owner identity:** the owner view refused a missing, forged or wrong identity, a foreign host and cross-origin reads.
+- **The lab's own checks all passed:**
+  - four pending requests, each linked once;
+  - the owner's direct link, without a token;
+  - default approval, shortened approval, denial, expiry, and rejection of a late approval;
+  - each worker's own code denied outside its grant and succeeding inside it;
+  - one combined parent reply;
+  - the receiver ledger matched the assigned routes;
+  - both grants released and both sandboxes removed.
+
+**Not covered by this run (still open for the hardware gate):**
+- owner revocation of an active grant;
+- outage, restart and failed cleanup across machines;
+- a deliberate attempt by agent-side code to approve, attach or export a credential;
+- agreement of the three evidence sources on these runners.
+
+Model turns were scripted.
+
 ## Setup (owner only, once)
 
 The lab needs two tags, `tag:pirlo-control` and `tag:pirlo-agent`. For the preflight, exactly one rule may involve them: agent to control on TCP 18767. The full lab adds only control-to-agent SSH as `claw` (below). Nothing else may reach them, and they may reach nothing else. There are two ways to get that.
