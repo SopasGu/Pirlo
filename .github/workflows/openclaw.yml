@@ -10,12 +10,20 @@ on:
         description: After the lab, run the hardware-gate checks (revocation, restart, outage, interrupted activation, failed cleanup, key scan, evidence)
         type: boolean
         default: false
+      trials:
+        description: "Instead of the scripted lab, run stand-in model trials, e.g. standin:clean,no-release (never live: here)"
+        type: string
+        default: ""
+      trials_expect:
+        description: Expected stand-in outcomes, variant=outcome:reason comma-separated, checked exactly
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
   integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: ${{ inputs.trials != '' && 50 || 18 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -55,9 +63,24 @@ jobs:
           PIRLO_OPENCLAW: "1"
           ISOLATED: ${{ inputs.isolated }}
           PIRLO_GATE: ${{ inputs.gate && '1' || '' }}
+          PIRLO_TRIALS: ${{ inputs.trials }}
+          PIRLO_TRIALS_EXPECT: ${{ inputs.trials_expect }}
+          PIRLO_REPORT_DIR: ${{ runner.temp }}/trials
         run: |
+          if [[ -n "$PIRLO_TRIALS" && "$PIRLO_TRIALS" != standin:* ]]; then
+            echo "GitHub runners only run the stand-in model" >&2
+            exit 1
+          fi
           if [[ "$ISOLATED" == true ]]; then
             bash tests/vm/agent.sh bash tests/openshell/probe.sh
           else
             bash tests/openshell/probe.sh
           fi
+      - name: Keep the trial evidence
+        if: ${{ always() && inputs.trials != '' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: trials
+          path: ${{ runner.temp }}/trials
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
-    echo "Use a fresh GitHub-hosted runner for this lab." >&2
+# A fresh GitHub-hosted runner, or a disposable lab VM whose marker holds its own machine ID.
+lab_machine() {
+    [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
+        [[ -s /etc/pirlo-lab-vm && "$(cat /etc/pirlo-lab-vm)" == "$(cat /etc/machine-id)" ]]
+}
+if ! lab_machine; then
+    echo "Use a fresh GitHub-hosted runner or a disposable lab VM (tests/home/README.md) for this lab." >&2
     exit 1
 fi
 cd "$(dirname "$0")"
