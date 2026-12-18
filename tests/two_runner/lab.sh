@@ -45,14 +45,25 @@ for attempt in {1..40}; do
     fi
     sleep 3
 done
-"${ssh_agent[@]}" 'uname -rm; test "$(id -un)" = claw && test "$(id -u)" != 0 && ! sudo -n true 2>/dev/null'
-[[ $(cat /proc/sys/kernel/random/boot_id) != $("${ssh_agent[@]}" cat /proc/sys/kernel/random/boot_id) ]]
-[[ $(cat /etc/machine-id) != $("${ssh_agent[@]}" cat /etc/machine-id) ]]
-"${ssh_agent[@]}" 'test -x /tmp/openclaw-runtime/node_modules/.bin/openclaw && test -x ~/node && ~/node --version'
+fail() { echo "::error::$1"; exit 1; }
+"${ssh_agent[@]}" uname -rm
+[[ $("${ssh_agent[@]}" id -un) == claw ]] || fail "Tailscale SSH did not log in as claw"
+[[ $("${ssh_agent[@]}" id -u) != 0 ]] || fail "The agent account is root"
+"${ssh_agent[@]}" 'sudo -n true' >/dev/null 2>&1 && fail "claw can use sudo on the agent runner"
+agent_boot=$("${ssh_agent[@]}" cat /proc/sys/kernel/random/boot_id)
+[[ -n $agent_boot && $(cat /proc/sys/kernel/random/boot_id) != "$agent_boot" ]] ||
+    fail "The agent runner has the same boot ID as control"
+# Runner images may share /etc/machine-id, so this is reported, not required.
+if [[ $(cat /etc/machine-id) == $("${ssh_agent[@]}" cat /etc/machine-id) ]]; then
+    echo "Note: both runners report the same machine ID (shared image). Boot IDs differ."
+fi
+"${ssh_agent[@]}" 'test -x /tmp/openclaw-runtime/node_modules/.bin/openclaw && test -x ~/node && ~/node --version' ||
+    fail "OpenClaw or Node is missing for claw on the agent runner"
 # The agent checked out the same commit. Confirm its plugin is the one control reviewed.
 [[ $(cd "$here/../../openclaw" && sha256sum index.js openclaw.plugin.json package.json) == \
-   $("${ssh_agent[@]}" 'cd ~/pirlo && sha256sum index.js openclaw.plugin.json package.json') ]]
-echo "PASS: two runners with distinct kernels and machine IDs. Tailscale SSH as unprivileged claw. Same plugin files."
+   $("${ssh_agent[@]}" 'cd ~/pirlo && sha256sum index.js openclaw.plugin.json package.json') ]] ||
+    fail "The agent's plugin files differ from control's"
+echo "PASS: two runners with distinct boot IDs. Tailscale SSH as unprivileged claw without sudo. Same plugin files."
 # SSH carries only the dashboard (to control's browser) and the fixture model (to the agent).
 # The worker API is not forwarded: the agent must reach it over the tailnet.
 ssh -F "$lab/ssh.conf" -S "$lab/ctl" -M -fN \
