@@ -25,6 +25,9 @@ import worker_choice
 import prompt_metrics
 
 VM = os.environ.get("PIRLO_VM")
+# Two-runner lab: the agent runner replaces the nested guest and reaches Pirlo over the tailnet.
+TWO_RUNNER = VM and os.environ.get("PIRLO_LAB") == "two-runner"
+AGENT_ENV = [f"PIRLO_API={os.environ['PIRLO_API']}"] if TWO_RUNNER else []
 GATEWAY_TOKEN = secrets.token_hex(32)
 HOME = Path("/home/claw")
 BIN = Path("/tmp/openclaw-runtime/node_modules/.bin/openclaw")
@@ -433,7 +436,9 @@ def run(work, server, status, front):
             from identity import start_proxy
             start_proxy(work, cleanup)
             check = Path(__file__).resolve().parents[1] / "vm/check.py"
-            subprocess.run(agent_command("python3", "-"), input=check.read_bytes(), check=True, timeout=30)
+            control = [f"PIRLO_CONTROL={os.environ['PIRLO_LISTEN']}"] if TWO_RUNNER else []
+            subprocess.run(agent_command("env", *AGENT_ENV, *control, "python3", "-"),
+                           input=check.read_bytes(), check=True, timeout=60)
         for private in [work, Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]), Path("/var/run/docker.sock")]:
             assert subprocess.run(agent_command("test", "-r", str(private))).returncode == 1
         with ThreadPoolExecutor(1) as pool:
@@ -496,7 +501,13 @@ def run(work, server, status, front):
                          "for six attempts outside the grants. The mock received exactly one inventory read, "
                          "preset move and snapshot. The parent received all four outcomes. "
                          "Both sandboxes were removed. " + models)
-            if VM:
+            if TWO_RUNNER:
+                report.write("Two GitHub-hosted runners on a dedicated tailnet. Control ran Pirlo, OpenShell, the "
+                             "camera mock and the owner browser. The agent runner ran OpenClaw as an unprivileged "
+                             "account and reached only Pirlo's worker API, directly over the tailnet. Control set up "
+                             "the agent over Tailscale SSH, which also carried the fixture model and dashboard. "
+                             "Simulated Serve identity with a test certificate.\n")
+            elif VM:
                 report.write("Control runner and restricted KVM guest. Simulated Serve identity with a test certificate.\n")
             else:
                 report.write("Single-host lab with an owner token.\n")
@@ -507,7 +518,7 @@ def gateway_command(*args):
     origin = ["PIRLO_OWNER_ORIGIN=" + os.environ["PIRLO_OWNER_ORIGIN"]] if VM else []
     return agent_command("env", "-i", "HOME=" + str(HOME), "USER=claw",
                          f"PATH={BIN.parent}:{node}:/usr/bin:/bin", "OPENCLAW_CONFIG_PATH=/home/claw/lab.json",
-                         "OPENCLAW_NO_RESPAWN=1", *origin, str(BIN), *args)
+                         "OPENCLAW_NO_RESPAWN=1", *origin, *AGENT_ENV, str(BIN), *args)
 
 
 def parent_history():
