@@ -30,6 +30,18 @@ const params = {
 const pending = ["requested", "approved", "provisioning"]
 
 const run = promisify(execFile)
+// Pirlo's worker API: loopback, or one tailnet address when the agent runs on another
+// machine. Tailscale encrypts and authenticates that hop; nothing else is accepted.
+export function apiBase(value = process.env.PIRLO_API) {
+  if (value === undefined) return "http://127.0.0.1:18767"
+  const match = /^http:\/\/(100)\.(\d+)\.(\d+)\.(\d+):18767$/.exec(value)
+  const octets = match ? match.slice(1).map(Number) : []
+  if (!match || octets.join(".") !== match.slice(1).join(".") || octets[1] < 64 || octets[1] > 127 ||
+      octets.some(o => o > 255))
+    throw new Error("PIRLO_API must be http://<tailnet IPv4>:18767")
+  return value
+}
+const api = apiBase()
 const ownerOrigin = process.env.PIRLO_OWNER_ORIGIN ?? "http://127.0.0.1:18767"
 if (ownerOrigin !== "http://127.0.0.1:18767" &&
     (new URL(ownerOrigin).protocol !== "https:" || new URL(ownerOrigin).origin !== ownerOrigin))
@@ -85,7 +97,7 @@ function tool(ctx, name, notify) {
       const path = "grants/" + input.grantId
 
       async function call(route, data, timeout = 25_000) {
-        const response = await fetch("http://127.0.0.1:18767/v1/" + route, {
+        const response = await fetch(api + "/v1/" + route, {
           method: data ? "POST" : "GET", redirect: "error",
           headers: { Authorization: "Bearer " + token, "X-Pirlo-Session": session, "Content-Type": "application/json" },
           body: data && JSON.stringify(data),

@@ -6,10 +6,12 @@ import { Failure, Store } from "./store.ts"
 import { OpenShell } from "./openshell.ts"
 import { serveConsole } from "./console.ts"
 import { ownerConfig, verifyOwner, type OwnerConfig } from "./owner.ts"
+import { tailnetAddress } from "./listen.ts"
 import { EXECUTE_BODY_LIMIT, readJson as body } from "./http.ts"
 
 const { PIRLO_OWNER_TOKEN: owner, PIRLO_CLIENT_TOKEN: client, PIRLO_DB: path } = process.env
 const identity = ownerConfig(process.env)
+const tailnet = tailnetAddress(process.env)
 const valid = (s?: string) => !!s && /^[a-f0-9]{64}$/.test(s)
 if (!path || !client || !valid(client) || owner === client || (!identity && !valid(owner)))
   throw new Error("Set PIRLO_DB, a client token and a separate owner authentication method")
@@ -95,3 +97,4 @@ try {
 setInterval(() => controller.tick(), 1000)
 if (identity) listener(identity).listen(identity.socket)
 listener().listen(18767, "127.0.0.1", () => console.log("Pirlo lab ready on 127.0.0.1:18767"))
+if (tailnet) listener().listen(18767, tailnet, () => console.log("Pirlo worker API also on the tailnet address"))

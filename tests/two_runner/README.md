@@ -1,4 +1,4 @@
-# Two-runner network preflight (Stage 5)
+# Two-runner lab (Stage 5)
 
 This preflight checks the network between two GitHub-hosted runners before the full Stage 5 lab is built on them. One runner plays `pirlo-control` and the other plays `pirlo-agent`. It tests reachability only. It uses temporary network identities and synthetic probes. Pirlo, OpenShell, OpenClaw and camera credentials stay out of this test.
 
@@ -11,9 +11,22 @@ This preflight checks the network between two GitHub-hosted runners before the f
 
 Probes carry only the run ID, random nonces and port numbers. Listeners bind only control's tailnet address, never `0.0.0.0`. Reports contain no IP addresses.
 
+## Full lab across both runners
+
+With **full** enabled, the [OpenClaw lab](../openclaw/README.md) runs after a passing preflight. The agent runner takes the place of the [nested VM guest](../vm/README.md):
+
+| Component | Runner | Access |
+| --- | --- | --- |
+| Pirlo, SQLite, OpenShell gateway, worker sandboxes, camera mock, identity proxy, owner browser | Control | Pirlo's worker API also listens on control's tailnet address, TCP 18767. Nothing else is bound for the agent. |
+| OpenClaw 2026.12.14 and the Pirlo plugin | Agent, as the unprivileged `claw` account | Two worker tokens and the worker API over the tailnet. No owner credential, no gateway management credential, no camera key. |
+
+[lab.sh](lab.sh) verifies both identities again and reaches the agent over Tailscale SSH as `claw` only. It checks that the runners have different kernels and machine IDs, that `claw` has no sudo, and that the agent's plugin files match control's. SSH then carries two loopback forwards: the OpenClaw dashboard to control's browser, and the scripted fixture model to the agent. The worker API is **not** forwarded. The agent-side [check](../vm/check.py) confirms that the worker API answers over the tailnet and that SSH, the OpenShell gateway, the mock and the owner proxy on control do not. Every run of the OpenClaw lab's own checks follows: approval, shortening, denial and expiry from the owner's phone view; sandbox execution and OpenShell's 403s; the camera receiver ledger; release and sandbox removal. The agent runner holds the tailnet until control finishes, and stops if control leaves.
+
+Both tailnet addresses are masked in GitHub logs. Model turns are scripted. Synthetic data only.
+
 ## Setup (owner only, once)
 
-The lab needs two tags, `tag:pirlo-control` and `tag:pirlo-agent`. Exactly one rule may involve them: agent to control on TCP 18767. Nothing else may reach them, and they may reach nothing else. There are two ways to get that.
+The lab needs two tags, `tag:pirlo-control` and `tag:pirlo-agent`. For the preflight, exactly one rule may involve them: agent to control on TCP 18767. The full lab adds only control-to-agent SSH as `claw` (below). Nothing else may reach them, and they may reach nothing else. There are two ways to get that.
 
 - **Option A, an existing tailnet** (no new account). Add the lab tags to the policy you already have, and prove through the review below that nothing else touches them. Keep your current rules exactly as they are: replace nothing and relax nothing.
 - **Option B, a dedicated lab tailnet.** Create a separate tailnet under another login, never add personal devices to it, and use the policy in step 1b as the whole file.
@@ -64,7 +77,7 @@ After saving, check the admin console's rule preview for each lab tag. It should
 
 ### 1b. Dedicated lab tailnet: whole policy
 
-Replace the new tailnet's default allow-all policy with this file. It has one rule and nothing else: no SSH, no other ports, no access for users' devices.
+Replace the new tailnet's default allow-all policy with this file. It has one rule and nothing else: no SSH, no other ports, no access for users' devices. That is enough for the preflight.
 
 ```json
 {
@@ -82,6 +95,36 @@ Replace the new tailnet's default allow-all policy with this file. It has one ru
   ]
 }
 ```
+
+**For the full lab**, use this file instead. It adds one rule in the other direction: control may open SSH to the agent, and Tailscale SSH accepts it only as `claw`. The agent still reaches control on TCP 18767 only. Control is the trusted side, so it may reach in. The agent may never reach out.
+
+```json
+{
+  "tagOwners": {
+    "tag:pirlo-control": ["autogroup:admin"],
+    "tag:pirlo-agent": ["autogroup:admin"]
+  },
+  "grants": [
+    {"src": ["tag:pirlo-agent"], "dst": ["tag:pirlo-control"], "ip": ["tcp:18767"]},
+    {"src": ["tag:pirlo-control"], "dst": ["tag:pirlo-agent"], "ip": ["tcp:22"]}
+  ],
+  "ssh": [
+    {"action": "accept", "src": ["tag:pirlo-control"], "dst": ["tag:pirlo-agent"], "users": ["claw"]}
+  ],
+  "tests": [
+    {"src": "tag:pirlo-agent", "accept": ["tag:pirlo-control:18767"],
+     "deny": ["tag:pirlo-control:22", "tag:pirlo-control:17670", "tag:pirlo-control:18766", "tag:pirlo-control:18768"]},
+    {"src": "tag:pirlo-control", "accept": ["tag:pirlo-agent:22"],
+     "deny": ["tag:pirlo-agent:18789", "tag:pirlo-agent:18890", "tag:pirlo-agent:18767"]}
+  ],
+  "sshTests": [
+    {"src": "tag:pirlo-control", "dst": ["tag:pirlo-agent"], "accept": ["claw"], "deny": ["root", "runner"]},
+    {"src": "tag:pirlo-agent", "dst": ["tag:pirlo-control"], "deny": ["claw", "root", "runner"]}
+  ]
+}
+```
+
+The full lab runs only on a dedicated tailnet (option B). On an existing tailnet, an `ssh` rule for the lab tags would need its own review.
 
 ### 2. One identity per role
 
