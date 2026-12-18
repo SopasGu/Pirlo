@@ -68,6 +68,18 @@ def run(work):
         rule(agent, item["id"], op, "auto", seconds=120, hours=1)
         session = secrets.token_hex(32)
         grant = gw.request("observer", session, item["id"], op)
+        # Inspect the synthetic policy on the runner without logging any request bodies or keys.
+        import time
+        for _ in range(160):
+            policy = subprocess.run(["openshell", "policy", "get", grant["sandbox"], "--full", "--output", "json"],
+                                    capture_output=True, timeout=10)
+            if policy.returncode == 0:
+                rules = json.loads(policy.stdout)["policy"]["network_policies"]
+                endpoint = rules[item["provider"]]["endpoints"][0]
+                if endpoint.get("credential_binding"):
+                    print("Synthetic MCP policy:", json.dumps(endpoint))
+                    break
+            time.sleep(0.25)
         try:
             gw.wait("observer", session, grant)
         except Exception:
