@@ -1,6 +1,7 @@
-name: Two-runner network preflight
+name: Two-runner lab
 # Offline self-test on every relevant push and by default. A live check requires manual
-# dispatch from main after verifying the tag policy on the configured tailnet.
+# dispatch from main after verifying the tag policy on the configured tailnet. With full,
+# the OpenClaw lab then runs across both runners.
 on:
   push:
     paths:
@@ -16,6 +17,10 @@ on:
         description: 'To join, type exactly: verified isolated Pirlo tags'
         type: string
         default: ''
+      full:
+        description: After the preflight, run the OpenClaw, Pirlo and OpenShell lab across both runners (needs the lab ssh rule).
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -29,6 +34,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tests/two_runner/selftest.py
+      - run: python3 -m unittest discover -s tests/two_runner -p '*_test.py'
 
   refuse:
     name: Refuse unconfirmed networking
@@ -49,7 +55,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.network &&
       github.ref == 'refs/heads/main' && inputs.confirm == 'verified isolated Pirlo tags'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: ${{ inputs.full && 40 || 12 }}
     # Each role has its own OIDC subject. The trust policy also pins this workflow and main.
     environment: pirlo-control
     permissions:
@@ -59,6 +65,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: inputs.full
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Prepare the controller and the mobile owner browser
+        if: inputs.full
+        run: |
+          npm ci --prefix controller --ignore-scripts --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.0
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install chromium --only-shell
+          echo "NODE_PATH=$RUNNER_TEMP/ui/node_modules" >> "$GITHUB_ENV"
       - name: Verify the lab identity configuration before joining
         env:
           LAB_CLIENT: ${{ secrets.TS_CLIENT_ID }}
@@ -87,6 +105,14 @@ jobs:
           TS_LAB_DNS_SUFFIX: ${{ secrets.TS_LAB_DNS_SUFFIX }}
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: python3 tests/two_runner/probe.py control --real --run "$RUN" --wait 480
+      - name: Run OpenClaw on the agent runner against Pirlo and OpenShell here, with synthetic credentials
+        if: inputs.full
+        env:
+          TS_LAB_DNS_SUFFIX: ${{ secrets.TS_LAB_DNS_SUFFIX }}
+          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          PIRLO_OPENCLAW: "1"
+          PIRLO_CHOICES: disabled
+        run: bash tests/two_runner/lab.sh bash tests/openshell/probe.sh
 
   agent:
     name: Real check · agent runner
@@ -95,7 +121,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.network &&
       github.ref == 'refs/heads/main' && inputs.confirm == 'verified isolated Pirlo tags'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: ${{ inputs.full && 40 || 12 }}
     environment: pirlo-agent
     permissions:
       contents: read
@@ -104,6 +130,19 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: inputs.full
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install pinned OpenClaw and the Pirlo plugin for an unprivileged account
+        if: inputs.full
+        run: |
+          npm install --prefix /tmp/openclaw-runtime --ignore-scripts --no-audit --no-fund openclaw@2026.12.14
+          sudo useradd --create-home --user-group --shell /bin/bash claw
+          sudo cp -r openclaw /home/claw/pirlo
+          sudo install -m 755 "$(command -v node)" /home/claw/node
+          sudo chown -R claw:claw /home/claw/pirlo /home/claw/node /tmp/openclaw-runtime
       - name: Verify the lab identity configuration before joining
         env:
           LAB_CLIENT: ${{ secrets.TS_CLIENT_ID }}
@@ -124,7 +163,8 @@ jobs:
           version: 1.104.4
           sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
           # The action always adds --accept-routes; repeating it fails. The lab tailnet has no routes.
-          args: --accept-dns=false
+          # The full lab lets control in over Tailscale SSH, as claw only, if the policy's ssh rule allows it.
+          args: ${{ inputs.full && '--accept-dns=false --ssh' || '--accept-dns=false' }}
           log-mode: quiet
           use-cache: false
       - name: "Probe control: permitted, three live decoys denied, permitted again"
@@ -132,3 +172,9 @@ jobs:
           TS_LAB_DNS_SUFFIX: ${{ secrets.TS_LAB_DNS_SUFFIX }}
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: python3 tests/two_runner/probe.py agent --real --run "$RUN" --wait 240
+      - name: Stay on the tailnet until control finishes the lab
+        if: inputs.full
+        env:
+          TS_LAB_DNS_SUFFIX: ${{ secrets.TS_LAB_DNS_SUFFIX }}
+          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 tests/two_runner/lab.py hold --run "$RUN" --wait 2100
