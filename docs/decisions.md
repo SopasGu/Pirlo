@@ -183,7 +183,7 @@ The test provisions a probe sandbox with only the adapter's test route, runs a f
 
 **D45. Destinations are pinned by address and verified by certificate authority. Certificate pinning is not supported.**
 A private-address adapter accepts only RFC 1918 IPv4 addresses, and the grant policy restricts the resolved address with `allowed_ips` to that single address. OpenShell 0.1.12 verifies upstream TLS against the system roots plus the gateway's `additional_ca_bundle`, which is read when the gateway starts. A self-signed console therefore needs its certificate or issuing authority added to that bundle at installation, with its fingerprint checked by the owner beforehand. OpenShell has no per-provider pin, and Pirlo cannot enforce one on the injected path, so this version does not offer pinning. A certificate that fails verification makes the test report `tls` and every grant request fail.
-*Why:* A pin that only Pirlo checked, outside the path that carries the key, would not protect the key. **Not yet covered in CI:** an IP-literal destination with `allowed_ips` (the labs use host names).
+*Why:* A pin that only Pirlo checked, outside the path that carries the key, would not protect the key. The Vault lab covers an IP-literal destination: the shipped Protect adapter reaches a private IPv4 console on port 443 with `allowed_ips` [/32] and a lab CA, and a host name or another port is refused.
 
 ## Multiple agents
 
