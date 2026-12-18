@@ -60,6 +60,7 @@ export class ServiceDef {
       host: binding.host, port: binding.port, protocol: mcp ? "mcp" : "rest", enforcement: "enforce",
       // An address the owner entered is the only address OpenShell may connect to.
       ...(isIPv4(binding.host) ? { allowed_ips: [binding.host + "/32"] } : {}),
+      ...(mcp ? { mcp: { versions: ["2025-11-25"] } } : {}),
       rules: mcp ? mcpRules(tool) : allowed.map(allow => ({ allow: { method: allow.method, path: allow.path } })),
       ...(bound ? { credential_binding: { provider: binding.provider } } : {}),
     }

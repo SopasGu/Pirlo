@@ -52,7 +52,7 @@ export function authorize(rule: ToolRule, input: unknown) {
 export function mcpRules(tool?: string) {
   const methods = ["initialize", "notifications/initialized", "tools/list"]
   return [...methods.map(method => ({ allow: { method } })),
-    ...(tool ? [{ allow: { method: "tools/call", params: { name: { any: [tool] } } } }] : [])]
+    ...(tool ? [{ allow: { method: "tools/call", tool: { any: [tool] } } }] : [])]
 }
 
 const program = readFileSync(new URL("./mcp_client.py", import.meta.url), "utf8")

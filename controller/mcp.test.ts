@@ -22,7 +22,7 @@ test("a tool snapshot grants nothing beyond the explicit selection", () => {
   const endpoint = service.policy(id, binding).network_policies.lab.endpoints[0]
   assert.equal(endpoint.protocol, "mcp")
   assert.deepEqual(endpoint.rules, ["initialize", "notifications/initialized", "tools/list", "tools/call"].map(method =>
-    ({ allow: method === "tools/call" ? { method, params: { name: { any: ["move_camera"] } } } : { method } })))
+    ({ allow: method === "tools/call" ? { method, tool: { any: ["move_camera"] } } : { method } })))
   assert.throws(() => loadService(snapshot.replace("front_door", "backyard")))
   assert.throws(() => loadService(snapshot.replace("move_camera", "bad").replaceAll("move_camera", "bad")))
   assert.throws(() => loadService(snapshot.replace("POST /mcp", "POST /other")))
