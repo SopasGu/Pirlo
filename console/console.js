@@ -44,6 +44,11 @@ let importState
 $("#lock").innerHTML = icon("lock")
 $("#back").innerHTML = icon("back")
 
+function quiet() {
+  clearTimeout(toast)
+  $("#notice").hidden = true
+}
+
 function message(text) {
   clearTimeout(toast)
   $("#notice").textContent = text
@@ -455,7 +460,7 @@ function catalogHome(c) {
       <small>${r.kind === "openapi" ? "Imported · " + escapeText(r.destination ?? "") : "Built in"} · ${count(r.keys, "key")}</small></span>
       ${r.keys ? "<small>Remove its keys first</small>" : `<button class="secondary" data-action="catalog-remove" data-id="${escapeText(r.id)}">Remove</button>`}</div>`).join("")
   const history = c.history.slice(-6).reverse().map(e => `<p class="line"><span><strong>${e.action === "registered" ? "Added" : "Removed"}
-      · ${escapeText(e.service)}</strong><small>${stamp(e.at)} · ${e.kind === "openapi" ? "OpenAPI import" : "built in"}</small></span></p>`).join("")
+      · ${escapeText(e.title ?? e.service)}</strong><small>${stamp(e.at)} · ${e.kind === "openapi" ? "OpenAPI import" : "built in"}</small></span></p>`).join("")
   return `<div class="panel"><p>Adding a service lets you store its key in the Vault. No agent gets access: every agent stays at Never until you set a rule.</p></div>
     ${c.natives.map(nativeCard).join("")}
     <form class="panel vault-form" id="import-form"><span class="eyebrow">Import an OpenAPI description</span><h2>Another API</h2>
@@ -937,6 +942,7 @@ document.addEventListener("submit", event => {
       if (review.refused) return message(refusals[review.refused] ?? "Pirlo refused these choices.")
       importState.review = review
       importState.selection = selection
+      quiet()
       render()
       window.scrollTo(0, 0)
     })

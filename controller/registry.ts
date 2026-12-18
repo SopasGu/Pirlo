@@ -61,6 +61,9 @@ export class Registry {
       CREATE TRIGGER IF NOT EXISTS registry_activity_delete BEFORE DELETE ON registry_activity
         BEGIN SELECT RAISE(ABORT, 'append only'); END;
     `)
+    // The title as the owner saw it, so the history still names a service after it is removed.
+    if (!store.db.prepare("PRAGMA table_info(registry_activity)").all().some(c => c.name === "title"))
+      store.db.exec("ALTER TABLE registry_activity ADD COLUMN title TEXT")
   }
 
   records(): Registration[] {
@@ -136,7 +139,8 @@ export class Registry {
     db.exec("BEGIN")
     try {
       db.prepare("INSERT INTO registry VALUES (?, ?)").run(record.id, JSON.stringify(record))
-      db.prepare("INSERT INTO registry_activity VALUES (NULL, ?, ?, 'registered', ?)").run(this.now(), record.id, record.kind)
+      db.prepare("INSERT INTO registry_activity (at, service, action, kind, title) VALUES (?, ?, 'registered', ?, ?)")
+        .run(this.now(), record.id, record.kind, record.title)
       db.exec("COMMIT")
     } catch (err) {
       db.exec("ROLLBACK")
@@ -206,9 +210,10 @@ export class Registry {
     const db = this.store.db
     db.exec("BEGIN")
     try {
-      const kind = this.records().find(r => r.id === id)!.kind
+      const { kind, title } = this.records().find(r => r.id === id)!
       db.prepare("DELETE FROM registry WHERE id = ?").run(id)
-      db.prepare("INSERT INTO registry_activity VALUES (NULL, ?, ?, 'removed', ?)").run(this.now(), id, kind)
+      db.prepare("INSERT INTO registry_activity (at, service, action, kind, title) VALUES (?, ?, 'removed', ?, ?)")
+        .run(this.now(), id, kind, title)
       db.exec("COMMIT")
     } catch (err) {
       db.exec("ROLLBACK")

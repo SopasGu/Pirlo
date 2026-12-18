@@ -1,11 +1,12 @@
 """Import the pinned vendor document used in fidelity.py. Traffic stays on the dummy LAN."""
+import json
 import os
 import secrets
 import subprocess
 from contextlib import ExitStack
 from pathlib import Path
 
-from agents_lab import ROOT, Gateway, call, rule, start, tested, wait_owner, responses
+from agents_lab import OWNER, ROOT, Gateway, call, rule, start, tested, wait_owner, responses
 from vault_lab import LAN, lan_receiver, in_sandbox
 
 
@@ -57,6 +58,15 @@ def run(work):
         wait_owner(grant)
         call(f"vault/{item['id']}/remove", {})
         call(f"catalog/{service}/remove", {})
+        # The same import on the owner's phone, plus a built-in service, both removed at the end.
+        choice = dict(base=selection["base"], operations=selection["operations"], test=selection["test"],
+                      route="GET " + root)
+        phone = subprocess.run(["node", str(ROOT / "tests/console/catalog.cjs")], cwd=ROOT, timeout=300,
+                               env=dict(os.environ, PIRLO_OWNER=OWNER, PIRLO_SPEC=str(Path(os.environ["RUNNER_TEMP"])
+                                                                                     / "protect-openapi.json"),
+                                        PIRLO_IMPORT=json.dumps(choice)))
+        assert phone.returncode == 0, "The phone catalog run failed"
+        assert call("catalog")["registered"] == []
         stop()
     for data in [log.read_bytes(), *responses, *(p.read_bytes() for p in work.glob("catalog.db*"))]:
         assert key.encode() not in data

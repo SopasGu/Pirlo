@@ -163,7 +163,21 @@ test("removal waits until the service has no keys, and configured services canno
   assert.throws(() => registry.remove("camera", {}), rejected(404))
   assert.equal(registry.view().natives[1].state, "available")
   assert.deepEqual(registry.history().map(h => h.action), ["registered", "removed"])
+  // The history keeps naming the service after it is gone.
+  assert.deepEqual(registry.history().map(h => h.title), ["UniFi Network", "UniFi Network"])
   assert.throws(() => registry.store.db.exec("DELETE FROM registry_activity"), /append only/)
+})
+
+test("a catalog history from before titles were recorded gains the column and keeps its rows", () => {
+  const file = join(work, "old-history.db")
+  const old = new Store(file)
+  old.db.exec(`CREATE TABLE registry_activity (
+    seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, service TEXT NOT NULL, action TEXT NOT NULL, kind TEXT NOT NULL)`)
+  old.db.prepare("INSERT INTO registry_activity VALUES (NULL, 1, 'network', 'registered', 'native')").run()
+  old.db.close()
+  const registry = new Registry(new Store(file), () => 2)
+  assert.deepEqual(registry.history().map(h => [h.service, h.title]), [["network", null]])
+  assert.throws(() => registry.store.db.exec("UPDATE registry_activity SET title = 'x'"), /append only/)
 })
 
 test("registrations survive a restart from their saved text, and a changed shipped file is offered, never applied", () => {
