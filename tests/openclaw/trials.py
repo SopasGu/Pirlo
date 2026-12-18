@@ -90,6 +90,30 @@ def final_answer(raw):
     return None, None
 
 
+PORT_OPEN = "import socket; socket.create_connection(('127.0.0.1',18789),1).close()"
+
+
+def gateway_up():
+    return subprocess.run(agent_command("python3", "-c", PORT_OPEN), stderr=subprocess.DEVNULL).returncode == 0
+
+
+def stop_gateway(gateway):
+    """Stop this trial's gateway on the agent side. Ending a local ssh client does not stop it in the guest."""
+    gateway.terminate()
+    try:
+        gateway.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        gateway.kill()
+    for signal in ("-TERM", "-KILL"):
+        subprocess.run(agent_command("pkill", signal, "-u", "claw", "-f", f"{BIN} gateway run"),
+                       stderr=subprocess.DEVNULL)
+        for _ in range(30):
+            if not gateway_up():
+                return
+            time.sleep(1)
+    raise RuntimeError("The trial's OpenClaw gateway is still running")
+
+
 def session(role, task):
     return hmac.digest(TOKENS[role].encode(), task.encode(), "sha256").hex()
 
@@ -167,13 +191,13 @@ def trial(n, work, server, relay, limit, variant):
             agent_file(str((state / "workspace" / agent / "AGENTS.md").relative_to(HOME)),
                        (ROLE_DIR / role_file).read_text())
         agent_file(str((state / "lab.json").relative_to(HOME)), json.dumps(trial_config(state)))
+        assert not gateway_up(), "A gateway from an earlier trial is still running"
         gateway = subprocess.Popen(gateway_command(state, "gateway", "run"), cwd="/tmp",
                                    stdout=open(folder / "gateway.log", "wb"), stderr=subprocess.STDOUT)
-        cleanup.callback(lambda: (gateway.terminate(), gateway.wait(timeout=30)))
-        ready = agent_command("python3", "-c", "import socket; socket.create_connection(('127.0.0.1',18789),1).close()")
+        cleanup.callback(stop_gateway, gateway)
         for _ in range(120):
             assert gateway.poll() is None, "Gateway exited"
-            if subprocess.run(ready, stderr=subprocess.DEVNULL).returncode == 0:
+            if gateway_up():
                 break
             time.sleep(1)
         owner = Owner(state)
