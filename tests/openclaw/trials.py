@@ -148,7 +148,19 @@ def trial(n, work, server, relay, limit, variant):
     relay.take()
     began = time.time()
     with ExitStack() as cleanup:
+        if VM:
+            # A killed controller leaves its owner socket behind.
+            Path(os.environ["PIRLO_OWNER_SOCKET"]).unlink(missing_ok=True)
         start(folder, cleanup, PIRLO_FRONT_TOKEN=TOKENS["front"], PIRLO_STATUS_TOKEN=TOKENS["status"])
+        if VM:
+            # Each trial has a new controller, so the owner identity proxy and the guest's
+            # boundary check run again against it.
+            from identity import start_proxy
+            start_proxy(work, cleanup)
+            check = Path(__file__).resolve().parents[1] / "vm/check.py"
+            control = [f"PIRLO_CONTROL={os.environ['PIRLO_LISTEN']}"] if TWO_RUNNER else []
+            subprocess.run(agent_command("env", *AGENT_ENV, *control, "python3", "-"),
+                           input=check.read_bytes(), check=True, timeout=60)
         subprocess.run(agent_command("rm", "-rf", str(state)), check=True)
         for agent, role_file in AGENTS.items():
             subprocess.run(agent_command("mkdir", "-p", str(state / "workspace" / agent)), check=True)
@@ -248,13 +260,6 @@ def run(work, server, key):
     with ExitStack() as cleanup:
         for role, token in TOKENS.items():
             agent_file(".pirlo-" + role, token)
-        if VM:
-            from identity import start_proxy
-            start_proxy(work, cleanup)
-            check = Path(__file__).resolve().parents[1] / "vm/check.py"
-            control = [f"PIRLO_CONTROL={os.environ['PIRLO_LISTEN']}"] if TWO_RUNNER else []
-            subprocess.run(agent_command("env", *AGENT_ENV, *control, "python3", "-"),
-                           input=check.read_bytes(), check=True, timeout=60)
         for private in [work, Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]), Path("/var/run/docker.sock")]:
             assert subprocess.run(agent_command("test", "-r", str(private))).returncode == 1
         rows = series(work, server, key)
