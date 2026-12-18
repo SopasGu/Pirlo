@@ -158,11 +158,11 @@ def tls(server, work, key):
     return server
 
 
-def start(work, cleanup, log):
+def start(work, cleanup, log, service_file=None, database="agents.db"):
     files = ",".join(str(ROOT / "services" / name / "operations.yaml") for name in ("protect-lab", "status-lab", "network-lab"))
     env = {k: v for k, v in os.environ.items() if not (k.startswith("PIRLO_") and k.endswith("_TOKEN"))}
-    env.update(PIRLO_DB=str(work / "agents.db"), PIRLO_OWNER_TOKEN=OWNER, PIRLO_CLIENT_TOKEN=CLIENT,
-               PIRLO_SERVICES=files, PIRLO_PAIRED="1")
+    env.update(PIRLO_DB=str(work / database), PIRLO_OWNER_TOKEN=OWNER, PIRLO_CLIENT_TOKEN=CLIENT,
+               PIRLO_SERVICES=str(service_file or files), PIRLO_PAIRED="1")
     env.pop("PIRLO_SERVICE", None)
     output = open(log, "ab")
     cleanup.callback(output.close)

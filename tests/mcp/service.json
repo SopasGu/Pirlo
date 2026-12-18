@@ -1,0 +1,52 @@
+{
+  "protocol": "mcp",
+  "service": {
+    "title": "MCP camera lab",
+    "provider": "camera-mcp",
+    "profile": "pirlo-mcp",
+    "credential": {
+      "variable": "PIRLO_MCP_KEY",
+      "header": "X-API-Key"
+    },
+    "sandbox": {
+      "image": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+      "binary": "/usr/local/bin/python3.12"
+    }
+  },
+  "vault": {
+    "destination": {
+      "hosts": [
+        "host.openshell.internal"
+      ],
+      "ports": [
+        18773
+      ]
+    },
+    "test": {
+      "route": "POST /mcp",
+      "expect": 200
+    }
+  },
+  "operations": {
+    "mcp_e875a3c8ad657e6c6ecb80cd": {
+      "title": "move_camera",
+      "description": "Owner-selected MCP tool",
+      "allow": [
+        "POST /mcp"
+      ],
+      "max_seconds": 120,
+      "mcp": {
+        "tool": "move_camera",
+        "fingerprint": "e73e7e4dde5ba872d30e5c09365f2a7e889df266e6593ddc588cce499d894200",
+        "arguments": {
+          "camera": [
+            "front_door"
+          ],
+          "preset": [
+            1
+          ]
+        }
+      }
+    }
+  }
+}

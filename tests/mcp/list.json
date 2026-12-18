@@ -1,0 +1,1 @@
+{"tools":[{"name":"move_camera","inputSchema":{"type":"object","properties":{"camera":{"type":"string"},"preset":{"type":"integer"}},"required":["camera","preset"],"additionalProperties":false}},{"name":"delete_camera","inputSchema":{"type":"object","properties":{}}}]}

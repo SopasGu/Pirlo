@@ -1,3 +1,4 @@
+import { mcpRules, type ToolRule } from "./mcp.ts"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { isIPv4 } from "node:net"
@@ -22,7 +23,7 @@ export const fixedResource = (service: string) => "service:" + service
 export class ServiceDef {
   id: string
   spec: Service
-  operations: Record<string, { title: string, description: string, routes: Route[], maxSeconds: number }>
+  operations: Record<string, { mcp?: ToolRule, title: string, description: string, routes: Route[], maxSeconds: number }>
   fixed?: Binding
 
   constructor(spec: Service) {
@@ -30,7 +31,8 @@ export class ServiceDef {
     // The provider name in the service file names the service. It is unique per controller.
     this.id = spec.provider
     this.operations = Object.fromEntries(Object.entries(spec.operations).map(([id, op]) =>
-      [id, { title: op.title, description: op.description, routes: op.routes, maxSeconds: op.maxSeconds }]))
+      [id, { ...(op.mcp ? { mcp: op.mcp } : {}), title: op.title,
+        description: op.mcp ? op.mcp.tool + " · permitted argument values " + JSON.stringify(op.mcp.arguments) : op.description, routes: op.routes, maxSeconds: op.maxSeconds }]))
     if (spec.endpoint) this.fixed = { ...spec.endpoint, fields: {}, service: this.id, provider: spec.provider }
   }
 
@@ -52,12 +54,13 @@ export class ServiceDef {
       [id, { ...this.operations[id], routes: this.routes(id, binding) }]))
   }
 
-  endpointPolicy(allowed: Route[], binding: Binding, bound = true): Policy {
+  endpointPolicy(allowed: Route[], binding: Binding, bound = true, tool?: string): Policy {
+    const mcp = !!Object.values(this.operations)[0]?.mcp
     const endpoint = {
-      host: binding.host, port: binding.port, protocol: "rest", enforcement: "enforce",
+      host: binding.host, port: binding.port, protocol: mcp ? "mcp" : "rest", enforcement: "enforce",
       // An address the owner entered is the only address OpenShell may connect to.
       ...(isIPv4(binding.host) ? { allowed_ips: [binding.host + "/32"] } : {}),
-      rules: allowed.map(allow => ({ allow: { method: allow.method, path: allow.path } })),
+      rules: mcp ? mcpRules(tool) : allowed.map(allow => ({ allow: { method: allow.method, path: allow.path } })),
       ...(bound ? { credential_binding: { provider: binding.provider } } : {}),
     }
     return { version: 1, network_policies: {
@@ -65,19 +68,20 @@ export class ServiceDef {
   }
 
   policy(operation: Operation, binding: Binding, bound = true) {
-    return this.endpointPolicy(this.routes(operation, binding), binding, bound)
+    return this.endpointPolicy(this.routes(operation, binding), binding, bound, this.operations[operation].mcp?.tool)
   }
 
   // Everything the runtime needs for one sandbox: one service, one resource revision, one operation.
   scope(operation: Operation, binding: Binding) {
     const op = this.operations[operation]
     return {
+      ...(op.mcp ? { mcp: { rule: op.mcp, host: binding.host, port: binding.port, path: op.routes[0].path } } : {}),
       operation, serviceId: this.id, service: this.spec.title, title: op.title, description: op.description,
       resource: binding.item ?? fixedResource(this.id),
       image: this.spec.image, binary: this.spec.binary, policy: this.policy(operation, binding, true),
       profile: this.spec.profile, header: this.spec.header, variable: this.spec.variable, provider: binding.provider,
       ...(binding.item ? { credential: { item: binding.item, revision: binding.revision! } } : {}),
-      output: "The agent's own Python code runs in this sandbox. It sees a placeholder, not the key. "
+      output: op.mcp ? "Pirlo calls the approved MCP tool. Only text results return to the agent." : "The agent's own Python code runs in this sandbox. It sees a placeholder, not the key. "
         + "Up to 4,000 characters of output return to the agent.",
       expiry: "Controller timer. Access may continue during an outage.",
     }

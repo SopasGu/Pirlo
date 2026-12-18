@@ -62,6 +62,7 @@ function access(agent: Agent) {
     if (!operation) return []
     const info = service.info(binding)
     return [{ resource: r.resource, service: info.title, operation: r.operation, title: operation.title,
+      ...(operation.mcp ? { mcp: { tool: operation.mcp.tool, arguments: operation.mcp.arguments } } : {}),
       description: operation.description, mode: r.mode, seconds: r.seconds, expires: r.expires,
       baseUrl: info.url, header: info.header, credentialVariable: info.reference,
       routes: service.routes(r.operation, binding) }]
