@@ -1393,6 +1393,8 @@ document.addEventListener("click", event => {
   if (action === "approve" || action === "deny" || action === "never") decide(action, grant)
 })
 window.addEventListener("hashchange", () => {
+  // The device's notification setting may have changed elsewhere: check again on the Agents page.
+  if (!busy) alerts = undefined
   modal.close()
   if (data) render()
   window.scrollTo(0,0)
@@ -1412,4 +1414,8 @@ setInterval(() => { if (!document.hidden && !busy && data) sync() },5000)
 setInterval(() => { if (!document.hidden && !busy && data && (["drop", "pick", "test"].includes(wiz?.step)
   || data.vault?.items.some(i => ["test", "choices"].includes(i.busy))
   || data.grants?.some(g => ["approved", "provisioning", "closing"].includes(g.state)))) sync() },1500)
-document.addEventListener("visibilitychange", () => { if (!document.hidden && data) sync(true) })
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return
+  if (!busy) alerts = undefined
+  if (data) sync(true)
+})
