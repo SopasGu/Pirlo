@@ -90,7 +90,7 @@ test("adding checks the destination, fields and key, and keeps only metadata", a
   for (const bad of [
     { ...item, host: "8.8.8.8" }, { ...item, host: "camera.local" }, { ...item, host: "127.0.0.1" },
     { ...item, host: "169.254.169.254" }, { ...item, host: "192.168.1.20:443" }, { ...item, port: 7443 },
-    { ...item, fields: { camera: "front-door", preset: "1" } }, { ...item, fields: { camera } },
+    { ...item, fields: { camera: "front-door", preset: "1" } },
     { ...item, fields: { camera, preset: "1", path: "x" } }, { ...item, fields: { camera, preset: "123" } },
   ]) await assert.rejects(vault.add({ ...bad, key: KEY }), rejected(400), JSON.stringify(bad))
   for (const key of ["short", "has space in it", "line\nbreak-1234", 12345678, "é".repeat(10)])

@@ -1,6 +1,6 @@
 # UniFi Network, read only, added by the owner in Pirlo's Vault. No secrets or addresses go in
-# this file: the owner enters the console's address and site ID on the phone, and the key goes
-# straight to OpenShell's credential store under the provider named below.
+# this file: the owner picks the console and site on the phone, and the key goes straight to
+# OpenShell's credential store under the provider named below.
 #
 # Routes follow the official UniFi Network API 10.6.102 (developer.ui.com), whose server is
 # /integration. Not verified against a live console: the /proxy/network prefix and the
@@ -23,7 +23,12 @@ vault:
     hosts: private-ip             # one RFC 1918 address; OpenShell may connect to it only
     ports: [443]
   fields:
-    site: { title: Site ID, format: uuid, min: 36, max: 36 }
+    site:
+      title: Site
+      format: uuid
+      min: 36
+      max: 36
+      choices: { route: GET /proxy/network/integration/v1/sites, list: data, id: id, label: name }
   test:
     route: GET /proxy/network/integration/v1/info
     expect: 200

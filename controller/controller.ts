@@ -4,6 +4,8 @@ import { digest, fixedResource, serviceById, services, type Binding, type Scope 
 import { Failure, Store, type Grant } from "./store.ts"
 import { Vault, type ProviderRecord } from "./vault.ts"
 import { Agents, type Agent } from "./agents.ts"
+import type { Relay } from "./relay.ts"
+import type { Choices, Route } from "./service.ts"
 
 // Worker code limit in UTF-16 code units (JavaScript string length), matching the plugin.
 export const CODE_LIMIT = 8192
@@ -22,6 +24,8 @@ export interface Runtime {
   storeCredential?(provider: string, key: string, update: boolean, profile: string, variable: string): Promise<void>
   deleteCredential?(provider: string): Promise<void>
   probe?(binding: Binding, name: string): Promise<string>
+  // One read of a pick list: an outcome like probe's, and [value, name] pairs when it worked.
+  choices?(binding: Binding, name: string, route: Route, pick: Choices): Promise<{ result: string, options?: unknown }>
 }
 
 export function fields(data: unknown, names: string[]): asserts data is Record<string, unknown> {
@@ -50,11 +54,13 @@ export class Controller {
   vault?: Vault
   // Paired mode only. Legacy lab tokens and paired gateways never share a controller.
   agents?: Agents
+  relay?: Relay
 
-  constructor(store: Store, runtime: Runtime, now = Date.now, paired = false) {
+  constructor(store: Store, runtime: Runtime, now = Date.now, paired = false, relay?: Relay) {
     this.store = store
     this.runtime = runtime
     this.now = now
+    this.relay = relay
     if (paired) this.agents = new Agents(store, () => this.now(), () => this.enforce())
     if (services.some(s => s.spec.vault)) this.enableVault()
   }
@@ -67,7 +73,7 @@ export class Controller {
           this.close(g.id, "credential_changed")
       // A removed item takes the owner's rules for it along.
       if (!this.store.vaultItems().some(i => i.id === item)) this.agents?.dropResource(item)
-    })
+    }, undefined, this.relay)
   }
 
   // Whether the owner's rules still allow this grant. Every step that could use access asks again.
@@ -100,8 +106,10 @@ export class Controller {
   resources() {
     const fixed = services.filter(s => s.fixed).map(s => ({ resource: fixedResource(s.id), service: s.id, title: s.title,
       label: s.fixed!.host, operations: s.operations }))
-    const items = (this.vault?.items() ?? []).map(i => ({ resource: i.id, service: i.service,
-      title: serviceById(i.service).title, label: [i.host, ...Object.values(i.fields)].join(" · "),
+    // An item whose fields are still to be picked cannot be granted, so it has no rules yet.
+    const items = (this.vault?.items() ?? []).filter(i => !this.vault!.missing(i).length).map(i => ({
+      resource: i.id, service: i.service, title: serviceById(i.service).title,
+      label: [i.host, ...Object.entries(i.fields).map(([k, v]) => i.names?.[k] ?? v)].join(" · "),
       operations: serviceById(i.service).operations }))
     return [...fixed, ...items]
   }
@@ -114,6 +122,21 @@ export class Controller {
     if (!resource || typeof data.operation !== "string" || !Object.hasOwn(resource.operations, data.operation))
       throw new Failure(404)
     return this.agents.setRule(data, resource.operations[data.operation].maxSeconds)
+  }
+
+  // One tap after adding a key: the agent may ask for each read-only operation on it. Cells the
+  // owner already set stay as they are. Nothing is granted until the owner approves a request.
+  starterRules(data: unknown) {
+    if (!this.agents) throw new Failure(404)
+    fields(data, ["agent", "resource"])
+    const resource = this.resources().find(r => r.resource === data.resource)
+    if (!resource) throw new Failure(404)
+    const reads = Object.entries(resource.operations).filter(([, op]) => !op.mcp
+      && op.routes.every(r => r.method === "GET" || r.method === "HEAD"))
+    if (!reads.length) throw new Failure(400)
+    return reads.filter(([id]) => !this.agents!.rule(String(data.agent), resource.resource, id)).map(([id, op]) =>
+      this.agents!.setRule({ agent: data.agent, resource: resource.resource, operation: id, mode: "ask",
+        seconds: Math.min(120, op.maxSeconds), revision: "" }, op.maxSeconds))
   }
 
   // The destination every new or approved grant on a resource must match.

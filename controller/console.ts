@@ -9,6 +9,31 @@ const assets = new Map([
   ["assets/dm-sans.woff2", "font/woff2"],
 ])
 
+function send(res: ServerResponse, asset: string, type: string, contents?: Buffer | string) {
+  res.setHeader("Content-Type", type)
+  res.setHeader("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+  res.setHeader("Referrer-Policy", "no-referrer")
+  res.setHeader("X-Content-Type-Options", "nosniff")
+  res.end(contents ?? readFileSync(new URL("../console/" + asset, import.meta.url)))
+}
+
+// The desktop key page: its own page, script and the console's styles. Nothing else is served there.
+const dropAssets = new Map([
+  ["/", ["drop.html", "text/html; charset=utf-8"]],
+  ["/drop.js", ["drop.js", "text/javascript; charset=utf-8"]],
+  ["/console.css", ["console.css", "text/css; charset=utf-8"]],
+  ["/assets/seal.webp", ["assets/seal.webp", "image/webp"]],
+  ["/assets/dm-sans.woff2", ["assets/dm-sans.woff2", "font/woff2"]],
+])
+
+export function serveDrop(req: IncomingMessage, res: ServerResponse) {
+  if (req.method !== "GET") return false
+  const found = dropAssets.get(req.url ?? "")
+  if (!found) return false
+  send(res, found[0], found[1])
+  return true
+}
+
 // Serve the public shell only. The API authenticates every read and decision.
 export function serveConsole(req: IncomingMessage, res: ServerResponse, verified = false) {
   if (req.method !== "GET") return false
@@ -23,12 +48,8 @@ export function serveConsole(req: IncomingMessage, res: ServerResponse, verified
     res.writeHead(404).end()
     return true
   }
-  res.setHeader("Content-Type", type)
-  res.setHeader("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
-  res.setHeader("Referrer-Policy", "no-referrer")
-  res.setHeader("X-Content-Type-Options", "nosniff")
   const contents = readFileSync(new URL("../console/" + asset, import.meta.url))
-  res.end(verified && asset === "index.html"
+  send(res, asset, type, verified && asset === "index.html"
     ? contents.toString().replace('<html lang="en">', '<html lang="en" data-owner="serve">')
     : contents)
   return true

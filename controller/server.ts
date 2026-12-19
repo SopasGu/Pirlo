@@ -5,14 +5,19 @@ import { Controller, fields } from "./controller.ts"
 import { AUTOMATIC_HOURS, PAIRING_SECONDS, type Agent, type Gateway } from "./agents.ts"
 import { Failure, Store } from "./store.ts"
 import { OpenShell } from "./openshell.ts"
-import { serveConsole } from "./console.ts"
-import { ownerConfig, verifyOwner, type OwnerConfig } from "./owner.ts"
+import { serveConsole, serveDrop } from "./console.ts"
+import { dropConfig, ownerConfig, verifyOwner, type OwnerConfig } from "./owner.ts"
+import { Relay, relayConfig } from "./relay.ts"
+import { discover, inspect } from "./lan.ts"
+import { privateIPv4 } from "./vault.ts"
 import { tailnetAddress } from "./listen.ts"
 import { EXECUTE_BODY_LIMIT, readJson as body } from "./http.ts"
 import { Registry } from "./registry.ts"
 
 const { PIRLO_OWNER_TOKEN: owner, PIRLO_CLIENT_TOKEN: client, PIRLO_DB: path } = process.env
 const identity = ownerConfig(process.env)
+const drop = dropConfig(process.env, identity)
+const relaySettings = relayConfig(process.env)
 const tailnet = tailnetAddress(process.env)
 const valid = (s?: string) => !!s && /^[a-f0-9]{64}$/.test(s)
 if (!path || !client || !valid(client) || owner === client || (!identity && !valid(owner)))
@@ -32,7 +37,7 @@ const store = new Store(path)
 const legacy = services.length === 1 && Object.keys(services[0].operations)
   .some(role => process.env["PIRLO_" + role.toUpperCase() + "_TOKEN"])
 const registry = new Registry(store, Date.now, legacy).load()
-const controller = new Controller(store, new OpenShell(), Date.now, paired)
+const controller = new Controller(store, new OpenShell(), Date.now, paired, relaySettings && new Relay(relaySettings))
 registry.attach(controller)
 const hash = (s: string) => createHash("sha256").update(s).digest()
 const credentials = { owner: owner && hash("Bearer " + owner), client: hash("Bearer " + client) }
@@ -111,6 +116,27 @@ async function gatewayRoute(req: IncomingMessage, url: string, gateway: Gateway)
   return controller.close(id, "released")
 }
 
+// One TLS handshake with a private address the owner picked: the certificate, nothing sent.
+async function inspectDevice(data: unknown) {
+  fields(data, ["host", "port"])
+  const { host, port } = data
+  const ports = (controller.vault?.adapters ?? []).filter(a => a.spec.vault!.hosts === "private-ip").flatMap(a => a.spec.vault!.ports)
+  if (typeof host !== "string" || !privateIPv4(host) || typeof port !== "number" || !ports.includes(port)) throw new Failure(400)
+  try {
+    return await inspect(host, port)
+  } catch {
+    return { unreachable: true }
+  }
+}
+
+// The desktop key page's whole API: what is waiting, and one key for it.
+async function dropRoute(req: IncomingMessage) {
+  if (req.url !== "/v1/drop" || !controller.vault) throw new Failure(404)
+  if (req.method === "GET") return controller.vault.dropView()
+  if (req.method !== "POST") throw new Failure(405)
+  return controller.vault.dropKey(await body(req))
+}
+
 async function route(req: IncomingMessage, verified: boolean) {
   const url = req.url ?? ""
   const bearer = req.headers.authorization ?? ""
@@ -151,20 +177,28 @@ async function route(req: IncomingMessage, verified: boolean) {
     if (!primary) throw new Failure(404)
     return { service: primary.info(binding), operations: worker ? { [worker]: operations[worker] } : operations }
   }
-  const vault = /^\/v1\/vault(?:\/([0-9a-f-]{36})\/(rotate|test|remove))?$/.exec(url)
+  const vault = /^\/v1\/vault(?:\/([0-9a-f-]{36})\/(rotate|test|remove|fields|trust|choices)|\/(discover|inspect|drop|drop\/close))?$/.exec(url)
   if (vault) {
     if (!isOwner) throw new Failure(403)
     if (!controller.vault) throw new Failure(404)
-    const [, item, action] = vault
-    if (req.method === "GET" && !item) return controller.vault.view()
+    const [, item, action, setup] = vault
+    if (req.method === "GET" && setup === "discover") return { devices: await discover() }
+    if (req.method === "GET" && !item && !setup) return controller.vault.view()
     if (req.method !== "POST") throw new Failure(405)
     const data = await body(req)
+    if (setup === "inspect") return inspectDevice(data)
+    if (setup === "drop") return controller.vault.openDrop(data)
+    if (setup === "drop/close") return controller.vault.closeDrop(data)
+    if (setup) throw new Failure(405)
     if (!item) return controller.vault.add(data)
     if (action === "rotate") return controller.vault.rotate(item, data)
     if (action === "remove") return controller.vault.remove(item, data)
+    if (action === "fields") return controller.vault.setFields(item, data)
+    if (action === "trust") return controller.vault.trust(item, data)
+    if (action === "choices") return controller.vault.choices(item, data)
     return controller.vault.test(item, data)
   }
-  const owned = /^\/v1\/(pairings|rules|agents|gateways\/([0-9a-f-]{36})\/revoke|agents\/([0-9a-f-]{36})\/remove)$/.exec(url)
+  const owned = /^\/v1\/(pairings|rules|rules\/starter|agents|gateways\/([0-9a-f-]{36})\/revoke|agents\/([0-9a-f-]{36})\/remove)$/.exec(url)
   if (owned) {
     if (!isOwner) throw new Failure(403)
     if (!controller.agents) throw new Failure(404)
@@ -172,6 +206,7 @@ async function route(req: IncomingMessage, verified: boolean) {
     if (req.method !== "POST") throw new Failure(405)
     const data = await body(req)
     if (owned[1] === "rules") return { rule: controller.setRule(data) }
+    if (owned[1] === "rules/starter") return { rules: controller.starterRules(data) }
     fields(data, [])
     if (owned[1] === "pairings") return controller.agents.pairing()
     if (owned[2]) controller.agents.revoke(owned[2])
@@ -204,12 +239,16 @@ async function route(req: IncomingMessage, verified: boolean) {
   return controller.close(id, isOwner ? "revoked" : "released")
 }
 
-function listener(trusted?: OwnerConfig) {
+function listener(trusted?: OwnerConfig, keyPage = false) {
   return createServer({ requestTimeout: 10_000 }, async (req, res) => {
     res.setHeader("Content-Type", "application/json")
     res.setHeader("Cache-Control", "no-store")
     try {
       if (trusted) verifyOwner(req, trusted)
+      if (keyPage) {
+        if (!serveDrop(req, res)) res.end(JSON.stringify(await dropRoute(req)))
+        return
+      }
       if ((!identity || trusted) && serveConsole(req, res, !!trusted)) return
       res.end(JSON.stringify(await route(req, !!trusted)))
     } catch (error) {
@@ -228,5 +267,6 @@ try {
 }
 setInterval(() => controller.tick(), 1000)
 if (identity) listener(identity).listen(identity.socket)
+if (drop) listener(drop, true).listen(drop.socket)
 listener().listen(port, "127.0.0.1", () => console.log("Pirlo lab ready on 127.0.0.1:" + port))
 if (tailnet) listener().listen(port, tailnet, () => console.log("Pirlo worker API also on the tailnet address"))

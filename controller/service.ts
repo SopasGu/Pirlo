@@ -4,7 +4,11 @@ import { parse } from "yaml"
 export interface Route { method: string, path: string }
 export interface OperationSpec { mcp?: ToolRule, title: string, description: string, routes: Route[], maxSeconds: number }
 export type FieldFormat = "hex" | "slug" | "digits" | "uuid"
-export interface FieldSpec { title: string, format: FieldFormat, min: number, max: number }
+// `choices`: a read the owner's key makes once, through OpenShell, so the owner picks a value from a
+// list instead of typing an ID. `list` is the dotted path of the array in the reply ("" for the reply
+// itself); `id` and `label` name each entry's value and display name. `default` prefills the field.
+export interface Choices { route: Route, list: string, id: string, label: string }
+export interface FieldSpec { title: string, format: FieldFormat, min: number, max: number, choices?: Choices, default?: string }
 export interface VaultSpec {
   // "private-ip": the owner enters one RFC 1918 IPv4 address. Otherwise an exact list of host names.
   hosts: "private-ip" | string[], ports: number[], fields: Record<string, FieldSpec>, test: Route, expect: number,
@@ -111,11 +115,25 @@ function vaultSpec(value: unknown, params: Record<string, string>, mcp: boolean)
     const field = "vault.fields." + key
     text(key, field, /^[a-z][a-z0-9_]{0,31}$/)
     if (Object.hasOwn(params, key)) throw new Invalid(field, "repeats a fixed parameter")
-    const f = object(raw, field, ["title", "format", "min", "max"])
+    const f = object(raw, field, ["title", "format", "min", "max"], ["choices", "default"])
     if (typeof f.format !== "string" || !Object.hasOwn(formats, f.format)) throw new Invalid(field + ".format", "must be hex, slug, digits or uuid")
     const min = integer(f.min, field + ".min", 1, 64)
     fields[key] = { title: text(f.title, field + ".title", /^[^\p{C}]{1,60}$/u), format: f.format as FieldFormat,
       min, max: integer(f.max, field + ".max", min, 64) }
+    if (f.default !== undefined) {
+      if (!fieldValue(fields[key], f.default)) throw new Invalid(field + ".default", "does not fit the field")
+      fields[key].default = f.default as string
+    }
+    if (f.choices !== undefined) {
+      const c = object(f.choices, field + ".choices", ["route", "list", "id", "label"])
+      // Earlier fields may fill the route, so a camera list can lead to that camera's settings.
+      const read = route(c.route, field + ".choices.route", params, Object.keys(fields).filter(k => k !== key))
+      if (read.method !== "GET") throw new Invalid(field + ".choices.route", "must be a GET route")
+      fields[key].choices = { route: read,
+        list: c.list === "" ? "" : text(c.list, field + ".choices.list", /^[A-Za-z][A-Za-z0-9_]{0,31}(\.[A-Za-z][A-Za-z0-9_]{0,31}){0,3}$/),
+        id: text(c.id, field + ".choices.id", /^[A-Za-z][A-Za-z0-9_]{0,31}$/),
+        label: text(c.label, field + ".choices.label", /^[A-Za-z][A-Za-z0-9_]{0,31}$/) }
+    }
   }
   const test = object(v.test, "vault.test", ["route", "expect"])
   const probe = route(test.route, "vault.test.route", params)

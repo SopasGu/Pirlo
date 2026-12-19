@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Pirlo · Key</title>
+  <link rel="stylesheet" href="console.css">
+  <script defer src="drop.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header><span class="wordmark"><span class="seal" aria-hidden="true"></span>Pirlo</span></header>
+    <main id="main" tabindex="-1">
+      <form class="panel signin" id="drop">
+        <h1>Key</h1>
+        <p id="for">Waiting for your phone…</p>
+        <input id="key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"
+          minlength="8" maxlength="512" aria-label="API key" disabled required>
+        <button class="primary" id="send" disabled>Send</button>
+        <p class="warn" id="error" role="alert"></p>
+      </form>
+    </main>
+  </div>
+</body>
+</html>

@@ -32,6 +32,12 @@ export interface VaultItem {
   providerId?: string,
   // Set when OpenShell no longer matches, or a change failed part way. New grants are refused.
   mismatch?: boolean,
+  // A device certificate the owner confirmed (SHA-256 of its DER), the relay port that enforces it,
+  // and when the device last presented another certificate. New grants are refused until the owner
+  // checks the new certificate and trusts it.
+  pin?: string, relay?: number, pinFailed?: number,
+  // Display names the device gave for chosen field values. Never used to reach the device.
+  names?: Record<string, string>,
 }
 
 export class Store {

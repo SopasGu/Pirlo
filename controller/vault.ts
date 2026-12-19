@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto"
 import { isIPv4 } from "node:net"
 import { digest, services, type Binding, type ServiceDef } from "./catalog.ts"
-import { fieldValue } from "./service.ts"
+import { fieldValue, fill, type FieldSpec } from "./service.ts"
 import { Failure, type Grant, type Store, type VaultItem } from "./store.ts"
 import type { Runtime } from "./controller.ts"
+import { RELAY_HOST, type Relay } from "./relay.ts"
 
 // What OpenShell reports about a provider. Never a value: OpenShell returns key names only.
 export interface ProviderRecord { id: string, type: string, keys: string[], version: number }
@@ -11,7 +12,7 @@ export interface ProviderRecord { id: string, type: string, keys: string[], vers
 // Grants that may still hold, or be about to hold, the credential.
 const live = ["approved", "provisioning", "active", "closing", "cleanup_unconfirmed"]
 
-type Kind = "add" | "rotate" | "remove" | "test" | "cleanup"
+type Kind = "add" | "rotate" | "remove" | "test" | "cleanup" | "fields" | "trust" | "choices"
 
 export function privateIPv4(host: string) {
   if (!isIPv4(host)) return false
@@ -31,6 +32,34 @@ function only(data: unknown, names: string[]): asserts data is Record<string, un
 }
 
 const fingerprint = (r: ProviderRecord) => digest([r.id, r.type, r.keys, r.version])
+const pinValue = (value: unknown) => {
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) throw new Failure(400)
+  return value
+}
+
+// One pick list the owner asked for: the values a field may take, read with the item's key.
+export interface Option { id: string, label: string }
+export interface Picked { field: string, at: number, result: string, options: Option[] }
+
+// The owner opened a key hand-off on the phone: the next key pasted on the desktop page adds this item.
+export interface Draft { service: string, host: string, port: number, pin?: string, expires: number,
+  state: "waiting" | "saving" | "done" | "failed", item?: string }
+export const DRAFT_SECONDS = 300
+
+// Turn whatever a device lists into owner-safe choices: valid field values and short printable names.
+export function options(field: FieldSpec, raw: unknown): Option[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: Option[] = []
+  for (const entry of raw.slice(0, 500)) {
+    if (!Array.isArray(entry) || typeof entry[0] !== "string" || !fieldValue(field, entry[0]) || seen.has(entry[0])) continue
+    seen.add(entry[0])
+    const label = typeof entry[1] === "string" ? entry[1].replace(/[\p{C}]/gu, "").trim().slice(0, 80) : ""
+    out.push({ id: entry[0], label: label || entry[0] })
+    if (out.length === 200) break
+  }
+  return out
+}
 
 // Each item gets its own OpenShell provider, so two consoles of one adapter never share a key.
 export const providerName = (service: string, id: string) => service + "-" + digest(id).slice(0, 8)
@@ -46,6 +75,9 @@ export class Vault {
   busy = new Map<string, Kind>()
   leftovers = new Map<string, Set<string>>()
   job?: Promise<void>
+  relay?: Relay
+  picked = new Map<string, Picked>()
+  draft?: Draft
 
   // Closes every live grant on an item once OpenShell no longer matches it, or it is removed.
   private changed: (item: string) => void
@@ -54,13 +86,15 @@ export class Vault {
   private ticking = false
 
   constructor(store: Store, runtime: Runtime, now: () => number, grants: () => Grant[],
-              changed: (item: string) => void = () => {}, adapters = services.filter(s => s.spec.vault)) {
+              changed: (item: string) => void = () => {}, adapters = services.filter(s => s.spec.vault), relay?: Relay) {
     this.store = store
     this.runtime = runtime
     this.now = now
     this.grants = grants
     this.changed = changed
     this.adapters = adapters
+    this.relay = relay
+    if (relay) relay.mismatch = id => this.certificateChanged(id)
   }
 
   private adapter(id: string) {
@@ -87,32 +121,46 @@ export class Vault {
   }
 
   view() {
+    const draft = this.draft && (this.draft.state !== "waiting" || this.draft.expires > this.now()) ? this.draft : undefined
     return {
       adapters: this.adapters.map(s => {
         const spec = s.spec.vault!
         return { service: s.id, title: s.title, hosts: spec.hosts, ports: spec.ports, fields: spec.fields, test: spec.test }
       }),
-      items: this.items().map(item => ({ ...this.public(item), busy: this.busy.get(item.id) ?? null })),
+      items: this.items().map(item => ({ ...this.public(item), busy: this.busy.get(item.id) ?? null,
+        missing: this.missing(item), picked: this.picked.get(item.id) ?? null })),
       adding: this.adapters.filter(s => this.busy.has("add:" + s.id)).map(s => s.id),
+      relay: !!this.relay, drop: draft ?? null,
       events: this.store.vaultHistory(),
     }
   }
 
+  // Fields the owner has not chosen yet. Until there are none, the item cannot be granted.
+  missing(item: VaultItem) {
+    const spec = this.adapters.find(s => s.id === item.service)?.spec.vault
+    return Object.keys(spec?.fields ?? {}).filter(name => !Object.hasOwn(item.fields, name))
+  }
+
   // The destination for new grants on an item. Refused while it changes or OpenShell disagrees.
-  binding(id: string): Binding {
+  // `partial` admits an item whose fields are not all chosen yet: only Pirlo's own pick-list read uses it.
+  binding(id: string, partial = false): Binding {
     const item = this.get(id)
-    if (item.mismatch || ["add", "rotate", "remove"].includes(this.busy.get(id) ?? "")) throw new Failure(409)
+    if (item.mismatch || item.pinFailed || ["add", "rotate", "remove", "fields", "trust"].includes(this.busy.get(id) ?? ""))
+      throw new Failure(409)
     // The saved destination must still satisfy the adapter this controller runs with.
     try {
       const service = this.adapter(item.service)
       if (item.adapter !== service.spec.profile || item.provider !== providerName(service.id, item.id))
         throw new Error("Adapter changed")
-      this.destination(service, { host: item.host, port: item.port, fields: item.fields })
+      this.destination(service, { host: item.host, port: item.port, fields: item.fields }, partial)
+      // A pinned device is reached only through its relay, which checks the pin on every connection.
+      if (item.pin && (!this.relay?.inRange(item.relay!) || this.relay.servers.get(item.id)?.target.pin !== item.pin))
+        throw new Error("Relay not ready")
     } catch {
       throw new Failure(409)
     }
-    return { service: item.service, provider: item.provider, host: item.host, port: item.port, fields: item.fields,
-      item: item.id, revision: item.revision }
+    const to = item.pin ? { host: RELAY_HOST, port: item.relay! } : { host: item.host, port: item.port }
+    return { service: item.service, provider: item.provider, ...to, fields: item.fields, item: item.id, revision: item.revision }
   }
 
   private async observed(item: { provider: string }) {
@@ -154,7 +202,8 @@ export class Vault {
         this.store.save({ ...g, state: "denied", reason: "credential_changed" }, this.now(), "controller")
   }
 
-  private destination(service: ServiceDef, data: Record<string, unknown>) {
+  // `partial`: fields may be left out, to be picked once the key can read the device's lists.
+  private destination(service: ServiceDef, data: Record<string, unknown>, partial = false) {
     const spec = service.spec.vault!
     const { host, port, fields } = data
     if (typeof host !== "string" || typeof port !== "number") throw new Failure(400)
@@ -164,10 +213,33 @@ export class Vault {
     only(fields ?? {}, Object.keys(spec.fields))
     for (const [name, field] of Object.entries(spec.fields)) {
       const value = (fields as Record<string, unknown> | undefined)?.[name]
+      if (value === undefined && partial) continue
       if (!fieldValue(field, value)) throw new Failure(400)
       values[name] = value as string
     }
     return { host, port, fields: values }
+  }
+
+  // A pin needs the relay, and only a private address can be pinned.
+  private pinned(service: ServiceDef, pin: unknown) {
+    if (pin === undefined) return {}
+    if (!this.relay || service.spec.vault!.hosts !== "private-ip") throw new Failure(400)
+    const taken = this.store.vaultItems().flatMap(i => i.relay ? [i.relay] : [])
+    return { pin: pinValue(pin), relay: this.relay.allocate(taken) }
+  }
+
+  private async openRelay(item: VaultItem) {
+    if (!item.pin) return
+    if (!this.relay) throw new Error("No relay")
+    await this.relay.open({ id: item.id, host: item.host, port: item.port, pin: item.pin, relay: item.relay! })
+  }
+
+  // The device presented a certificate other than the pinned one. Stop until the owner checks it.
+  private certificateChanged(id: string) {
+    const item = this.items().find(i => i.id === id)
+    if (!item || item.pinFailed) return
+    this.store.vault(id, { ...item, pinFailed: this.now(), updated: this.now() }, this.now(), "blocked", "certificate_changed")
+    this.changed(id)
   }
 
   private async recorded(service: ServiceDef, item: { provider: string }) {
@@ -179,11 +251,11 @@ export class Vault {
   }
 
   async add(data: unknown) {
-    only(data, ["service", "host", "port", "fields", "key"])
+    only(data, ["service", "host", "port", "fields", "key", "pin"])
     // With one adapter the service may be omitted.
     const service = data.service === undefined && this.adapters.length === 1 ? this.adapters[0]
       : this.adapter(typeof data.service === "string" ? data.service : "")
-    const destination = this.destination(service, data)
+    const destination = this.destination(service, data, true)
     const key = secret(data.key)
     // One item per destination and field set: a duplicate would be a second key for one console.
     if (this.items().some(i => i.service === service.id && i.host === destination.host
@@ -198,10 +270,11 @@ export class Vault {
       const at = this.now()
       // Saved, blocked, before OpenShell is touched: a crash part way leaves an item the owner can remove.
       const pending: VaultItem = { id, service: service.id, adapter: service.spec.profile, provider, ...destination,
-        revision: randomUUID(), created: at, updated: at, openshell: "", mismatch: true }
+        ...this.pinned(service, data.pin), revision: randomUUID(), created: at, updated: at, openshell: "", mismatch: true }
       this.store.vault(id, pending, at, "adding", "pending")
       let created = false
       try {
+        await this.openRelay(pending)
         await this.runtime.storeCredential!(provider, key, false, service.spec.profile, service.spec.variable)
         created = true
         const item = { ...pending, ...await this.recorded(service, pending), mismatch: undefined, updated: this.now() }
@@ -210,6 +283,7 @@ export class Vault {
       } catch {
         // Delete only a provider this call created and confirm it is gone. Otherwise keep the
         // blocked item, so the owner sees it and can remove it.
+        await this.relay?.close(id)
         try {
           if (!created) throw new Error("Creation not confirmed")
           await this.runtime.deleteCredential!(provider)
@@ -268,11 +342,148 @@ export class Vault {
         this.mark(item, "remove_failed")
         throw new Failure(502)
       }
+      await this.relay?.close(id)
+      this.picked.delete(id)
       this.store.vault(id, undefined, this.now(), "removed", "ok")
       this.changed(id)
       return { removed: id }
     } finally {
       this.busy.delete(id)
+    }
+  }
+
+  // The owner picks the item's fields, or changes them. Like a new key, it starts a new revision.
+  async setFields(id: string, data: unknown) {
+    only(data, ["fields"])
+    const item = this.get(id)
+    const service = this.adapter(item.service)
+    const { fields } = this.destination(service, { host: item.host, port: item.port, fields: data.fields })
+    if (this.items().some(i => i.id !== id && i.service === item.service && i.host === item.host
+        && i.port === item.port && digest(i.fields) === digest(fields))) throw new Failure(409)
+    this.claim(id, "fields", item)
+    try {
+      this.invalidate(item)
+      // Names the device listed for the chosen values, so the owner sees "Front door", not an ID.
+      const picked = this.picked.get(id)
+      const names: Record<string, string> = {}
+      for (const [k, v] of Object.entries(fields)) {
+        const name = (picked?.field === k ? picked.options.find(o => o.id === v)?.label : undefined)
+          ?? (item.fields[k] === v ? item.names?.[k] : undefined)
+        if (name) names[k] = name
+      }
+      const next = { ...item, fields, names, revision: randomUUID(), updated: this.now() }
+      this.store.vault(id, next, this.now(), "fields_set", "ok")
+      this.changed(id)
+      return this.public(next)
+    } finally {
+      this.busy.delete(id)
+    }
+  }
+
+  // The owner checked the device's current certificate and trusts it. Open grants close.
+  async trust(id: string, data: unknown) {
+    only(data, ["pin"])
+    const pin = pinValue(data.pin)
+    const item = this.get(id)
+    if (!item.pin || !this.relay) throw new Failure(400)
+    this.claim(id, "trust", item)
+    try {
+      this.invalidate(item)
+      const next: VaultItem = { ...item, pin, pinFailed: undefined, revision: randomUUID(), updated: this.now(), test: undefined }
+      await this.openRelay(next)
+      this.store.vault(id, next, this.now(), "trusted", "ok")
+      this.changed(id)
+      return this.public(next)
+    } catch (error) {
+      if (error instanceof Failure) throw error
+      throw new Failure(502)
+    } finally {
+      this.busy.delete(id)
+    }
+  }
+
+  // Read one pick list with the item's key, through OpenShell. A reply proves the key works, so it
+  // also counts as the item's test.
+  choices(id: string, data: unknown) {
+    only(data, ["field"])
+    const item = this.get(id)
+    const service = this.adapter(item.service)
+    const field = typeof data.field === "string" && Object.hasOwn(service.spec.vault!.fields, data.field)
+      ? service.spec.vault!.fields[data.field] : undefined
+    if (!field?.choices) throw new Failure(400)
+    let path: string
+    try {
+      path = fill(field.choices.route.path, item.fields)
+    } catch {
+      throw new Failure(400)
+    }
+    const binding = this.binding(id, true)
+    this.claim(id, "choices", item)
+    const name = "pirlo-" + digest(randomUUID()).slice(0, 13)
+    const fieldName = data.field as string
+    this.job = (async () => {
+      let picked: Picked = { field: fieldName, at: this.now(), result: "setup_failed", options: [] }
+      try {
+        await this.check(undefined, id)
+        const reply = await this.runtime.choices!(binding, name, { method: "GET", path }, field.choices!)
+        picked = { field: fieldName, at: this.now(), result: reply.result, options: options(field, reply.options) }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : ""
+        picked.result = ["Credential changed", "Credential unavailable"].includes(message) ? "changed_outside_pirlo"
+          : error instanceof Error && error.name === "CleanupUnconfirmed" ? "cleanup_unconfirmed" : "setup_failed"
+      }
+      this.picked.set(id, picked)
+      try {
+        const current = this.items().find(i => i.id === id)
+        if (current && picked.result === "ok")
+          this.store.vault(id, { ...current, test: { at: this.now(), result: "ok" } }, this.now(), "tested", "ok")
+      } catch {}
+      if (picked.result === "cleanup_unconfirmed") {
+        this.leftovers.set(id, new Set([...this.leftovers.get(id) ?? [], name]))
+        this.busy.set(id, "cleanup")
+      } else this.busy.delete(id)
+    })()
+    return { reading: id }
+  }
+
+  // Key hand-off: the phone names the item, the desktop page supplies its key once, within five minutes.
+  openDrop(data: unknown) {
+    only(data, ["service", "host", "port", "fields", "pin"])
+    const service = this.adapter(typeof data.service === "string" ? data.service : "")
+    const { host, port } = this.destination(service, data, true)
+    if (data.pin !== undefined && (!this.relay || service.spec.vault!.hosts !== "private-ip")) throw new Failure(400)
+    this.draft = { service: service.id, host, port, ...(data.pin !== undefined ? { pin: pinValue(data.pin) } : {}),
+      expires: this.now() + DRAFT_SECONDS * 1000, state: "waiting" }
+    return this.draft
+  }
+
+  closeDrop(data: unknown) {
+    only(data, [])
+    this.draft = undefined
+    return { closed: true }
+  }
+
+  // What the desktop page may know: which device the key is for, and nothing once it is used.
+  dropView() {
+    const d = this.draft
+    if (!d || d.state !== "waiting" || d.expires <= this.now()) return { waiting: null }
+    return { waiting: { title: this.adapter(d.service).title, host: d.host, expires: d.expires } }
+  }
+
+  async dropKey(data: unknown) {
+    only(data, ["key"])
+    const key = secret(data.key)
+    const d = this.draft
+    if (!d || d.state !== "waiting" || d.expires <= this.now()) throw new Failure(410)
+    // One key, once: the hand-off is spent before OpenShell is touched.
+    d.state = "saving"
+    try {
+      const item = await this.add({ service: d.service, host: d.host, port: d.port, key, ...(d.pin ? { pin: d.pin } : {}) })
+      Object.assign(d, { state: "done", item: item.id })
+      return { saved: true }
+    } catch (error) {
+      d.state = "failed"
+      throw error
     }
   }
 
@@ -344,6 +555,11 @@ export class Vault {
 
   async reconcile() {
     for (const item of this.items()) {
+      try {
+        await this.openRelay(item)
+      } catch {
+        console.error("Relay could not start for a pinned item. Grants on it are refused.")
+      }
       if (item.mismatch) continue
       try {
         await this.check(undefined, item.id)

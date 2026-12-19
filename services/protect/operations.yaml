@@ -1,6 +1,6 @@
 # UniFi Protect, added by the owner in Pirlo's Vault. No secrets or addresses go in this
-# file: the owner enters the console's address, camera ID and preset on the phone, and
-# the key goes straight to OpenShell's credential store under the provider named below.
+# file: the owner picks the console and camera on the phone, and the key goes straight to
+# OpenShell's credential store under the provider named below.
 service:
   title: UniFi Protect
   profile: pirlo-protect          # OpenShell provider profile, see profile.yaml
@@ -17,8 +17,14 @@ vault:
     hosts: private-ip             # one RFC 1918 address; OpenShell may connect to it only
     ports: [443]
   fields:
-    camera: { title: Camera ID, format: hex, min: 24, max: 24 }
-    preset: { title: Front door preset, format: digits, min: 1, max: 2 }
+    camera:
+      title: Camera
+      format: hex
+      min: 24
+      max: 24
+      choices: { route: GET /proxy/protect/integration/v1/cameras, list: "", id: id, label: name }
+    # The Protect API lists no presets: slot 1 unless the owner changes it.
+    preset: { title: Front door preset, format: digits, min: 1, max: 2, default: "1" }
   test:
     route: GET /proxy/protect/integration/v1/meta/info
     expect: 200

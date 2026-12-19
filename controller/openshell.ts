@@ -9,6 +9,7 @@ import { isDeepStrictEqual, promisify } from "node:util"
 import { serviceById, unbound, type Binding, type Policy, type Scope } from "./catalog.ts"
 import type { Runtime } from "./controller.ts"
 import type { Grant } from "./store.ts"
+import type { Choices, Route } from "./service.ts"
 
 const execute = promisify(execFile)
 const runner = readFileSync(new URL("./runner.py", import.meta.url), "utf8")
@@ -130,6 +131,34 @@ except Exception:
     print("PIRLO-PROBE unreachable")
 `
 
+// A fixed program written by Pirlo: one GET of a list, then only [value, name] pairs leave the sandbox.
+const choicesProgram = `
+import http.client, json, os, ssl, sys
+host, port, path, header, variable, where, key, label = sys.argv[1:9]
+def say(**result):
+    print("PIRLO-CHOICES", json.dumps(result))
+try:
+    c = http.client.HTTPSConnection(host, int(port), timeout=20, context=ssl.create_default_context())
+    c.request("GET", path, headers={header: os.environ[variable]})
+    r = c.getresponse()
+    body = r.read(4194305)
+    if r.status != 200 or len(body) > 4194304:
+        say(status=r.status)
+    else:
+        data = json.loads(body)
+        for part in [p for p in where.split(".") if p]:
+            data = data.get(part) if isinstance(data, dict) else None
+        rows = data if isinstance(data, list) else []
+        say(status=200, options=[[str(e[key]), str(e.get(label) or "")[:80]]
+                                 for e in rows[:500] if isinstance(e, dict) and isinstance(e.get(key), (str, int))])
+except ssl.SSLError:
+    say(error="tls")
+except ValueError:
+    say(error="unexpected_status")
+except Exception:
+    say(error="unreachable")
+`
+
 class CleanupUnconfirmed extends Error {
   name = "CleanupUnconfirmed"
 }
@@ -138,7 +167,22 @@ export function probeResult(line: string, expect: number) {
   const value = /^PIRLO-PROBE (\S+)$/.exec(line.trim())?.[1]
   if (!value) return "setup_failed"
   if (value === "tls" || value === "unreachable") return value
-  const status = Number(value)
+  return statusResult(Number(value), expect)
+}
+
+export function choicesResult(line: string) {
+  try {
+    const reply = JSON.parse(line.trim().slice("PIRLO-CHOICES ".length))
+    if (["tls", "unreachable", "unexpected_status"].includes(reply.error)) return { result: reply.error as string }
+    if (!Number.isInteger(reply.status)) return { result: "setup_failed" }
+    const result = statusResult(reply.status, 200)
+    return result === "ok" ? { result, options: reply.options } : { result }
+  } catch {
+    return { result: "setup_failed" }
+  }
+}
+
+function statusResult(status: number, expect: number) {
   if (status === expect) return "ok"
   if (status === 401) return "key_rejected"
   if (status === 403) return "denied"
@@ -165,27 +209,15 @@ export class OpenShell implements Runtime {
     await cli("provider", "delete", provider)
   }
 
-  async probe(binding: Binding, name: string) {
+  // One fixed read with the item's key in a throwaway sandbox, allowed exactly one route.
+  private async once(binding: Binding, name: string, route: Route, run: (scope: Scope) => Promise<string>) {
     const service = serviceById(binding.service)
     const spec = service.spec
-    const test = spec.vault!.test
-    const scope = { policy: service.endpointPolicy([test], binding), provider: binding.provider, image: spec.image,
+    const scope = { policy: service.endpointPolicy([route], binding), provider: binding.provider, image: spec.image,
       binary: spec.binary, variable: spec.variable, profile: spec.profile } as Scope
     try {
       await this.provision({ sandbox: name, scope } as Grant, () => {})
-      const rules = Object.values(service.operations).flatMap(op => op.mcp ? [op.mcp] : [])
-      if (rules.length) {
-        const program = mcpProgram({ host: binding.host, port: binding.port, path: test.path, header: spec.header,
-          variable: spec.variable }, rules)
-        const check = await exec(name, scope, program)
-        return check.exit === 0 && check.output.trim() === "verified" ? "ok" : "setup_failed"
-      }
-      const stdout = await new Promise<string>(resolve => execFile("openshell", ["sandbox", "exec", "-n", name,
-        "--no-login-shell", "--", spec.binary, "-I", "-c", probeProgram, binding.host, String(binding.port), test.method,
-        test.path, spec.header, spec.variable], { env: openshellEnv(), timeout: 45_000,
-        killSignal: "SIGKILL", maxBuffer: 1 << 16 }, (_error, out) => resolve(String(out ?? ""))))
-      const line = stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-PROBE ")) ?? ""
-      return probeResult(line, spec.vault!.expect)
+      return await run(scope)
     } finally {
       try {
         await this.remove(name, scope)
@@ -193,6 +225,41 @@ export class OpenShell implements Runtime {
         throw new CleanupUnconfirmed("Test sandbox removal unconfirmed")
       }
     }
+  }
+
+  private output(name: string, binary: string, program: string, args: string[], limit: number) {
+    return new Promise<string>(resolve => execFile("openshell", ["sandbox", "exec", "-n", name,
+      "--no-login-shell", "--", binary, "-I", "-c", program, ...args], { env: openshellEnv(), timeout: 45_000,
+      killSignal: "SIGKILL", maxBuffer: limit }, (_error, out) => resolve(String(out ?? ""))))
+  }
+
+  async probe(binding: Binding, name: string) {
+    const service = serviceById(binding.service)
+    const spec = service.spec
+    const test = spec.vault!.test
+    return this.once(binding, name, test, async scope => {
+      const rules = Object.values(service.operations).flatMap(op => op.mcp ? [op.mcp] : [])
+      if (rules.length) {
+        const program = mcpProgram({ host: binding.host, port: binding.port, path: test.path, header: spec.header,
+          variable: spec.variable }, rules)
+        const check = await exec(name, scope, program)
+        return check.exit === 0 && check.output.trim() === "verified" ? "ok" : "setup_failed"
+      }
+      const stdout = await this.output(name, spec.binary, probeProgram, [binding.host, String(binding.port), test.method,
+        test.path, spec.header, spec.variable], 1 << 16)
+      const line = stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-PROBE ")) ?? ""
+      return probeResult(line, spec.vault!.expect)
+    })
+  }
+
+  async choices(binding: Binding, name: string, route: Route, pick: Choices) {
+    const spec = serviceById(binding.service).spec
+    const line = await this.once(binding, name, route, async () => {
+      const stdout = await this.output(name, spec.binary, choicesProgram, [binding.host, String(binding.port), route.path,
+        spec.header, spec.variable, pick.list, pick.id, pick.label], 1 << 20)
+      return stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-CHOICES ")) ?? ""
+    })
+    return choicesResult(line)
   }
 
   async execute(grant: Grant, code: string) {
