@@ -4,7 +4,7 @@ import { createServer } from "node:http"
 import { mkdtempSync, readFileSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { agentIds, paired, sessionAgent } from "../../openclaw/paired.js"
+import { agentIds, brief, paired, sessionAgent } from "../../openclaw/paired.js"
 
 const TOKEN = "c".repeat(64)
 const GRANT = "00000000-0000-4000-8000-0000000000aa"
@@ -174,15 +174,18 @@ test("paired MCP tools expose constrained arguments and never send code alongsid
 })
 
 test("each turn the agent is told what Pirlo offers it, or that nothing is allowed yet", async () => {
-  const fake = await pirlo({ access: [{ ...cell, inputs: [{ name: "camera", title: "Camera", required: true }] }] })
+  const fake = await pirlo({ access: [{ ...cell, about: "Cameras at the owner's home.",
+    inputs: [{ name: "camera", title: "Camera", required: true }] }, { ...cell, operation: "status", title: "Read status", mode: "first" }] })
   try {
     const h = host(fake)
     assert.equal(await h.hooks.before_prompt_build({}, front), undefined, "nothing before pairing")
     await h.start()
     const allowed = { ...front, toolAuthority: { allows: name => name === "pirlo_list_access", assertActive() {} } }
     const { appendSystemContext: text } = await h.hooks.before_prompt_build({}, allowed)
-    assert.match(text, /only way you can reach them/)
-    assert.match(text, /- Camera: Check the front door \(the owner approves each time, up to 2 min; you name the camera\)/)
+    assert.match(text, /only way you can reach them: do not look for keys, log in, or call these services directly/)
+    // One line per service, from its file: what it is, then each operation and how it starts.
+    assert.match(text, /^- Camera: Cameras at the owner's home\. Check the front door \(owner approves; you name the camera\); Read status \(first request, owner decides\)$/m)
+    assert.match(text, /pirlo_run/)
     const access = fake.calls.filter(c => c.url === "/v1/access")
     assert.equal(access.length, 1)
     assert.equal(access[0].agent, "front")
@@ -198,5 +201,34 @@ test("each turn the agent is told what Pirlo offers it, or that nothing is allow
     const { appendSystemContext: text } = await h.hooks.before_prompt_build({}, front)
     assert.match(text, /not allowed you anything/)
     assert.match(text, /Pirlo console under Agents/)
+    assert.match(text, /nothing to troubleshoot/)
   } finally { await empty.close() }
+  // Past a size that stays cheap every turn, only the services are named.
+  const many = brief(Array.from({ length: 13 }, (_, i) => ({ ...cell, resource: "r" + i, service: "Service " + i, about: "About " + i })))
+  assert.match(many, /^- Service 12: About 12$/m)
+  assert.doesNotMatch(many, /Check the front door/)
+})
+
+test("pirlo_run requests, runs once and always closes; refusals say what to tell the user", async () => {
+  const fake = await pirlo({ states: ["active"] })
+  try {
+    const h = host(fake)
+    await h.start()
+    const ran = await h.tool("pirlo_run").execute("run-1", { purpose: "Check the door", code: "print(1)" })
+    assert.equal(ran.details.state, "done")
+    const urls = fake.calls.map(c => c.url)
+    assert.ok(urls.some(u => u.endsWith("/execute")))
+    assert.ok(urls.at(-1).endsWith("/release"), "the grant is closed after the run")
+    // Code and MCP arguments are one or the other.
+    await assert.rejects(h.tool("pirlo_run").execute("run-2", { purpose: "x" }), /Invalid Pirlo arguments/)
+  } finally { await fake.close() }
+  const denied = await pirlo({ states: ["denied"] })
+  try {
+    const h = host(denied)
+    await h.start()
+    const out = await h.tool("pirlo_run").execute("run-3", { purpose: "Check the door", code: "print(1)" })
+    assert.equal(out.details.state, "denied")
+    assert.match(out.details.next, /owner denied/)
+    assert.ok(!denied.calls.some(c => c.url.endsWith("/execute")), "nothing runs without a grant")
+  } finally { await denied.close() }
 })

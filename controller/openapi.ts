@@ -404,7 +404,9 @@ export function plan(data: unknown) {
       max_seconds: s.seconds }]
   }))
   const file = {
-    service: { title: s.title, profile: TRUSTED.profile, provider: id,
+    // The description file's own text is untrusted, so the agent-facing description is Pirlo's.
+    service: { title: s.title, description: `An API at ${target.host}, added by the owner from an OpenAPI description.`,
+      profile: TRUSTED.profile, provider: id,
       credential: { variable: TRUSTED.variable, header: TRUSTED.header },
       sandbox: { image: TRUSTED.image, binary: TRUSTED.binary } },
     vault: { destination: { hosts: [target.host], ports: [target.port] }, fields: finalFields,

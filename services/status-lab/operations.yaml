@@ -2,6 +2,7 @@
 # operations file and one OpenShell profile, with no controller changes.
 service:
   title: Status API (simulated)
+  description: "A simulated status API for tests: one site's status."
   profile: pirlo-status-lab
   provider: status-api
   credential:

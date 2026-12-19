@@ -11,6 +11,7 @@
 # POWER_CYCLE for a port), so the path alone decides what the grant can do.
 service:
   title: UniFi Network
+  description: "The owner's UniFi Network controller: its devices (gateways, switches, access points), their ports and connected clients."
   profile: pirlo-network          # OpenShell provider profile, see profile.yaml
   provider: network               # OpenShell provider holding the key
   credential:

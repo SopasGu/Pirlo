@@ -2,6 +2,7 @@
   "protocol": "mcp",
   "service": {
     "title": "MCP camera lab",
+    "description": "MCP tools at host.openshell.internal, chosen by the owner: move_camera.",
     "provider": "camera-mcp",
     "profile": "pirlo-mcp",
     "credential": {

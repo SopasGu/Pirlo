@@ -186,6 +186,11 @@ dialog .actions { margin-top: 22px }
 .mode { flex: none; max-width: 48%; text-align: right; font-size: 13px; font-weight: 620; color: var(--muted) }
 .mode.ask { color: var(--accent) }
 .mode.auto { color: #146551 }
+.request .first { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px }
+.request .first p { margin: 0; color: var(--muted); font-size: 14px }
+.request .first .never { flex: none; min-height: 44px; padding: 0 2px; color: var(--danger); font-weight: 600; font-size: 14px; background: none }
+#first-ask .confirm { display: flex; gap: 12px; align-items: flex-start }
+#first-ask small { display: block; color: var(--muted); font-size: 13px; margin-top: 2px }
 .agent .actions, .panel .actions { margin-top: 14px }
 dialog fieldset { border: 0; padding: 0; margin: 16px 0 4px }
 dialog legend { font-weight: 620; font-size: 15px; margin-bottom: 6px }

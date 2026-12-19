@@ -21,6 +21,9 @@ export interface VaultSpec {
 }
 export interface Service {
   title: string, profile: string, provider: string, variable: string, header: string,
+  // One sentence an agent reads to know when this service is the one to use. Written by the service's
+  // author, shown to agents every turn: say what it reaches, not how to use it.
+  description: string,
   // A fixed destination (a lab-managed key), or none when the owner adds the key in the Vault.
   endpoint?: { host: string, port: number }, vault?: VaultSpec, image: string, binary: string,
   inputs: Record<string, InputSpec>, operations: Record<string, OperationSpec>,
@@ -171,7 +174,7 @@ export function loadService(source: string): Service {
     throw new Invalid("file", "is not valid YAML")
   }
   const root = object(data, "root", ["service", "operations"], ["params", "vault", "inputs", "protocol"])
-  const s = object(root.service, "service", ["title", "profile", "provider", "credential", "sandbox"], ["endpoint"])
+  const s = object(root.service, "service", ["title", "description", "profile", "provider", "credential", "sandbox"], ["endpoint"])
   const credential = object(s.credential, "service.credential", ["variable", "header"])
   if ((s.endpoint === undefined) === (root.vault === undefined))
     throw new Invalid("service.endpoint", "must be set for a fixed destination, or omitted when the file has a vault section")
@@ -228,6 +231,7 @@ export function loadService(source: string): Service {
   }
   return {
     title: text(s.title, "service.title", /^[^\p{C}]{1,60}$/u),
+    description: text(s.description, "service.description", /^[^\p{C}]{10,200}$/u),
     profile: text(s.profile, "service.profile", name),
     provider: text(s.provider, "service.provider", name),
     variable: text(credential.variable, "service.credential.variable", /^[A-Z][A-Z0-9_]{0,63}$/),

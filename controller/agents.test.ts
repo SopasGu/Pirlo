@@ -79,6 +79,8 @@ test("expired codes are refused, and repeated guessing burns every open code", (
 
 test("discovered agents start with no access, and the model cannot name another agent", () => {
   const { c, agents, gateway, front, patrol, ask, client } = fixture()
+  // These checks are about rules; first-time asks have their own test.
+  agents.setFirstAsk({ on: false })
   assert.throws(() => ask(front, "call-1"), rejected(403))
   assert.throws(() => agents.enrolled(gateway, "unknown"), rejected(403))
   assert.equal(agents.enrolled(gateway, "front").id, front.id)
@@ -229,6 +231,8 @@ test("a session ending releases its own grants and pending requests, and no othe
 
 test("removing an agent, re-enrolling it or unpairing its gateway takes access away for good", async () => {
   const { c, agents, gateway, token, front, patrol, ask, rule } = fixture()
+  // These checks are about rules; first-time asks have their own test.
+  agents.setFirstAsk({ on: false })
   rule(front, "auto", { seconds: 300, hours: 1 })
   rule(patrol, "auto", { seconds: 300, hours: 1 })
   const g = ask(front, "call-1")
@@ -262,4 +266,52 @@ test("removing an agent, re-enrolling it or unpairing its gateway takes access a
   assert.ok(history.some(e => e.action === "agent_removed" && e.agentName === "front" && e.detail?.name === "front"))
   assert.throws(() => c.store.db.exec("DELETE FROM audit"), /append only/)
   assert.throws(() => c.store.db.exec("UPDATE audit SET actor = 'x'"), /append only/)
+})
+
+test("an undecided cell is asked for the first time, and the owner's answer becomes the rule", async () => {
+  const { c, agents, front, patrol, ask, rule } = fixture()
+  assert.equal(agents.firstAsk(), true, "on by default")
+  const g = ask(front, "call-1")
+  assert.equal(g.state, "requested")
+  assert.equal(g.policy!.mode, "first")
+  // One first-time request per cell waits at a time.
+  assert.throws(() => ask(front, "call-2"), rejected(429))
+  // What is kept has to fit the answer.
+  for (const remember of ["never", "auto", "yes"])
+    assert.throws(() => c.decide(g.id, { revision: g.revision, decision: "approve", remember }), rejected(400))
+  c.decide(g.id, { revision: g.revision, decision: "approve", seconds: 60, remember: "ask" })
+  await c.idle()
+  assert.equal(c.status(g.id).state, "active")
+  // Approving keeps Ask, long enough for what was asked: the next request is an ordinary one.
+  const kept = agents.rule(front.id, CAMERA, "front")!
+  assert.equal(kept.mode, "ask")
+  assert.ok(kept.seconds >= 60)
+  assert.ok(agents.history().some(e => e.action === "rule_set" && (e.detail as { via?: string }).via === "first_request"))
+  const next = ask(front, "call-3")
+  assert.equal(next.policy!.mode, "ask")
+  // An ordinary request cannot change a rule from its card.
+  assert.throws(() => c.decide(next.id, { revision: next.revision, decision: "deny", remember: "never" }), rejected(400))
+
+  // Denied with "never": the cell is set to Never, hidden from the agent and refused.
+  const p = ask(patrol, "call-4")
+  c.decide(p.id, { revision: p.revision, decision: "deny", remember: "never" })
+  assert.equal(agents.rule(patrol.id, CAMERA, "front")!.mode, "never")
+  assert.throws(() => ask(patrol, "call-5"), rejected(403))
+  // The owner can put a cell back to undecided.
+  rule(patrol, "undecided")
+  assert.equal(agents.rule(patrol.id, CAMERA, "front"), undefined)
+  assert.equal(ask(patrol, "call-6").policy!.mode, "first")
+
+  // Approved once and still undecided: a first-time grant stands until first-time asks are turned off.
+  const once = ask(front, "call-7", { operation: "status" })
+  c.decide(once.id, { revision: once.revision, decision: "approve", seconds: 60 })
+  await c.idle()
+  assert.equal(c.status(once.id).state, "active")
+  assert.equal(agents.rule(front.id, CAMERA, "status"), undefined)
+  agents.setFirstAsk({ on: false })
+  await c.idle()
+  assert.equal(c.status(once.id).reason, "policy_changed")
+  assert.throws(() => ask(front, "call-8", { operation: "status" }), rejected(403))
+  assert.equal(ask(front, "call-9").policy!.mode, "ask", "decided cells are unaffected")
+  for (const bad of [{}, { on: "no" }, { on: true, extra: 1 }]) assert.throws(() => agents.setFirstAsk(bad), rejected(400))
 })

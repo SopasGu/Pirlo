@@ -63,13 +63,19 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
   function agentsView() {
     const agents = controller.agents!
     return { gateways: agents.gateways(), agents: agents.agents(), rules: agents.rules(), resources: controller.resources(),
-      audit: agents.history(), automaticHours: AUTOMATIC_HOURS, pairingSeconds: PAIRING_SECONDS }
+      audit: agents.history(), automaticHours: AUTOMATIC_HOURS, pairingSeconds: PAIRING_SECONDS, firstAsk: agents.firstAsk() }
   }
 
-  // What one agent may ask for: every cell the owner set to Ask or Automatic, with what its code
-  // needs to reach the API. A resource that cannot be used right now (a changed key) is left out.
+  // What one agent may ask for: every cell set to Ask or Automatic, and while first-time asks are on,
+  // every cell not decided yet ("first": the owner decides when it asks). Never is left out. So is a
+  // resource that cannot be used right now (a changed key). Each cell carries what its code needs.
   function access(agent: Agent) {
-    return controller.agents!.rules().filter(r => r.agent === agent.id).flatMap(r => {
+    const agents = controller.agents!
+    const set = agents.rules().filter(r => r.agent === agent.id)
+    const open = agents.firstAsk() ? controller.resources().flatMap(res => Object.entries(res.operations)
+      .filter(([op]) => !set.some(r => r.resource === res.resource && r.operation === op))
+      .map(([op, o]) => ({ resource: res.resource, operation: op, mode: "first" as const, seconds: o.maxSeconds, expires: undefined }))) : []
+    return [...set.filter(r => r.mode !== "never"), ...open].flatMap(r => {
       let binding: Binding
       try {
         binding = controller.binding(r.resource)
@@ -86,7 +92,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
         const list = spec.choices ? controller.vault?.get(r.resource).lists?.[k]?.options ?? [] : undefined
         return { name: k, title: spec.title, required: service.required(r.operation, k), format: spec.format, ...(list ? { options: list } : {}) }
       })
-      return [{ resource: r.resource, service: info.title, operation: r.operation, title: operation.title,
+      return [{ resource: r.resource, service: info.title, about: service.description, operation: r.operation, title: operation.title,
         ...(operation.mcp ? { mcp: { tool: operation.mcp.tool, arguments: operation.mcp.arguments } } : {}),
         description: operation.description, mode: r.mode, seconds: r.seconds, expires: r.expires,
         baseUrl: info.url, header: info.header, credentialVariable: info.reference,
@@ -210,7 +216,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
       if (action === "choices") return controller.vault.choices(item, data)
       return controller.vault.test(item, data)
     }
-    const owned = /^\/v1\/(pairings|rules|rules\/starter|agents|gateways\/([0-9a-f-]{36})\/revoke|agents\/([0-9a-f-]{36})\/remove)$/.exec(url)
+    const owned = /^\/v1\/(pairings|rules|rules\/starter|agents|settings\/first-ask|gateways\/([0-9a-f-]{36})\/revoke|agents\/([0-9a-f-]{36})\/remove)$/.exec(url)
     if (owned) {
       if (!isOwner) throw new Failure(403)
       if (!controller.agents) throw new Failure(404)
@@ -219,6 +225,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
       const data = await body(req)
       if (owned[1] === "rules") return { rule: controller.setRule(data) }
       if (owned[1] === "rules/starter") return { rules: controller.starterRules(data) }
+      if (owned[1] === "settings/first-ask") return controller.agents.setFirstAsk(data)
       fields(data, [])
       if (owned[1] === "pairings") return controller.agents.pairing()
       if (owned[2]) controller.agents.revoke(owned[2])

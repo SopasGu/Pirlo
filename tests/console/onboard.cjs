@@ -112,18 +112,21 @@ async function run() {
     // The check says what its sandbox is doing, step by step.
     await phone.locator(".wizard .waiting small").filter({ hasText: /^Step \d of 7$/ }).first().waitFor()
     await capture("check-step")
+    // Optional: with first requests on, the owner can skip it and decide when an agent asks.
     await phone.getByText("Who can ask for it?").waitFor()
-    await tap("Done")
+    await phone.getByText(/Optional\. Any agent can ask the first time/).waitFor()
+    await tap("Skip")
     await phone.locator(".item").filter({ hasText: "Default · 192.168.1.1" }).filter({ hasText: "Working" }).waitFor()
     await capture("vault")
 
-    // The agent can now ask to view cameras: moving one stays Never.
+    // The agent can now ask to view cameras; moving one is decided the first time it asks.
     await phone.goto(PHONE + "/console/#agents")
     await phone.locator("#agents-main, .agent").first().waitFor()
     await capture("rules")
     const main = phone.locator(".agent").filter({ has: phone.getByRole("heading", { name: "main" }) })
     assert.match(await main.innerText(), /View cameras[\s\S]*Ask every time/)
-    assert.match(await main.innerText(), /Move a camera[\s\S]*Never/)
+    assert.match(await main.innerText(), /Move a camera[\s\S]*Asks the first time/)
+    assert.ok(await phone.locator("#first-ask input").isChecked(), "first requests are on by default")
 
     // The agent names a camera from the console's own list; the owner sees it by name before deciding.
     const gateway = { authorization: "Bearer " + token, origin: "", "x-pirlo-agent": "main",
@@ -158,6 +161,21 @@ async function run() {
     await capture("grant-setup")
     await setup.locator(".pill, .state").filter({ hasText: "Active" }).first().waitFor()
     assert.equal(await setup.locator(".waiting").count(), 0, "no step once the grant is active")
+
+    // A first request: nothing decided for Network yet. The card offers Never; Approve keeps Ask.
+    const [network] = (await call(WORKER, "/v1/access", undefined, gateway)).filter(c => c.operation === "view" && c.mode === "first")
+    assert.ok(network, "an undecided operation is offered to the agent")
+    const first = await call(WORKER, "/v1/grants", { resource: network.resource, operation: "view", purpose: "List devices",
+      seconds: 60 }, { ...gateway, "x-pirlo-call": "call-3" })
+    await phone.goto(PHONE + "/console/#grant/" + first.id)
+    const firstCard = phone.locator("#grant-" + first.id)
+    await firstCard.getByText(/First request/).waitFor()
+    await firstCard.getByRole("button", { name: "Never allow this" }).waitFor()
+    await capture("first-request")
+    await firstCard.getByRole("button", { name: "Approve" }).tap()
+    await phone.goto(PHONE + "/console/#agents")
+    await phone.locator(".agent").first().waitFor()
+    await phone.locator(".agent").filter({ hasText: "UniFi Network" }).filter({ hasText: /View network[\s\S]*Ask every time/ }).first().waitFor()
 
     for (const key of [PROTECT_KEY, NETWORK_KEY, WRONG_KEY]) {
       assert.ok(!seen.some(body => body.includes(key)), "a key came back in a response")

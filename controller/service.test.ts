@@ -7,6 +7,7 @@ const shipped = readFileSync(new URL("../services/protect-mock/operations.yaml",
 const image = "python:3.12-slim@sha256:" + "a".repeat(64)
 const minimal = (extra = "", op = "    allow: [GET /items]\n") => `service:
   title: Example
+  description: An example API for tests.
   profile: example-profile
   provider: example
   credential: { variable: EXAMPLE_KEY, header: Authorization }
@@ -57,6 +58,10 @@ test("secret-shaped values are refused without echoing them", () => {
 
 test("a key field or any unknown field is refused", () => {
   rejects(minimal().replace("  title: Example", "  title: Example\n  api_key: hunter2"), /service\.api_key is not a known field/)
+  // Agents read the description every turn to know when the service is the one to use.
+  rejects(minimal().replace("  description: An example API for tests.\n", ""), /service\.description is required/)
+  rejects(minimal().replace("An example API for tests.", "API"), /service\.description/)
+  rejects(minimal().replace("An example API for tests.", "x".repeat(201)), /service\.description/)
   rejects(minimal().replace("max_seconds: 60", "max_seconds: 60\n    key: x"), /operations\.read\.key/)
   rejects(minimal("secrets: {}\n"), /root\.secrets/)
 })

@@ -10,12 +10,14 @@ import { Failure, type Grant, type Store } from "./store.ts"
 // session from its runtime, not from tool input. A compromised gateway can act as any of its own
 // agents, but never as another gateway's, and never beyond the rules the owner set for them.
 
-export type Mode = "ask" | "auto"
+// A cell with no rule is undecided: when the owner allows first-time asks, the agent may request it
+// and the owner's answer becomes the rule. Never is a stored answer that hides and refuses the cell.
+export type Mode = "ask" | "auto" | "never"
 export interface Gateway { id: string, name: string, created: number, revoked?: number }
 export interface Agent { id: string, gateway: string, name: string, created: number, removed?: number }
 export interface Rule {
   agent: string, resource: string, operation: string, mode: Mode,
-  // The longest grant this rule allows, in seconds. Never above the operation's own limit.
+  // The longest grant this rule allows, in seconds. Never above the operation's own limit. 0 for Never.
   seconds: number,
   // Automatic only: when it ends. A grant it issues never outlives it.
   expires?: number,
@@ -61,6 +63,7 @@ export class Agents {
         seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
         subject TEXT NOT NULL, detail TEXT
       );
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TRIGGER IF NOT EXISTS audit_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'append only'); END;
       CREATE TRIGGER IF NOT EXISTS audit_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'append only'); END;
     `)
@@ -221,7 +224,29 @@ export class Agents {
       .map(r => JSON.parse(String(r.record)))
   }
 
+  // Whether agents may request cells the owner has not decided yet. On unless the owner turns it off.
+  firstAsk() {
+    const row = this.store.db.prepare("SELECT value FROM settings WHERE key = 'first_ask'").get()
+    return row ? row.value === "on" : true
+  }
+
+  setFirstAsk(data: unknown) {
+    if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).join() !== "on"
+        || typeof (data as { on: unknown }).on !== "boolean") throw new Failure(400)
+    const on = (data as { on: boolean }).on
+    if (on === this.firstAsk()) return { on }
+    this.tx(() => {
+      this.store.db.prepare(`INSERT INTO settings VALUES ('first_ask', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+        .run(on ? "on" : "off")
+      this.audit("owner", "first_ask_set", "settings", { on })
+    })
+    // Turning it off closes first-time grants that no rule covers.
+    if (!on) this.changed()
+    return { on }
+  }
+
   // The owner sets one cell. `limit` is the operation's own maximum, checked by the caller.
+  // "undecided" removes the rule, so the cell is decided the next time the agent asks.
   setRule(data: Record<string, unknown>, limit: number) {
     const { agent, resource, operation, mode, seconds, hours, revision } = data
     if (typeof agent !== "string" || typeof resource !== "string" || typeof operation !== "string") throw new Failure(400)
@@ -229,7 +254,7 @@ export class Agents {
     if (!enrolled || enrolled.removed) throw new Failure(404)
     const current = this.rule(agent, resource, operation)
     if (revision !== (current?.revision ?? "")) throw new Failure(409)
-    if (mode === "never") {
+    if (mode === "undecided") {
       if (hours !== undefined || seconds !== undefined) throw new Failure(400)
       if (current) {
         this.tx(() => {
@@ -241,6 +266,10 @@ export class Agents {
       }
       return null
     }
+    if (mode === "never") {
+      if (hours !== undefined || seconds !== undefined) throw new Failure(400)
+      return this.put(agent, resource, operation, { agent, resource, operation, mode: "never" as const, seconds: 0, updated: this.now() }, "owner")
+    }
     if (mode !== "ask" && mode !== "auto") throw new Failure(400)
     if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 1 || seconds > limit) throw new Failure(400)
     // Automatic is never open-ended: the owner picks when it ends.
@@ -248,12 +277,24 @@ export class Agents {
     if (mode === "auto" && !AUTOMATIC_HOURS.includes(hours as number)) throw new Failure(400)
     const body = { agent, resource, operation, mode: mode as Mode, seconds, updated: this.now(),
       ...(mode === "auto" ? { expires: this.now() + (hours as number) * 3600_000 } : {}) }
+    return this.put(agent, resource, operation, body, "owner")
+  }
+
+  // The owner's answer to a first-time request, kept as the cell's rule if it is still undecided.
+  remember(agent: string, resource: string, operation: string, mode: "ask" | "never", seconds: number) {
+    if (this.rule(agent, resource, operation)) return
+    this.put(agent, resource, operation, { agent, resource, operation, mode, seconds: mode === "never" ? 0 : seconds,
+      updated: this.now() }, "owner", "first_request")
+  }
+
+  private put(agent: string, resource: string, operation: string, body: Omit<Rule, "revision">, actor: string, via?: string) {
     const rule: Rule = { ...body, revision: digest([body, randomUUID()]) }
     this.tx(() => {
       this.store.db.prepare(`INSERT INTO rules VALUES (?, ?, ?, ?)
         ON CONFLICT(agent, resource, operation) DO UPDATE SET record = excluded.record`)
         .run(agent, resource, operation, JSON.stringify(rule))
-      this.audit("owner", "rule_set", agent, { resource, operation, mode, seconds, expires: rule.expires })
+      this.audit(actor, "rule_set", agent, { resource, operation, mode: rule.mode, seconds: rule.seconds, expires: rule.expires,
+        ...(via ? { via } : {}) })
     })
     this.changed()
     return rule
@@ -306,8 +347,11 @@ export class Agents {
     const gateway = agent && this.store.db.prepare("SELECT record FROM gateways WHERE id = ?").get(agent.gateway)
     if (!agent || agent.removed || !gateway || JSON.parse(String(gateway.record)).revoked) return false
     const rule = this.rule(agent.id, g.scope.resource, g.scope.operation)
-    if (!rule || g.requestedSeconds > rule.seconds) return false
-    if (g.policy.mode === "ask") return true
+    // A first-time grant stands while the cell is undecided and first-time asks are on, or once the
+    // owner's answer became a rule that still covers it.
+    if (g.policy.mode === "first" && !rule) return this.firstAsk()
+    if (!rule || rule.mode === "never" || g.requestedSeconds > rule.seconds) return false
+    if (g.policy.mode === "ask" || g.policy.mode === "first") return true
     // A grant issued automatically needs the rule to still be Automatic, and to outlast it.
     return rule.mode === "auto" && rule.expires! > this.now() && !!g.deadline && g.deadline <= rule.expires!
   }

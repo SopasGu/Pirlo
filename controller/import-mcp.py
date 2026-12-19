@@ -43,7 +43,10 @@ def generate(snapshot, selection):
         ops[op] = dict(title=name, description="Owner-selected MCP tool", allow=[route],
                        max_seconds=120, mcp=rule)
     image = "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
-    service = dict(title=selection["title"], provider=selection["provider"], profile="pirlo-mcp",
+    # Agents read this every turn. Tool descriptions from the server are not trusted, so Pirlo writes it.
+    service = dict(title=selection["title"],
+                   description=f"MCP tools at {selection['host']}, chosen by the owner: " + ", ".join(t["name"] for t in selection["tools"])[:120] + ".",
+                   provider=selection["provider"], profile="pirlo-mcp",
                    credential=dict(variable="PIRLO_MCP_KEY", header="X-API-Key"),
                    sandbox=dict(image=image, binary="/usr/local/bin/python3.12"))
     vault = dict(destination=dict(hosts=[selection["host"]], ports=[selection["port"]]),

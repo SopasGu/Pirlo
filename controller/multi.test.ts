@@ -166,6 +166,8 @@ test("paired rules name one Vault item, and removing the item takes its rules al
   const gateway = agents.gateway(agents.pair({ code: agents.pairing().code, name: "home" }).token)!
   const [{ enrollment }] = agents.sync(gateway, { agents: ["front"] })
   const agent = agents.agent(enrollment)!
+  // These checks are about rules; first-time asks have their own test.
+  agents.setFirstAsk({ on: false })
   assert.deepEqual(c.resources().map(r => r.resource).sort(), [north.id, south.id].sort())
   c.setRule({ agent: agent.id, resource: north.id, operation: "front", mode: "auto", seconds: 60, hours: 1, revision: "" })
   const ask = (resource: string, call: string) => c.request({ resource, operation: "front", purpose: "Check", seconds: 60,

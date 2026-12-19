@@ -2,6 +2,7 @@
 # operation and destination. Loaded through the real service loader and scope().
 service:
   title: Issue Tracker <test>
+  description: "An issue tracker for tests: label one issue."
   profile: tracker-profile
   provider: tracker
   credential:

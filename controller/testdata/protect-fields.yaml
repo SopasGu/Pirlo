@@ -5,6 +5,7 @@
 # OpenShell's credential store under the provider named below.
 service:
   title: UniFi Protect
+  description: "The owner's UniFi Protect cameras: camera status and snapshots."
   profile: pirlo-protect          # OpenShell provider profile, see profile.yaml
   provider: camera                # OpenShell provider holding the key
   credential:

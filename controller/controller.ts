@@ -221,12 +221,19 @@ export class Controller {
     const service = serviceById(binding.service)
     if (!Object.hasOwn(service.operations, operation)) throw new Failure(400)
     const rule = agent && this.agents!.rule(agent.id, resource, operation)
-    // Never is the default: no rule, no request.
-    if (agent && !rule) throw new Failure(403)
+    // Never refuses. An undecided cell may be asked for the first time while the owner allows it.
+    if (agent && (rule ? rule.mode === "never" : !this.agents!.firstAsk())) throw new Failure(403)
+    const first = !!agent && !rule
+    // One first-time request per cell waits at a time, so an agent cannot pile them up.
+    if (first && this.store.pendingIds().some(id => {
+      const p = this.status(id)
+      return p.state === "requested" && p.policy?.mode === "first" && p.policy.agent === agent!.id
+        && p.scope.resource === resource && p.scope.operation === operation
+    })) throw new Failure(429)
     const { values, names } = this.checkValues(resource, operation, data.values)
     const limit = Math.min(service.operations[operation].maxSeconds, rule?.seconds ?? Infinity)
     // An Automatic rule about to end asks instead, so no automatic grant is cut to almost nothing.
-    const mode = rule?.mode === "auto" && rule.expires! > this.now() + 5000 ? "auto" as const : "ask" as const
+    const mode = first ? "first" as const : rule?.mode === "auto" && rule.expires! > this.now() + 5000 ? "auto" as const : "ask" as const
     const request = { client, asserted, requestedSeconds: seconds(data.seconds, limit),
       scope: service.scope(operation, binding, values), ...(agent ? { policy: { agent: agent.id, mode } } : {}),
       ...(Object.keys(names).length ? { names } : {}) }
@@ -301,16 +308,28 @@ export class Controller {
     return g
   }
 
+  // For a first-time request, the owner's answer can be kept: approving keeps Ask, so the agent asks
+  // again next time; "never" with a denial hides the cell from the agent and refuses it.
   decide(id: string, data: unknown) {
-    fields(data, ["revision", "decision", "seconds"])
+    fields(data, ["revision", "decision", "seconds", "remember"])
     const g = this.status(id)
     if (g.state !== "requested" || data.revision !== g.revision) throw new Failure(409)
-    if (data.decision === "deny" && data.seconds === undefined)
-      return this.store.save({ ...g, state: "denied" }, this.now(), "owner")
+    const first = g.policy?.mode === "first"
+    const remember = data.remember
+    if (remember !== undefined && (!first || remember !== (data.decision === "approve" ? "ask" : "never"))) throw new Failure(400)
+    const keep = (mode: "ask" | "never") => this.agents!.remember(g.policy!.agent, g.scope.resource, g.scope.operation, mode,
+      Math.min(Math.max(g.requestedSeconds, 120), serviceById(g.scope.serviceId).operations[g.scope.operation].maxSeconds))
+    if (data.decision === "deny" && data.seconds === undefined) {
+      const denied = this.store.save({ ...g, state: "denied" }, this.now(), "owner")
+      if (remember === "never") keep("never")
+      return denied
+    }
     if (data.decision !== "approve") throw new Failure(400)
     const duration = seconds(data.seconds === undefined ? g.requestedSeconds : data.seconds, g.requestedSeconds)
     if (!this.permits(g)) throw new Failure(409)
-    return this.approve(g, duration, "owner")
+    const approved = this.approve(g, duration, "owner")
+    if (remember === "ask") keep("ask")
+    return approved
   }
 
   private approve(g: Grant, duration: number, actor: "owner" | "policy", until = Infinity) {

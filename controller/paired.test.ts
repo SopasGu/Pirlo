@@ -48,6 +48,9 @@ test("a gateway pairs with a code, reports its agents and asks only within the o
     await new Promise(resolve => setTimeout(resolve, 100))
   }
 
+  // These checks are about rules; first-time asks have their own test. Only the owner can switch them.
+  assert.equal((await call("/v1/settings/first-ask", { token: CLIENT, body: { on: false } })).status, 403)
+  assert.deepEqual((await call("/v1/settings/first-ask", { token: OWNER, body: { on: false } })).data, { on: false })
   assert.equal((await call("/v1/pair", { body: { code: "AAAA-AAAA-AAAA", name: "home" } })).status, 403)
   assert.equal((await call("/v1/pairings", { token: CLIENT, body: {} })).status, 403)
   const { data: pairing } = await call("/v1/pairings", { token: OWNER, body: {} })

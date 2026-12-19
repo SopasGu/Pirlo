@@ -248,6 +248,8 @@ function scopeInfo(g, view) {
 
 function requestCard(g) {
   const view = scopeView(g)
+  // Nothing decided yet for this agent and operation: the owner's answer can become the rule.
+  const first = g.policy?.mode === "first"
   const duplicate = data.grants.some(other => other.id !== g.id && other.state === "requested"
     && other.asserted.agent === g.asserted.agent && requester(other) === requester(g))
   return `<article id="grant-${g.id}" class="panel request">
@@ -261,6 +263,8 @@ function requestCard(g) {
       <span class="duration">${icon("clock")}<span>${duration(g.requestedSeconds)}</span></span>
       ${scopeInfo(g, view)}
     </div>` : `<p class="warn">${unreadable}</p>`}
+    ${first ? `<div class="first"><p>First request. Approve lets ${escapeText(roleName(g.asserted.agent))} ask again.</p>
+      <button class="never" data-action="never" data-id="${g.id}">Never allow this</button></div>` : ""}
     <div class="actions">
       <button class="secondary" data-action="deny" data-id="${g.id}">Deny</button>
       ${view ? `<button class="primary" data-action="approve" data-id="${g.id}">${icon("check")} Approve</button>` : ""}
@@ -540,11 +544,14 @@ function wizard(v) {
   if (w.step === "agents") {
     const agents = (data.agents?.agents ?? []).filter(x => !x.removed)
     w.allowed ??= []
-    body = `${head("Who can ask for it?", "Read-only. You approve each request.")}
+    // With first requests on, agents can already ask; this only sets Ask ahead for read-only operations.
+    const first = data.agents?.firstAsk !== false
+    body = `${head("Who can ask for it?", first ? "Optional. Any agent can ask the first time; you approve each request."
+      : "Read-only. You approve each request.")}
       ${agents.map(x => `<button type="button" class="line choice-row" data-action="wiz-ask" data-agent="${x.id}"${w.allowed.includes(x.id) ? " disabled" : ""}>
         <span><strong>${escapeText(x.name)}</strong></span>${w.allowed.includes(x.id) ? `<span class="state ok">Can ask</span>` : icon("plus")}</button>`).join("")
         || "<p>No agents yet.</p>"}
-      <div class="actions"><button type="button" class="primary" data-action="wiz-done">Done</button></div>`
+      <div class="actions"><button type="button" class="primary" data-action="wiz-done">${first && !w.allowed.length ? "Skip" : "Done"}</button></div>`
   }
   return `<div class="panel wizard" id="wizard">${body || wait("…")}</div>`
 }
@@ -802,7 +809,8 @@ const HOURS = { 1: "1 hour", 8: "8 hours", 24: "24 hours", 168: "7 days" }
 const until = ms => new Date(ms).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })
 
 function ruleText(rule) {
-  if (!rule) return "Never"
+  if (!rule) return data.agents?.firstAsk === false ? "Not decided · can't ask" : "Asks the first time"
+  if (rule.mode === "never") return "Never"
   if (rule.mode === "auto") return "Automatic until " + until(rule.expires)
   return (rule.lapsed ? "Ask (automatic ended)" : "Ask every time") + " · up to " + duration(rule.seconds)
 }
@@ -815,6 +823,7 @@ function auditText(e) {
   const what = (r?.operations[d.operation]?.title ?? d.operation ?? "an operation")
     + " on " + (r ? r.title + " · " + r.label : "a removed key")
   const mode = { never: "Never", ask: "Ask every time", auto: "Automatic" }
+  const via = d.via === "first_request" ? " (first request)" : ""
   switch (e.action) {
     case "pairing_created": return "Pairing code created"
     case "pairing_refused": return "A pairing code was refused"
@@ -822,8 +831,9 @@ function auditText(e) {
     case "gateway_revoked": return `Gateway ${e.gatewayName ?? ""} unpaired`
     case "agent_enrolled": return `${who} joined with no access`
     case "agent_removed": return `${who} removed`
-    case "rule_set": return `${who}: ${what} set to ${mode[d.mode] ?? d.mode}`
-    case "rule_cleared": return `${who}: ${what} set to Never`
+    case "rule_set": return `${who}: ${what} set to ${mode[d.mode] ?? d.mode}${via}`
+    case "rule_cleared": return `${who}: ${what} ${d.reason === "operation_removed" ? "removed" : "back to not decided"}`
+    case "first_ask_set": return `First-time requests turned ${d.on ? "on" : "off"}`
     case "automatic_ended": return `${who}: Automatic ended for ${what}; now Ask every time`
     default: return e.action.replaceAll("_", " ")
   }
@@ -844,7 +854,7 @@ function pairedAgents() {
       const rule = a.rules.find(x => x.agent === agent.id && x.resource === r.resource && x.operation === op)
       return `<button class="line rule" data-action="rule" data-agent="${agent.id}" data-resource="${escapeText(r.resource)}" data-operation="${escapeText(op)}">
         <span><strong>${escapeText(o.title)}</strong><small>${escapeText(r.title)} · ${escapeText(r.label)}</small></span>
-        <span class="mode ${rule ? rule.mode : "never"}">${escapeText(ruleText(rule))}</span></button>`
+        <span class="mode ${rule ? rule.mode : "undecided"}">${escapeText(ruleText(rule))}</span></button>`
     }).join("")
     return `<article class="panel agent" id="agent-${agent.id}"><span class="eyebrow">${escapeText(gateway?.name ?? "Gateway")}</span>
       <h2>${escapeText(agent.name)}</h2>
@@ -853,7 +863,11 @@ function pairedAgents() {
   }).join("")
   const audit = a.audit.slice(-8).reverse().map(e => `<p class="line"><span><strong>${escapeText(auditText(e))}</strong>
     <small>${stamp(e.at)} · ${escapeText(e.actor)}</small></span></p>`).join("")
-  return `${gatewayCards}${agentCards || (gateways.length ? empty("agents", "No agents yet", "") : "")}${pairing}
+  const firstAsk = gateways.length ? `<article class="panel" id="first-ask"><label class="confirm">
+    <input type="checkbox" data-action="first-ask"${a.firstAsk ? " checked" : ""}>
+    <span><strong>Agents may ask for anything not decided</strong><small>You answer the first request. Never hides it.</small></span>
+    </label></article>` : ""
+  return `${gatewayCards}${firstAsk}${agentCards || (gateways.length ? empty("agents", "No agents yet", "") : "")}${pairing}
     ${audit ? `<details class="panel" id="policy-history"><summary>History ${icon("chevron")}</summary>${audit}</details>` : ""}`
 }
 
@@ -873,7 +887,7 @@ function ruleDialog(agentId, resource, operation) {
   const o = r?.operations[operation]
   if (!agent || !o) return
   const rule = a.rules.find(x => x.agent === agentId && x.resource === resource && x.operation === operation)
-  const mode = rule?.mode ?? "never"
+  const mode = rule?.mode ?? "undecided"
   const lengths = [...new Set([30, 60, 120, 300, 600, 1800, 3600].filter(s => s < o.maxSeconds).concat(o.maxSeconds))]
   const current = rule?.seconds ?? Math.min(120, o.maxSeconds)
   const choice = (value, title, detail) => `<label class="choice"><input type="radio" name="rule-mode" value="${value}"
@@ -883,6 +897,7 @@ function ruleDialog(agentId, resource, operation) {
     <h2 id="dialog-title">${escapeText(agent.name)} · ${escapeText(o.title)}</h2>
     <p>${escapeText(r.title)} · ${escapeText(r.label)}</p>
     <fieldset><legend>Access</legend>
+      ${choice("undecided", "Decide when it asks", "")}
       ${choice("never", "Never", "")}
       ${choice("ask", "Ask every time", "")}
       ${choice("auto", "Automatic", "No approval, until a time you pick.")}
@@ -902,7 +917,7 @@ function ruleDialog(agentId, resource, operation) {
 function ruleFields() {
   const mode = modal.querySelector("[name=rule-mode]:checked")?.value
   const show = (id, on) => { const el = $("#" + id).closest("label"); el.hidden = !on; $("#" + id).required = on && id === "rule-confirm" }
-  show("rule-seconds", mode !== "never")
+  show("rule-seconds", mode === "ask" || mode === "auto")
   show("rule-hours", mode === "auto")
   show("rule-confirm", mode === "auto")
   if (mode !== "auto") $("#rule-confirm").checked = false
@@ -997,6 +1012,8 @@ modal.addEventListener("change", event => {
 
 main.addEventListener("change", event => {
   if (event.target.id === "import-file") return readImport(event.target)
+  if (event.target.dataset.action === "first-ask") return vaultCall("settings/first-ask", { on: event.target.checked },
+    event.target.checked ? "Agents can ask first" : "Agents can't ask first", policyErrors)
   // A different set of operations can need different fields: show their formats.
   if (event.target.closest("#import-select")) {
     captureImport()
@@ -1021,7 +1038,9 @@ async function decide(action, g) {
   const current = ++generation
   modal.close()
   const revoke = action === "revoke"
-  const payload = revoke ? {} : { revision: g.revision, decision: action }
+  const first = g.policy?.mode === "first"
+  const payload = revoke ? {} : { revision: g.revision, decision: action === "never" ? "deny" : action,
+    ...(first && action === "approve" ? { remember: "ask" } : action === "never" ? { remember: "never" } : {}) }
   if (action === "approve") {
     const select = document.getElementById("duration-" + g.id)
     payload.seconds = select ? Number(select.value) : g.requestedSeconds
@@ -1031,7 +1050,7 @@ async function decide(action, g) {
   try {
     await api("grants/" + g.id + (revoke ? "/revoke" : "/decision"), payload)
     if (current === generation) message(revoke ? "Cleanup requested" :
-      roleName(g.asserted.agent) + (action === "approve" ? " approved" : " denied"))
+      roleName(g.asserted.agent) + (action === "approve" ? " approved" : action === "never" ? " set to Never" : " denied"))
   } catch (error) {
     if (current === generation) message(error.message === "409" ? "It changed or expired." : "Not confirmed. Check its state.")
   } finally {
@@ -1186,9 +1205,9 @@ document.addEventListener("submit", event => {
     if (!mode) return
     const { agent, resource, operation, revision } = form.dataset
     const payload = { agent, resource, operation, mode, revision,
-      ...(mode !== "never" ? { seconds: Number($("#rule-seconds").value) } : {}),
+      ...(mode === "ask" || mode === "auto" ? { seconds: Number($("#rule-seconds").value) } : {}),
       ...(mode === "auto" ? { hours: Number($("#rule-hours").value) } : {}) }
-    const done = mode === "never" ? "Set to Never" : mode === "auto" ? "Set to Automatic" : "Set to Ask"
+    const done = { never: "Set to Never", auto: "Set to Automatic", ask: "Set to Ask", undecided: "Decided when it asks" }[mode]
     return vaultCall("rules", payload, done, policyErrors)
   }
   if (form.id === "import-form") return
@@ -1285,7 +1304,7 @@ document.addEventListener("click", event => {
   const grant = data.grants.find(g => g.id === btn.dataset.id)
   if (!grant) return
   if (action === "revoke") confirmRevoke(grant)
-  if (action === "approve" || action === "deny") decide(action, grant)
+  if (action === "approve" || action === "deny" || action === "never") decide(action, grant)
 })
 window.addEventListener("hashchange", () => {
   modal.close()

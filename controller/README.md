@@ -16,7 +16,7 @@ Run `node controller/server.ts` as its own user with the OpenShell CLI configure
 | `PIRLO_RELAY_LISTEN`, `PIRLO_RELAY_PORTS` | Optional relay for pinned devices: the IPv4 address sandboxes reach `host.openshell.internal` at (127.0.0.1 when OpenShell runs sandboxes with host networking) and a port range such as `18800-18819`, one port per pinned item. |
 | `PIRLO_RELAY_CERT`, `PIRLO_RELAY_KEY` | The relay's certificate and key from [`relay-cert.sh`](relay-cert.sh). Add its CA to the gateway's `additional_ca_bundle`. |
 
-A paired gateway calls `GET /v1/access` for what its agent may request (with each operation's inputs and, for listed inputs, the device's options) and `POST /v1/grants` with `operation`, `resource`, `purpose`, `seconds` and `values`. A value in the wrong format is refused with 400, and one not on the device's list with 422.
+A paired gateway calls `GET /v1/access` for what its agent may request (with each operation's inputs and, for listed inputs, the device's options) and `POST /v1/grants` with `operation`, `resource`, `purpose`, `seconds` and `values`. A value in the wrong format is refused with 400, and one not on the device's list with 422. An operation set to Never is refused with 403. One the owner has not decided yet is accepted as a first request while `POST /v1/settings/first-ask` (`{"on": true}`, the default) allows it; a second first request for the same operation while one waits gets 429.
 
 The lab settings below (`PIRLO_SERVICE`, `PIRLO_FRONT_TOKEN`, `PIRLO_STATUS_TOKEN`, a token-mode owner) run the CI labs against the simulated camera in [`services/protect-mock`](../services/protect-mock/operations.yaml).
 
@@ -56,7 +56,7 @@ Start `node controller/server.ts` with `PIRLO_DB`, the selected owner configurat
 | Owner | `GET /v1/grants` | Review stored scope, client assertions, sandbox assignment, revision and deadlines. |
 | Owner | `GET /v1/console` | Read the grants, activity, configured worker roles, operations and server time in one snapshot. The [console](../console/README.md) is served at `/console/`. |
 | Both | `GET /v1/grants/{id}` | Poll the grant. Approval alone never authorizes dispatch. |
-| Owner | `POST /v1/grants/{id}/decision` | Approve for the requested or shorter duration, or deny. The revision must match a pending request. |
+| Owner | `POST /v1/grants/{id}/decision` | Approve for the requested or shorter duration, or deny. The revision must match a pending request. For a first request, `"remember": "ask"` with approve keeps Ask for that operation, and `"remember": "never"` with deny stores Never. |
 | Owner | `POST /v1/grants/{id}/revoke` | Submit `{}` to revoke. |
 | Client | `POST /v1/grants/{id}/release` | Submit `{}` to finish the task. |
 | Owner | `GET /v1/activity` | Read ordered state transitions with timestamp, grant ID, actor, deadline and closure reason, plus `executed` rows with the worker-reported exit status. OpenShell's allow and deny decisions stay out of it. |

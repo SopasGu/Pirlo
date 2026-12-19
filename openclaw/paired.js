@@ -14,12 +14,14 @@ import { setTimeout as sleep } from "node:timers/promises"
 // Tool input never names an agent, a session, a recipient or a decision.
 
 export const descriptions = {
-  pirlo_list_access: "List the services and operations the owner lets you request, each with its mode (ask: the owner "
-    + "decides each time; auto: starts at once), its longest duration, how your code reaches the API, and any inputs: "
-    + "values you supply with the request, such as which camera or device, with the options you may pick from.",
-  pirlo_request_access: "Request one operation from pirlo_list_access, with values for its inputs. The owner sees those "
-    + "values, and the grant opens only the routes they fill. With ask, this waits while the owner decides in "
-    + "Pirlo; with auto it starts at once. Returns the grant's state: active, denied or timed_out.",
+  pirlo_run: "The usual way to use Pirlo for a one-off task: request one operation, wait while the owner decides, run your "
+    + "Python 3.12 code (or MCP arguments) in the grant's OpenShell sandbox, then close the grant. Returns the output, "
+    + "or what to tell the user if it did not run. Read routes, inputs and options from pirlo_list_access first.",
+  pirlo_list_access: "List what you can request through Pirlo: each operation with its mode (ask: the owner approves each "
+    + "time; auto: starts at once; first: never asked before, the owner decides), its longest duration, how your code "
+    + "reaches the API, and any inputs: values you supply, such as which camera or device, with the options to pick from.",
+  pirlo_request_access: "Request one operation and wait while the owner decides. For longer work that needs several "
+    + "runs; for a one-off task use pirlo_run. Returns the grant's state: active, denied or timed_out.",
   pirlo_access_status: "Check one of your grants again, waiting up to 90 seconds for a pending decision.",
   pirlo_execute: "For MCP pass only grantId and arguments using exactly the listed keys and values. Otherwise run your own Python 3.12 code in the grant's OpenShell sandbox while it is active. Read the base URL, "
     + "routes, header and environment variable from pirlo_list_access. The variable holds a placeholder; OpenShell inserts "
@@ -30,6 +32,19 @@ export const descriptions = {
 const grantId = { type: "string", description: "Pirlo grant ID from pirlo_request_access" }
 export const parameters = {
   pirlo_list_access: { properties: {}, required: [] },
+  pirlo_run: {
+    properties: {
+      resource: { type: "string", description: "Resource ID from pirlo_list_access. Optional when only one fits." },
+      operation: { type: "string", description: "Operation ID from pirlo_list_access. Optional when only one fits." },
+      purpose: { type: "string", description: "What you will do with it, shown to the owner (up to 160 characters)" },
+      seconds: { type: "integer", description: "How long you need it, up to the listed maximum" },
+      values: { type: "object", additionalProperties: { type: "string" },
+        description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id." },
+      arguments: { type: "object", description: "MCP arguments from the operation. Never include code." },
+      code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters. Print what you need." },
+    },
+    required: ["purpose"],
+  },
   pirlo_request_access: {
     properties: {
       resource: { type: "string", description: "Resource ID from pirlo_list_access. Optional when only one fits." },
@@ -55,23 +70,50 @@ export const parameters = {
 const pending = ["requested", "approved", "provisioning"]
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 
-// What the agent is told each turn: what Pirlo lets it reach, so it knows to ask Pirlo when the
-// user asks about one of the owner's devices or accounts. Built from Pirlo's answer for this agent.
+// What the agent is told each turn: what Pirlo can reach for it, so it turns to Pirlo when the user
+// asks about one of the owner's services instead of looking for keys or calling the service itself.
+// Everything in it comes from Pirlo's answer for this agent, which comes from the service files.
+export const NOTHING = "Pirlo is paired with this gateway, but the owner has not allowed you anything through it. If the "
+  + "user asks about their own devices or accounts, tell them they can allow it in the Pirlo console under Agents. "
+  + "There is nothing to troubleshoot on this machine."
+const MODES = { ask: "owner approves", auto: "starts at once", first: "first request, owner decides" }
+const clean = (text, max) => String(text ?? "").replace(/[\p{C}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max)
+
 export function brief(cells) {
-  const clean = (text, max) => String(text ?? "").replace(/[\p{C}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max)
-  if (!cells.length)
-    return "Pirlo is paired with this gateway, but the owner has not allowed you anything through it yet. If the user "
-      + "asks about their own devices or accounts, tell them they can allow it in the Pirlo console under Agents."
-  const lines = cells.slice(0, 40).map(c => {
+  if (!cells.length) return NOTHING
+  const services = new Map()
+  for (const c of cells) {
+    const key = c.resource
+    if (!services.has(key)) services.set(key, { name: clean(c.service, 60), about: clean(c.about, 160).replace(/[.\s]+$/, ""), ops: [] })
     const asks = (c.inputs ?? []).map(i => clean(i.title, 40).toLowerCase()).filter(Boolean)
-    const minutes = Math.max(1, Math.round((Number(c.seconds) || 60) / 60))
-    return `- ${clean(c.service, 60)}: ${clean(c.title, 80)} (${c.mode === "auto" ? "starts at once" : "the owner approves each time"}`
-      + `, up to ${minutes} min${asks.length ? "; you name the " + asks.join(" and ") : ""})`
-  })
-  return ["Pirlo holds the owner's keys for these services and is the only way you can reach them. You never see a key.",
+    services.get(key).ops.push(`${clean(c.title, 60)} (${MODES[c.mode] ?? "owner approves"}${asks.length ? "; you name the " + asks.join(" and ") : ""})`)
+  }
+  // Past a size that stays cheap every turn, name the services only; the details are one call away.
+  const many = services.size > 12 || cells.length > 40
+  const lines = [...services.values()].slice(0, 40).map(s => many ? `- ${s.name}${s.about ? ": " + s.about : ""}`
+    : `- ${s.name}${s.about ? ": " + s.about : ""}. ${s.ops.join("; ")}`)
+  return ["Pirlo holds the owner's keys for these services. It is the only way you can reach them: do not look for keys, "
+      + "log in, or call these services directly.",
     ...lines,
-    "When the user asks about one of these, use Pirlo: pirlo_list_access for the details and options, pirlo_request_access "
-      + "with a short purpose, pirlo_execute while the grant is active, then pirlo_release_access."].join("\n")
+    "When the user asks about one of these, use Pirlo. For a one-off task call pirlo_run with the operation, a short purpose "
+      + "and your code; it waits for the owner's approval, runs and closes. pirlo_list_access has each operation's routes, "
+      + "inputs and options."].join("\n")
+}
+
+// What to tell the user when Pirlo did not give access, by HTTP status or grant state. Each says what
+// happened and what to do next, so the agent does not go looking for the cause on its own machine.
+export const NEXT = {
+  403: "The owner has not allowed this. Tell the user; they can change it in Pirlo under Agents. Do not retry.",
+  409: "Pirlo cannot use this key right now: it changed, its certificate changed, or the grant ended. Tell the user to "
+    + "check the Vault in Pirlo, or request again if the grant ended.",
+  429: "A first request for this is already waiting for the owner. Tell the user to answer it in Pirlo.",
+  denied: "The owner denied this request. Tell the user; do not ask for the same thing again unless they say so.",
+  timed_out: "The owner did not answer in time. Tell the user the request expired; they can approve the next one in Pirlo.",
+  closed: "The grant closed before it was used. Request again if the user still needs it.",
+  requested: "The owner has not answered yet. Tell the user it is waiting for them in Pirlo; check again with pirlo_access_status.",
+  approved: "Approved and still starting. Check again with pirlo_access_status.",
+  provisioning: "Approved and still starting. Check again with pirlo_access_status.",
+  unreachable: "Pirlo did not answer. Tell the user Pirlo is unreachable from this gateway; there is nothing to fix here.",
 }
 
 // The configured agent ids, from the host's own helper when it is available.
@@ -112,7 +154,7 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
       method: data ? "POST" : "GET", redirect: "error", headers, body: data && JSON.stringify(data),
       signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
     })
-    if (!response.ok) throw new Error("Pirlo rejected request: " + response.status)
+    if (!response.ok) throw Object.assign(new Error("Pirlo rejected request: " + response.status), { status: response.status })
     return response.json()
   }
 
@@ -212,7 +254,7 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
         const keys = Object.keys(input ?? {})
         if (keys.some(k => !Object.hasOwn(properties, k)) || required.some(k => !(k in input))
             || ("grantId" in input && !UUID.test(input.grantId))
-            || (toolName === "pirlo_execute" && ("code" in input) === ("arguments" in input))
+            || (["pirlo_execute", "pirlo_run"].includes(toolName) && ("code" in input) === ("arguments" in input))
             || ("code" in input && (typeof input.code !== "string" || input.code.length > 8192))
             || ("purpose" in input && (typeof input.purpose !== "string" || !input.purpose.trim() || input.purpose.length > 160))
             || ("seconds" in input && !Number.isInteger(input.seconds))
@@ -230,51 +272,74 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
           return grant
         }
 
-        let details
-        if (toolName === "pirlo_list_access") {
-          const cells = await call("access", as)
-          details = { access: cells.map(c => ({ resource: c.resource, service: c.service, operation: c.operation,
-            title: c.title, description: c.description, mode: c.mode, maxSeconds: c.seconds,
-            ...(c.expires ? { automaticUntil: new Date(c.expires).toISOString() } : {}),
-            ...(c.mcp ? { mcp: c.mcp } : {}), baseUrl: c.baseUrl, header: c.header, credentialVariable: c.credentialVariable, routes: c.routes,
-            ...(c.inputs ? { inputs: c.inputs } : {}) })) }
-          if (!cells.length) details.note = "The owner has not allowed you anything yet."
-        } else if (toolName === "pirlo_request_access") {
-          const cells = (await call("access", as)).filter(c =>
-            (!input.resource || c.resource === input.resource) && (!input.operation || c.operation === input.operation))
+        // Request one operation and wait while the owner decides. Returns the grant and its cell, or the
+        // details to hand back when Pirlo did not take the request.
+        async function obtain() {
+          const all = await call("access", as)
+          const cells = all.filter(c => (!input.resource || c.resource === input.resource)
+            && (!input.operation || c.operation === input.operation))
+          if (cells.length !== 1) return { details: cells.length
+            ? { error: "Several operations fit: name resource and operation.",
+              fits: cells.map(c => ({ resource: c.resource, operation: c.operation, service: c.service, title: c.title })) }
+            : { error: "Nothing you may request fits.", next: all.length ? "Pick one of the operations in pirlo_list_access." : NOTHING } }
+          const [cell] = cells
           let grant
-          if (cells.length !== 1) {
-            details = { error: cells.length ? "Several operations fit: name resource and operation."
-              : "Nothing you may request fits. Call pirlo_list_access." }
-          } else {
-            const [cell] = cells
-            const seconds = Math.min(input.seconds ?? 120, cell.seconds)
-            try {
-              grant = await call("grants", { ...as, callId, data: { resource: cell.resource, operation: cell.operation,
-                purpose: input.purpose, seconds, ...(input.values ? { values: input.values } : {}) } })
-            } catch (error) {
-              // Values Pirlo refused: a missing or unknown input, a bad format, or one not on the device's list.
-              if (!/: (400|422)$/.test(error.message)) throw error
-              details = { error: error.message.endsWith("422")
-                ? "A value is not on the device's list. Use an option id from pirlo_list_access; the owner can refresh the list with Check in Pirlo."
-                : "Pirlo refused the request. Check the operation's inputs in pirlo_list_access: names, required ones and formats." }
+          try {
+            grant = await call("grants", { ...as, callId, data: { resource: cell.resource, operation: cell.operation,
+              purpose: input.purpose, seconds: Math.min(input.seconds ?? 120, cell.seconds), ...(input.values ? { values: input.values } : {}) } })
+          } catch (error) {
+            if (error.status === 422) return { details: { error: "A value is not on the device's list.",
+              next: "Use an option id from pirlo_list_access. If the one the user means is missing, tell them to tap Check on that key in Pirlo to refresh the list." } }
+            if (error.status === 400) return { details: { error: "Pirlo refused the request's inputs.",
+              next: "Check the operation's inputs in pirlo_list_access: names, required ones and formats." } }
+            throw error
+          }
+          await notify(ctx, grant, cell)
+          // The owner has two minutes to decide; activation can take another minute.
+          return { grant: await settle(grant, 190), cell }
+        }
+        const outcome = grant => ({ grantId: grant.id, state: grant.state, deadline: grant.deadline,
+          ...(grant.state === "active" ? {} : { next: NEXT[grant.state] ?? NEXT.closed }) })
+
+        let details
+        try {
+          if (toolName === "pirlo_list_access") {
+            const cells = await call("access", as)
+            details = { access: cells.map(c => ({ resource: c.resource, service: c.service, ...(c.about ? { about: c.about } : {}),
+              operation: c.operation, title: c.title, description: c.description, mode: c.mode, maxSeconds: c.seconds,
+              ...(c.expires ? { automaticUntil: new Date(c.expires).toISOString() } : {}),
+              ...(c.mcp ? { mcp: c.mcp } : {}), baseUrl: c.baseUrl, header: c.header, credentialVariable: c.credentialVariable, routes: c.routes,
+              ...(c.inputs ? { inputs: c.inputs } : {}) })) }
+            if (!cells.length) details.next = NOTHING
+          } else if (toolName === "pirlo_request_access" || toolName === "pirlo_run") {
+            const got = await obtain()
+            if (got.details) details = got.details
+            else if (toolName === "pirlo_request_access" || got.grant.state !== "active")
+              details = { ...outcome(got.grant), resource: got.cell.resource, operation: got.cell.operation }
+            else {
+              // One-off: run once, then always close the grant, whatever the run did.
+              try {
+                const ran = await call("grants/" + got.grant.id + "/execute", { ...as, timeout: 90_000,
+                  data: "arguments" in input ? { arguments: input.arguments } : { code: input.code } })
+                details = { grantId: got.grant.id, ...ran, state: "done" }
+              } finally {
+                await call("grants/" + got.grant.id + "/release", { ...as, data: {} }).catch(() => {})
+              }
             }
+          } else if (toolName === "pirlo_execute") {
+            details = await call("grants/" + input.grantId + "/execute", { ...as, data: "arguments" in input ? { arguments: input.arguments } : { code: input.code }, timeout: 90_000 })
+          } else {
+            const grant = toolName === "pirlo_release_access"
+              ? await call("grants/" + input.grantId + "/release", { ...as, data: {} })
+              : await settle(await call("grants/" + input.grantId, as), 90)
+            details = toolName === "pirlo_release_access" ? { grantId: grant.id, state: grant.state, deadline: grant.deadline } : outcome(grant)
           }
-          if (cells.length === 1 && grant) {
-            const [cell] = cells
-            await notify(ctx, grant, cell)
-            // The owner has two minutes to decide; activation can take another minute.
-            grant = await settle(grant, 190)
-            details = { grantId: grant.id, state: grant.state, deadline: grant.deadline, resource: cell.resource,
-              operation: cell.operation }
-          }
-        } else if (toolName === "pirlo_execute") {
-          details = await call("grants/" + input.grantId + "/execute", { ...as, data: "arguments" in input ? { arguments: input.arguments } : { code: input.code }, timeout: 90_000 })
-        } else {
-          const grant = toolName === "pirlo_release_access"
-            ? await call("grants/" + input.grantId + "/release", { ...as, data: {} })
-            : await settle(await call("grants/" + input.grantId, as), 90)
-          details = { grantId: grant.id, state: grant.state, deadline: grant.deadline }
+        } catch (error) {
+          // Pirlo answered with a refusal: say what it means and what to do, instead of an exception the
+          // agent would try to debug. Failures to reach Pirlo at all are said plainly too.
+          if (error.status) details = { error: "Pirlo refused this call (" + error.status + ").", next: NEXT[error.status] ?? NEXT.closed }
+          else if (["TypeError", "TimeoutError"].includes(error.name) && token) details = { error: "Pirlo did not answer.", next: NEXT.unreachable }
+          else throw error
         }
         return { content: [{ type: "text", text: JSON.stringify(details) }], details }
       },

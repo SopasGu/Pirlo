@@ -18,7 +18,7 @@ export interface Grant {
   runtimeId?: string
   reason?: string
   // Paired mode: the enrolled agent that asked, and whether its rule asked the owner or issued it automatically.
-  policy?: { agent: string, mode: "ask" | "auto" }
+  policy?: { agent: string, mode: "ask" | "auto" | "first" }
   // What the device calls the request's values when Pirlo checked them, for display only.
   names?: Record<string, string>
 }

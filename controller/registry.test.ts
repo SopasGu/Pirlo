@@ -78,6 +78,8 @@ function reset() {
 test("the native catalog lists Protect and Network, and adding one needs the revision the owner saw", async () => {
   reset()
   const { registry, controller, agent } = fixture()
+  // These checks are about rules; first-time asks have their own test.
+  controller.agents!.setFirstAsk({ on: false })
   assert.equal(controller.vault, undefined, "a fixed lab service has no Vault")
   const view = registry.view()
   assert.deepEqual(view.natives.map(n => [n.entry, n.id, n.state, n.profile.id]),
@@ -106,6 +108,8 @@ test("the native catalog lists Protect and Network, and adding one needs the rev
 test("an import registers only the exact revision the owner confirmed, with no rule for any agent", async () => {
   reset()
   const { registry, controller, agent } = fixture()
+  // These checks are about rules; first-time asks have their own test.
+  controller.agents!.setFirstAsk({ on: false })
   const preview = registry.preview({ spec: description }) as { counts: { importable: number } }
   assert.equal(preview.counts.importable, 3)
   assert.deepEqual(registry.preview({ spec: "swagger: '2.0'\npaths: {}\n" }), { refused: "swagger2" })

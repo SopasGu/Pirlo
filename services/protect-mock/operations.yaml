@@ -3,6 +3,7 @@
 # Pirlo rejects unknown fields and any value that looks like a credential.
 service:
   title: Home Protect (simulated)
+  description: "A simulated camera system for tests: camera status and snapshots."
   profile: pirlo-protect          # OpenShell provider profile, see profile.yaml
   provider: camera                # OpenShell provider holding the key
   credential:

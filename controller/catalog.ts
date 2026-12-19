@@ -40,6 +40,8 @@ export class ServiceDef {
 
   get title() { return this.spec.title }
 
+  get description() { return this.spec.description }
+
   get inputs() { return this.spec.inputs }
 
   // Routes as the agent sees them before asking: setup fields filled, per-request inputs still {named}.

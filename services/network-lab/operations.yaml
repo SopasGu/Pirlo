@@ -2,6 +2,7 @@
 # services/network; the destination is the mock on the OpenShell host.
 service:
   title: Home Network (simulated, Vault)
+  description: "A simulated network controller for tests: its sites and the clients connected to them."
   profile: pirlo-network          # OpenShell provider profile, see profile.yaml
   provider: network               # OpenShell provider holding the key
   credential:

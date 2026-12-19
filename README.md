@@ -25,7 +25,7 @@ Pirlo is a general credential broker built on OpenShell. Any HTTP API that can b
 | **Vault item** | One key for one service at one destination. OpenShell holds it encrypted; Pirlo refers to it by name and never reads it. |
 | **Operation** | A named action, such as *View cameras*, mapped to an exact set of HTTP methods and paths. |
 | **Input** | A value the agent supplies with each request, such as a camera or device ID. It fills one path segment, checked against a strict format and, when the device has one, its own list. |
-| **Rule** | The owner's choice for one agent × Vault item × operation: Never, Ask or Automatic, with a longest duration. |
+| **Rule** | The owner's choice for one agent × Vault item × operation: Never, Ask or Automatic, with a longest duration. Until the owner chooses, the agent may ask once and the owner's answer becomes the rule (see [Agent experience](docs/agent-experience.md)). |
 | **Grant** | One approved request: one agent, one operation, its input values, one sandbox, an absolute deadline. Revoking it leaves other grants on the same key intact. |
 | **Client** | An agent runtime paired with Pirlo, such as an OpenClaw gateway. Each has its own token; it speaks only for its own agents. |
 
@@ -38,6 +38,7 @@ The [provider profile](services/protect/profile.yaml) tells OpenShell which cred
 ```yaml
 service:
   title: UniFi Network
+  description: "The owner's UniFi Network controller: its devices, their ports and connected clients."
   profile: pirlo-network
   provider: network
   credential: { variable: NETWORK_API_KEY, header: X-API-Key }
@@ -70,6 +71,7 @@ operations:
       - POST /proxy/network/integration/v1/sites/{site}/devices/{device}/actions
 ```
 
+- **The description** is the one sentence every paired agent reads each turn to know when this service is the one to use (10 to 200 characters). Say what it reaches, in the user's words ("cameras", "devices", "issues"), not how to call it: the operations, inputs and routes already say that. It is the only service text agents see before they ask, so keep it plain and true for any owner.
 - **Setup fields** are chosen once by the owner, from the device's own list when it has one. They are part of the Vault item.
 - **Inputs** are chosen per request by the agent. A route that uses an optional input is opened only when the request names it; an operation whose every route uses an input requires it. With `choices`, Pirlo reads the device's list with the item's key on each **Check**, and refuses a value that is not on it.
 - **Routes are exact.** Every segment is literal or one whole placeholder; no wildcards, encodings, empty or dot segments. The path the owner approves is the path OpenShell matches.
