@@ -430,7 +430,7 @@ export class Vault {
       try {
         await this.check(undefined, id)
         const reply = await this.runtime.choices!(binding, name, { method: "GET", path }, field.choices!,
-          this.stepper(id, [], `Reading the ${field.title.toLowerCase()} list`))
+          this.stepper(id, [], `Reading the ${service.title} ${field.title.toLowerCase()} list`))
         picked = { field: fieldName, at: this.now(), result: reply.result, options: options(field, reply.options) }
       } catch (error) {
         const message = error instanceof Error ? error.message : ""
@@ -505,14 +505,16 @@ export class Vault {
       ? [{ key, route: { method: "GET", path: fill(input.choices.route.path, item.fields) }, pick: input.choices }] : [])
   }
 
-  // Record a step for the owner to watch. Lists are named by their input's title.
-  private stepper(id: string, lists: ListRead[], request: string) {
-    const inputs = this.adapter(this.get(id).service).spec.inputs
+  // Record a step for the owner to watch, in OpenShell's and the service's own names.
+  private stepper(id: string, lists: ListRead[], request?: string) {
+    const service = this.adapter(this.get(id).service)
     const order = ["start", "attach", "wait", "request", ...lists.map(l => `list:${l.key}`), "remove"]
+    const list = (title = "device") => `Reading the ${service.title} ${title.toLowerCase()} list`
     return (step: Step) => {
-      const text = step === "start" ? "Starting a sandbox" : step === "attach" ? "Attaching the key"
-        : step === "wait" ? "Waiting for OpenShell" : step === "request" ? request : step === "remove" ? "Removing the sandbox"
-        : `Reading the ${(inputs[step.slice(5)]?.title ?? "device").toLowerCase()} list`
+      const text = step === "start" ? "Starting an OpenShell sandbox" : step === "attach" ? "Attaching the key as an OpenShell provider"
+        : step === "wait" ? "Waiting for OpenShell to bind the key"
+        : step === "request" ? request ?? `Testing the key with ${service.title}` : step === "remove" ? "Removing the OpenShell sandbox"
+        : list(service.spec.inputs[step.slice(5)]?.title)
       this.steps.set(id, { text, n: order.indexOf(step) + 1, of: order.length })
     }
   }
@@ -529,7 +531,7 @@ export class Vault {
   private async checkAndList(id: string, pending: string[]) {
     const binding = this.binding(id)
     const lists = this.listReads(id)
-    const step = this.stepper(id, lists, "Testing the key")
+    const step = this.stepper(id, lists)
     if (this.runtime.check) {
       const reply = await this.runtime.check(binding, pending[0], lists, step)
       pending.pop()
