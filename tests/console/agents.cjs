@@ -42,12 +42,21 @@ async function run() {
     const token = paired.data.token
     assert.equal((await gatewayCall(token, "agents", { body: { agents: ["front", "patrol"] } })).status, 200)
 
-    // The new agents appear with nothing allowed.
+    // The new agents appear with nothing decided. With first requests off they may request nothing; with them
+    // on, each undecided operation is offered as a first request. The switch is on the same page.
     const front = page.locator("article.agent").filter({ has: page.locator("h2", { hasText: /^front$/ }) })
     await front.waitFor()
     const cell = front.locator("button.rule").first()
-    await cell.locator(".mode", { hasText: "Never" }).waitFor()
+    const firstAsk = page.locator("#first-ask input[data-action=first-ask]")
+    if (await firstAsk.isChecked()) await firstAsk.click()
+    await cell.locator(".mode", { hasText: "Not decided · can't ask" }).waitFor()
     assert.deepEqual((await gatewayCall(token, "access", { agent: "front" })).data, [])
+    await firstAsk.click()
+    await cell.locator(".mode", { hasText: "Asks the first time" }).waitFor()
+    const offered = (await gatewayCall(token, "access", { agent: "front" })).data
+    assert.ok(offered.length && offered.every(c => c.mode === "first"), JSON.stringify(offered))
+    await firstAsk.click()
+    await cell.locator(".mode", { hasText: "Not decided · can't ask" }).waitFor()
 
     // Automatic needs an explicit confirmation before it saves.
     await cell.click()
