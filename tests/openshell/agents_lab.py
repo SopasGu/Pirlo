@@ -248,7 +248,7 @@ def run(work, server, key, front):
         assert [tested(i) for i in items] == ["ok"] * 4
         print("Four Vault items on three adapters, each with its own OpenShell provider, tested through injection")
 
-        # Pairing: one code, used once. New agents get nothing.
+        # Pairing: one code, used once. New agents may only make first requests; with those off, they get nothing.
         code = call("pairings", {})["code"]
         token = call("pair", dict(code=code, name="lab-gateway"), token=None)["token"]
         call("pair", dict(code=code, name="again"), token=None, expected=403)
@@ -257,6 +257,9 @@ def run(work, server, key, front):
         view = call("agents")
         enrolled = {a["name"]: a["id"] for a in view["agents"]}
         A, B = secrets.token_hex(32), secrets.token_hex(32)
+        offered = call("access", token=token, headers=gw.headers("front", A))
+        assert offered and {c["mode"] for c in offered} == {"first"}, offered
+        call("settings/first-ask", dict(on=False))
         assert call("access", token=token, headers=gw.headers("front", A)) == []
         gw.request("front", A, north_item["id"], "front", expected=403)
         call("grants", dict(resource=north_item["id"], operation="front", purpose="x", seconds=60, agent="patrol"),
