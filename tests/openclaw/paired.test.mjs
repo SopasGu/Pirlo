@@ -237,3 +237,19 @@ test("pirlo_run requests, runs once and always closes; refusals say what to tell
     assert.ok(!denied.calls.some(c => c.url.endsWith("/execute")), "nothing runs without a grant")
   } finally { await denied.close() }
 })
+
+test("a grant says which routes stay closed because the request named no value for them", async () => {
+  const view = { ...cell, operation: "view", title: "View cameras", routes: [{ method: "GET", path: "/cameras" },
+    { method: "GET", path: "/cameras/{camera}/snapshot" }], inputs: [{ name: "camera", title: "Camera", required: false }] }
+  const fake = await pirlo({ access: [view], states: ["active", "active"] })
+  try {
+    const h = host(fake)
+    await h.start()
+    const bare = await h.tool("pirlo_request_access").execute("call-1", { purpose: "Snapshot" })
+    assert.deepEqual(bare.details.notOpened, ["GET /cameras/{camera}/snapshot"])
+    assert.match(bare.details.next, /named no camera.*request again with values/)
+    const named = await h.tool("pirlo_request_access").execute("call-2", { purpose: "Snapshot", values: { camera: "a".repeat(24) } })
+    assert.equal(named.details.state, "active")
+    assert.equal(named.details.notOpened, undefined)
+  } finally { await fake.close() }
+})

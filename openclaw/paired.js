@@ -39,7 +39,8 @@ export const parameters = {
       purpose: { type: "string", description: "What you will do with it, shown to the owner (up to 160 characters)" },
       seconds: { type: "integer", description: "How long you need it, up to the listed maximum" },
       values: { type: "object", additionalProperties: { type: "string" },
-        description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id." },
+        description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id. "
+          + "A route that uses an input, such as one camera's snapshot, opens only when you name its value here." },
       arguments: { type: "object", description: "MCP arguments from the operation. Never include code." },
       code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters. Print what you need." },
     },
@@ -52,7 +53,8 @@ export const parameters = {
       purpose: { type: "string", description: "What you will do with it, shown to the owner (up to 160 characters)" },
       seconds: { type: "integer", description: "How long you need it, up to the listed maximum" },
       values: { type: "object", additionalProperties: { type: "string" },
-        description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id." },
+        description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id. "
+          + "A route that uses an input, such as one camera's snapshot, opens only when you name its value here." },
     },
     required: ["purpose"],
   },
@@ -312,6 +314,16 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
         }
         const outcome = grant => ({ grantId: grant.id, state: grant.state, deadline: grant.deadline,
           ...(grant.state === "active" ? {} : { next: NEXT[grant.state] ?? NEXT.closed }) })
+        // Routes that use an input this request did not name stay closed, such as one camera's snapshot when no
+        // camera was named. Say so with the grant, so the agent asks again with the value instead of guessing why.
+        const unopened = cell => {
+          const named = Object.keys(input.values ?? {})
+          const missing = (cell.inputs ?? []).map(i => i.name).filter(k => !named.includes(k))
+          const closed = (cell.routes ?? []).filter(r => missing.some(k => r.path.includes(`{${k}}`)))
+          return closed.length ? { notOpened: closed.map(r => r.method + " " + r.path),
+            next: `These routes stay closed because the request named no ${missing.filter(k => closed.some(r => r.path.includes(`{${k}}`))).join(" or ")}. `
+              + "To use them, release this grant and request again with values set to an option id from pirlo_list_access." } : {}
+        }
 
         let details
         try {
@@ -327,13 +339,14 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
             const got = await obtain()
             if (got.details) details = got.details
             else if (toolName === "pirlo_request_access" || got.grant.state !== "active")
-              details = { ...outcome(got.grant), resource: got.cell.resource, operation: got.cell.operation }
+              details = { ...outcome(got.grant), resource: got.cell.resource, operation: got.cell.operation,
+                ...(got.grant.state === "active" ? unopened(got.cell) : {}) }
             else {
               // One-off: run once, then always close the grant, whatever the run did.
               try {
                 const ran = await call("grants/" + got.grant.id + "/execute", { ...as, timeout: 90_000,
                   data: "arguments" in input ? { arguments: input.arguments } : { code: input.code } })
-                details = { grantId: got.grant.id, ...ran, state: "done" }
+                details = { grantId: got.grant.id, ...ran, state: "done", ...unopened(got.cell) }
               } finally {
                 await call("grants/" + got.grant.id + "/release", { ...as, data: {} }).catch(() => {})
               }
