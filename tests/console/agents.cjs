@@ -98,7 +98,8 @@ async function run() {
     await page.locator("#confirm").click()
     await front.waitFor({ state: "detached" })
     assert.equal((await gatewayCall(token, "access", { agent: "front" })).status, 401)
-    // The history says who and what, even for agents that are gone.
+    // The history says who and what, even for agents that are gone. It starts collapsed.
+    await page.locator("#policy-history > summary").click()
     await page.getByText("Gateway home-gateway unpaired").first().waitFor()
     await page.getByText("front removed").first().waitFor()
     await page.getByText(/^front: .+ set to Automatic$/).first().waitFor()
