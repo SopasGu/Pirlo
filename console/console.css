@@ -224,4 +224,6 @@ dialog form .choice input, dialog form .confirm input { display: inline-block; w
 .waiting::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 10px; border-radius: 50%;
   border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .9s linear infinite; vertical-align: -1px }
 @keyframes spin { to { transform: rotate(1turn) } }
+.waiting small { display: block; margin: 4px 0 0 26px; color: var(--muted); font-size: 13px }
+.item .waiting { padding: 10px 0 0 }
 .link { display: block; width: 100%; min-height: 44px; margin-top: 10px; color: var(--accent); font-weight: 600; font-size: 15px }

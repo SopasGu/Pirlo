@@ -161,3 +161,33 @@ test("rules for operations a service file no longer has are cleared at startup, 
   assert.deepEqual(agents.rules().map(r => r.operation), ["view"])
   assert.ok(agents.history().some(e => e.action === "rule_cleared" && e.detail?.operation === "clients"))
 })
+
+test("a check runs the key check and every list in one sandbox and names each step", async () => {
+  const store = new Store(":memory:")
+  const runtime = new Lab()
+  const seen: string[] = []
+  const names = new Set<string>()
+  Object.assign(runtime, {
+    async check(_b: Binding, name: string, lists: { key: string, route: { path: string } }[], step: (s: string) => void) {
+      names.add(name)
+      const found: Record<string, unknown> = {}
+      for (const s of ["start", "attach", "wait", "request"]) step(s)
+      for (const l of lists) { step(`list:${l.key}`); found[l.key] = (await runtime.choices(_b, name, l.route)).options }
+      step("remove")
+      return { result: "ok", lists: found }
+    },
+  })
+  const c = new Controller(store, runtime, () => 1000, true)
+  const vault = c.vault!
+  const network = await vault.add({ service: "network", host: "192.168.1.1", port: 443, fields: { site: SITE }, key: KEYS.network })
+  const record = vault.steps.set.bind(vault.steps)
+  vault.steps.set = (id, s) => { seen.push(`${s.n}/${s.of} ${s.text}`); return record(id, s) }
+  vault.test(network.id, {})
+  await vault.job
+  assert.equal(names.size, 1)
+  assert.deepEqual(seen, ["1/6 Starting a sandbox", "2/6 Attaching the key", "3/6 Waiting for OpenShell", "4/6 Testing the key",
+    "5/6 Reading the device list", "6/6 Removing the sandbox"])
+  const item = vault.view().items.find((i: { id: string }) => i.id === network.id)!
+  assert.equal(item.step, null)
+  assert.deepEqual(item.lists!.device.options, [{ id: DEVICE, label: "Office switch" }])
+})

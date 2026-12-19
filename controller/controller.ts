@@ -23,10 +23,16 @@ export interface Runtime {
   credential?(provider: string): Promise<ProviderRecord | undefined>
   storeCredential?(provider: string, key: string, update: boolean, profile: string, variable: string): Promise<void>
   deleteCredential?(provider: string): Promise<void>
-  probe?(binding: Binding, name: string): Promise<string>
+  probe?(binding: Binding, name: string, step?: (step: Step) => void): Promise<string>
   // One read of a pick list: an outcome like probe's, and [value, name] pairs when it worked.
-  choices?(binding: Binding, name: string, route: Route, pick: Choices): Promise<{ result: string, options?: unknown }>
+  choices?(binding: Binding, name: string, route: Route, pick: Choices, step?: (step: Step) => void): Promise<{ result: string, options?: unknown }>
+  // The key check and then every list in one sandbox. Without it, each read gets a sandbox of its own.
+  check?(binding: Binding, name: string, lists: ListRead[], step?: (step: Step) => void): Promise<{ result: string, lists: Record<string, unknown> }>
 }
+
+// What a check sandbox is doing, for the owner to watch.
+export type Step = "start" | "attach" | "wait" | "request" | "remove" | `list:${string}`
+export interface ListRead { key: string, route: Route, pick: Choices }
 
 export function fields(data: unknown, names: string[]): asserts data is Record<string, unknown> {
   if (!data || typeof data !== "object" || Array.isArray(data)

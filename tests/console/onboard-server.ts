@@ -8,7 +8,7 @@ import http from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Binding } from "../../controller/catalog.ts"
-import type { Runtime } from "../../controller/controller.ts"
+import type { ListRead, Runtime, Step } from "../../controller/controller.ts"
 
 const work = mkdtempSync(join(tmpdir(), "pirlo-onboard-"))
 process.on("exit", () => rmSync(work, { recursive: true, force: true }))
@@ -56,6 +56,20 @@ class Stand implements Runtime {
   async probe(binding: Binding) {
     await pause(1200)
     return this.works(binding) ? "ok" : "key_rejected"
+  }
+  // Like the real runtime: one sandbox for the key check and the lists, reporting each step.
+  async check(binding: Binding, _name: string, lists: ListRead[], step: (step: Step) => void = () => {}) {
+    for (const s of ["start", "attach", "wait", "request"] as const) { step(s); await pause(600) }
+    const found: Record<string, unknown> = {}
+    const result = this.works(binding) ? "ok" : "key_rejected"
+    for (const l of result === "ok" ? lists : []) {
+      step(`list:${l.key}`)
+      await pause(600)
+      found[l.key] = l.route.path.endsWith("/devices") ? DEVICES : CAMERAS
+    }
+    step("remove")
+    await pause(300)
+    return { result, lists: found }
   }
   async choices(binding: Binding, _name: string, route: { path: string }) {
     await pause(1500)

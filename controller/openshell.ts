@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { isDeepStrictEqual, promisify } from "node:util"
 import { serviceById, unbound, type Binding, type Policy, type Scope } from "./catalog.ts"
-import type { Runtime } from "./controller.ts"
+import type { ListRead, Runtime, Step } from "./controller.ts"
 import type { Grant } from "./store.ts"
 import type { Choices, Route } from "./service.ts"
 
@@ -209,16 +209,18 @@ export class OpenShell implements Runtime {
     await cli("provider", "delete", provider)
   }
 
-  // One fixed read with the item's key in a throwaway sandbox, allowed exactly one route.
-  private async once(binding: Binding, name: string, route: Route, run: (scope: Scope) => Promise<string>) {
+  // Fixed reads with the item's key in a throwaway sandbox, allowed exactly these routes.
+  private async once(binding: Binding, name: string, routes: Route[], run: (scope: Scope) => Promise<string>,
+                     step: (step: Step) => void = () => {}) {
     const service = serviceById(binding.service)
     const spec = service.spec
-    const scope = { policy: service.endpointPolicy([route], binding), provider: binding.provider, image: spec.image,
+    const scope = { policy: service.endpointPolicy(routes, binding), provider: binding.provider, image: spec.image,
       binary: spec.binary, variable: spec.variable, profile: spec.profile } as Scope
     try {
-      await this.provision({ sandbox: name, scope } as Grant, () => {})
+      await this.provision({ sandbox: name, scope } as Grant, () => {}, step)
       return await run(scope)
     } finally {
+      step("remove")
       try {
         await this.remove(name, scope)
       } catch {
@@ -233,33 +235,63 @@ export class OpenShell implements Runtime {
       killSignal: "SIGKILL", maxBuffer: limit }, (_error, out) => resolve(String(out ?? ""))))
   }
 
-  async probe(binding: Binding, name: string) {
+  // The adapter's test request, inside a sandbox that is already bound.
+  private async request(binding: Binding, name: string, scope: Scope) {
     const service = serviceById(binding.service)
     const spec = service.spec
     const test = spec.vault!.test
-    return this.once(binding, name, test, async scope => {
-      const rules = Object.values(service.operations).flatMap(op => op.mcp ? [op.mcp] : [])
-      if (rules.length) {
-        const program = mcpProgram({ host: binding.host, port: binding.port, path: test.path, header: spec.header,
-          variable: spec.variable }, rules)
-        const check = await exec(name, scope, program)
-        return check.exit === 0 && check.output.trim() === "verified" ? "ok" : "setup_failed"
-      }
-      const stdout = await this.output(name, spec.binary, probeProgram, [binding.host, String(binding.port), test.method,
-        test.path, spec.header, spec.variable], 1 << 16)
-      const line = stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-PROBE ")) ?? ""
-      return probeResult(line, spec.vault!.expect)
-    })
+    const rules = Object.values(service.operations).flatMap(op => op.mcp ? [op.mcp] : [])
+    if (rules.length) {
+      const program = mcpProgram({ host: binding.host, port: binding.port, path: test.path, header: spec.header,
+        variable: spec.variable }, rules)
+      const check = await exec(name, scope, program)
+      return check.exit === 0 && check.output.trim() === "verified" ? "ok" : "setup_failed"
+    }
+    const stdout = await this.output(name, spec.binary, probeProgram, [binding.host, String(binding.port), test.method,
+      test.path, spec.header, spec.variable], 1 << 16)
+    const line = stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-PROBE ")) ?? ""
+    return probeResult(line, spec.vault!.expect)
   }
 
-  async choices(binding: Binding, name: string, route: Route, pick: Choices) {
+  // One list read, inside a sandbox that is already bound.
+  private async list(binding: Binding, name: string, route: Route, pick: Choices) {
     const spec = serviceById(binding.service).spec
-    const line = await this.once(binding, name, route, async () => {
-      const stdout = await this.output(name, spec.binary, choicesProgram, [binding.host, String(binding.port), route.path,
-        spec.header, spec.variable, pick.list, pick.id, pick.label], 1 << 20)
-      return stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-CHOICES ")) ?? ""
-    })
-    return choicesResult(line)
+    const stdout = await this.output(name, spec.binary, choicesProgram, [binding.host, String(binding.port), route.path,
+      spec.header, spec.variable, pick.list, pick.id, pick.label], 1 << 20)
+    return choicesResult(stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-CHOICES ")) ?? "")
+  }
+
+  async probe(binding: Binding, name: string, step?: (step: Step) => void) {
+    return (await this.check(binding, name, [], step)).result
+  }
+
+  async choices(binding: Binding, name: string, route: Route, pick: Choices, step?: (step: Step) => void) {
+    let reply: ReturnType<typeof choicesResult> = { result: "setup_failed" }
+    await this.once(binding, name, [route], async () => {
+      step?.("request")
+      reply = await this.list(binding, name, route, pick)
+      return reply.result
+    }, step)
+    return reply
+  }
+
+  // One sandbox allowed the test route and every list route: the key check first, then each list.
+  async check(binding: Binding, name: string, lists: ListRead[], step: (step: Step) => void = () => {}) {
+    const test = serviceById(binding.service).spec.vault!.test
+    const found: Record<string, unknown> = {}
+    const result = await this.once(binding, name, [test, ...lists.map(l => l.route)], async scope => {
+      step("request")
+      const tested = await this.request(binding, name, scope)
+      if (tested !== "ok") return tested
+      for (const l of lists) {
+        step(`list:${l.key}`)
+        const reply = await this.list(binding, name, l.route, l.pick)
+        if (reply.result !== "ok") return reply.result
+        found[l.key] = reply.options
+      }
+      return "ok"
+    }, step)
+    return { result, lists: found }
   }
 
   async execute(grant: Grant, code: string) {
@@ -270,9 +302,10 @@ export class OpenShell implements Runtime {
     return new Map((await sandboxes()).map(box => [box.name, box.id]))
   }
 
-  async provision(grant: Grant, check: () => void) {
+  async provision(grant: Grant, check: () => void, step: (step: Step) => void = () => {}) {
     const name = grant.sandbox
     const box = grant.scope
+    step("start")
     // Only a trusted idle process runs before the grant is verified.
     await withPolicy(unbound(grant.scope.policy), path =>
       cli("sandbox", "create", "--name", name, "--from", box.image, "--policy", path,
@@ -281,10 +314,12 @@ export class OpenShell implements Runtime {
     const id = (await this.inventory()).get(name)
     if (!id || await hasReference(name, box)) throw new Error("Unexpected baseline")
     check()
+    step("attach")
     await cli("sandbox", "provider", "attach", name, box.provider)
     if (await hasReference(name, box)) throw new Error("Reference available before binding")
     check()
     await apply(name, grant.scope.policy)
+    step("wait")
     for (let attempt = 0; attempt < 30; attempt++) {
       check()
       if (await hasReference(name, box)) return id

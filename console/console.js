@@ -301,6 +301,14 @@ const actions = { adding: "Adding", added: "Added", rotated: "New key", removed:
 const adapterOf = service => data.vault.adapters.find(a => a.service === service)
 const grouped = hex => hex.slice(0, 16).toUpperCase().match(/.{4}/g).join(" ")
 
+// A check sandbox's current step, in words, while it runs.
+function progress(item, fallback) {
+  const s = item?.step
+  if (!s || typeof s.text !== "string" || !Number.isInteger(s.n) || !Number.isInteger(s.of))
+    return `<p class="waiting">${escapeText(fallback)}</p>`
+  return `<p class="waiting" role="status">${escapeText(s.text)}…<small>Step ${s.n} of ${s.of}</small></p>`
+}
+
 function itemState(item) {
   if (item.pinFailed) return ["warn", "Certificate changed"]
   if (item.mismatch) return ["warn", "Blocked"]
@@ -325,6 +333,7 @@ function vaultItem(v, item) {
     <span class="state ${tone}">${escapeText(state)}</span></div>
     ${item.mismatch ? `<p class="warn">OpenShell changed. Replace the key or remove it.</p>` : ""}
     ${item.busy === "cleanup" ? `<p class="warn">Removing a check sandbox…</p>` : ""}
+    ${["test", "choices"].includes(item.busy) ? progress(item, "Checking…") : ""}
     <div class="actions">${fix}<button class="secondary" data-action="vault-test" data-item="${item.id}">Check</button>
     <button class="secondary" data-action="vault-rotate" data-item="${item.id}">New key</button>
     <button class="danger" data-action="vault-remove" data-item="${item.id}">Remove</button></div></article>`
@@ -514,7 +523,7 @@ function wizard(v) {
       const p = item.picked?.field === w.field && item.busy !== "choices" && item.picked.at > (w.before ?? 0) ? item.picked : undefined
       const failed = p && p.result !== "ok"
       body = `${head(escapeText(f.title))}${error}
-        ${!p ? wait("Reading the list with your key…") : failed ? `<p class="warn">${escapeText(outcomes[p.result] ?? "Check failed")}</p>`
+        ${!p ? progress(item, "Reading the list with your key…") : failed ? `<p class="warn">${escapeText(outcomes[p.result] ?? "Check failed")}</p>`
           : p.options.map(o => row("wiz-pick", `data-value="${escapeText(o.id)}"`, o.label)).join("") || "<p>The list is empty.</p>"}
         <div class="actions">${cancel}${failed ? `<button type="button" class="secondary" data-action="vault-rotate" data-item="${item.id}">New key</button>
           <button type="button" class="primary" data-action="wiz-retry">Retry</button>` : ""}</div>`
@@ -523,7 +532,7 @@ function wizard(v) {
   if (w.step === "test" && item) {
     const failed = !item.busy && item.test && item.test.result !== "ok" && w.tested === item.revision
     body = `${head("Checking the key")}${error}
-      ${failed ? `<p class="warn">${escapeText(outcomes[item.test.result] ?? "Check failed")}</p>` : wait("Checking…")}
+      ${failed ? `<p class="warn">${escapeText(outcomes[item.test.result] ?? "Check failed")}</p>` : progress(item, "Checking…")}
       <div class="actions">${cancel}${failed ? `<button type="button" class="secondary" data-action="vault-rotate" data-item="${item.id}">New key</button>
         <button type="button" class="primary" data-action="wiz-retest">Retry</button>` : ""}</div>`
   }
@@ -1294,5 +1303,6 @@ if (preview || serve) {
 } else lock()
 setInterval(tick,1000)
 setInterval(() => { if (!document.hidden && !busy && data) sync() },5000)
-setInterval(() => { if (!document.hidden && !busy && data && ["drop", "pick", "test"].includes(wiz?.step)) sync() },1500)
+setInterval(() => { if (!document.hidden && !busy && data && (["drop", "pick", "test"].includes(wiz?.step)
+  || data.vault?.items.some(i => ["test", "choices"].includes(i.busy)))) sync() },1500)
 document.addEventListener("visibilitychange", () => { if (!document.hidden && data) sync(true) })

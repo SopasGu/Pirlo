@@ -109,6 +109,9 @@ async function run() {
     assert.equal(await phone.locator(".wizard .warn").count(), 0, "no stale error after a new key")
     await capture("site")
     await phone.getByRole("button", { name: "Default" }).tap()
+    // The check says what its sandbox is doing, step by step.
+    await phone.locator(".wizard .waiting small").filter({ hasText: /^Step \d of 6$/ }).first().waitFor()
+    await capture("check-step")
     await phone.getByText("Who can ask for it?").waitFor()
     await tap("Done")
     await phone.locator(".item").filter({ hasText: "Default · 192.168.1.1" }).filter({ hasText: "Working" }).waitFor()

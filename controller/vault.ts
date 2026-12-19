@@ -3,7 +3,7 @@ import { isIPv4 } from "node:net"
 import { digest, services, type Binding, type ServiceDef } from "./catalog.ts"
 import { fieldValue, fill, type FieldSpec } from "./service.ts"
 import { Failure, type Grant, type Store, type VaultItem } from "./store.ts"
-import type { Runtime } from "./controller.ts"
+import type { ListRead, Runtime, Step } from "./controller.ts"
 import { RELAY_HOST, type Relay } from "./relay.ts"
 
 // What OpenShell reports about a provider. Never a value: OpenShell returns key names only.
@@ -77,6 +77,8 @@ export class Vault {
   job?: Promise<void>
   relay?: Relay
   picked = new Map<string, Picked>()
+  // What each item's check sandbox is doing now, in words, with its place in the sequence.
+  steps = new Map<string, { text: string, n: number, of: number }>()
   draft?: Draft
 
   // Closes every live grant on an item once OpenShell no longer matches it, or it is removed.
@@ -129,7 +131,7 @@ export class Vault {
           inputs: s.spec.inputs }
       }),
       items: this.items().map(item => ({ ...this.public(item), busy: this.busy.get(item.id) ?? null,
-        missing: this.missing(item), picked: this.picked.get(item.id) ?? null })),
+        step: this.busy.has(item.id) ? this.steps.get(item.id) ?? null : null, missing: this.missing(item), picked: this.picked.get(item.id) ?? null })),
       adding: this.adapters.filter(s => this.busy.has("add:" + s.id)).map(s => s.id),
       relay: !!this.relay, drop: draft ?? null,
       events: this.store.vaultHistory(),
@@ -427,7 +429,8 @@ export class Vault {
       let picked: Picked = { field: fieldName, at: this.now(), result: "setup_failed", options: [] }
       try {
         await this.check(undefined, id)
-        const reply = await this.runtime.choices!(binding, name, { method: "GET", path }, field.choices!)
+        const reply = await this.runtime.choices!(binding, name, { method: "GET", path }, field.choices!,
+          this.stepper(id, [], `Reading the ${field.title.toLowerCase()} list`))
         picked = { field: fieldName, at: this.now(), result: reply.result, options: options(field, reply.options) }
       } catch (error) {
         const message = error instanceof Error ? error.message : ""
@@ -440,6 +443,7 @@ export class Vault {
         if (current && picked.result === "ok")
           this.store.vault(id, { ...current, test: { at: this.now(), result: "ok" } }, this.now(), "tested", "ok")
       } catch {}
+      this.steps.delete(id)
       if (picked.result === "cleanup_unconfirmed") {
         this.leftovers.set(id, new Set([...this.leftovers.get(id) ?? [], name]))
         this.busy.set(id, "cleanup")
@@ -494,23 +498,57 @@ export class Vault {
     return this.items().find(i => i.id === id)?.lists?.[input]?.options.find(o => o.id === value)?.label
   }
 
-  // Read the device's list for every per-request input that has one. Called after a working test.
-  private async readLists(id: string, names: string[]) {
+  // The lists per-request values are checked against: one route per input that has a list.
+  private listReads(id: string): ListRead[] {
     const item = this.get(id)
-    const service = this.adapter(item.service)
-    const lists: NonNullable<VaultItem["lists"]> = {}
-    for (const [key, input] of Object.entries(service.spec.inputs)) {
-      if (!input.choices) continue
-      const name = "pirlo-" + digest(randomUUID()).slice(0, 13)
-      names.push(name)
-      const reply = await this.runtime.choices!(this.binding(id), name, { method: "GET",
-        path: fill(input.choices.route.path, item.fields) }, input.choices)
-      names.pop()
-      if (reply.result !== "ok") return reply.result
-      lists[key] = { at: this.now(), options: options(input, reply.options) }
+    return Object.entries(this.adapter(item.service).spec.inputs).flatMap(([key, input]) => input.choices
+      ? [{ key, route: { method: "GET", path: fill(input.choices.route.path, item.fields) }, pick: input.choices }] : [])
+  }
+
+  // Record a step for the owner to watch. Lists are named by their input's title.
+  private stepper(id: string, lists: ListRead[], request: string) {
+    const inputs = this.adapter(this.get(id).service).spec.inputs
+    const order = ["start", "attach", "wait", "request", ...lists.map(l => `list:${l.key}`), "remove"]
+    return (step: Step) => {
+      const text = step === "start" ? "Starting a sandbox" : step === "attach" ? "Attaching the key"
+        : step === "wait" ? "Waiting for OpenShell" : step === "request" ? request : step === "remove" ? "Removing the sandbox"
+        : `Reading the ${(inputs[step.slice(5)]?.title ?? "device").toLowerCase()} list`
+      this.steps.set(id, { text, n: order.indexOf(step) + 1, of: order.length })
     }
+  }
+
+  private saveLists(id: string, lists: ListRead[], raw: Record<string, unknown>) {
+    const inputs = this.adapter(this.get(id).service).spec.inputs
+    const saved: NonNullable<VaultItem["lists"]> = {}
+    for (const l of lists) saved[l.key] = { at: this.now(), options: options(inputs[l.key], raw[l.key]) }
     const current = this.items().find(i => i.id === id)
-    if (current && Object.keys(lists).length) this.store.vault(id, { ...current, lists, updated: this.now() }, this.now(), "lists_read", "ok")
+    if (current && lists.length) this.store.vault(id, { ...current, lists: saved, updated: this.now() }, this.now(), "lists_read", "ok")
+  }
+
+  // The key check, then every list. One sandbox when the runtime offers it, otherwise one per read.
+  private async checkAndList(id: string, pending: string[]) {
+    const binding = this.binding(id)
+    const lists = this.listReads(id)
+    const step = this.stepper(id, lists, "Testing the key")
+    if (this.runtime.check) {
+      const reply = await this.runtime.check(binding, pending[0], lists, step)
+      pending.pop()
+      if (reply.result === "ok") this.saveLists(id, lists, reply.lists)
+      return reply.result
+    }
+    const result = await this.runtime.probe!(binding, pending[0], step)
+    pending.pop()
+    if (result !== "ok") return result
+    const raw: Record<string, unknown> = {}
+    for (const l of lists) {
+      const name = "pirlo-" + digest(randomUUID()).slice(0, 13)
+      pending.push(name)
+      const reply = await this.runtime.choices!(binding, name, l.route, l.pick, s => step(s === "request" ? `list:${l.key}` : s))
+      pending.pop()
+      if (reply.result !== "ok") return reply.result
+      raw[l.key] = reply.options
+    }
+    this.saveLists(id, lists, raw)
     return "ok"
   }
 
@@ -527,9 +565,7 @@ export class Vault {
       try {
         try {
           await this.check(undefined, id)
-          result = await this.runtime.probe!(this.binding(id), name)
-          pending.pop()
-          if (result === "ok") result = await this.readLists(id, pending)
+          result = await this.checkAndList(id, pending)
         } catch (error) {
           const message = error instanceof Error ? error.message : ""
           result = ["Credential changed", "Credential unavailable"].includes(message) ? "changed_outside_pirlo"
@@ -541,6 +577,7 @@ export class Vault {
       } catch {
         // A failed history write must not crash the controller. The busy state still clears below.
       } finally {
+        this.steps.delete(id)
         if (result === "cleanup_unconfirmed") {
           this.leftovers.set(id, new Set([...this.leftovers.get(id) ?? [], ...pending]))
           this.busy.set(id, "cleanup")
