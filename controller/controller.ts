@@ -6,11 +6,12 @@ import { Vault, type ProviderRecord } from "./vault.ts"
 import { Agents, type Agent } from "./agents.ts"
 import type { Relay } from "./relay.ts"
 import type { Choices, Route } from "./service.ts"
+import { fileSummary, type RunFile } from "./files.ts"
 
 // Worker code limit in UTF-16 code units (JavaScript string length), matching the plugin.
 export const CODE_LIMIT = 8192
 
-export interface Execution { exit: number | null, output: string, truncated: boolean }
+export interface Execution { exit: number | null, output: string, truncated: boolean, files?: RunFile[] }
 
 export interface Runtime {
   inventory(): Promise<Map<string, string>>
@@ -278,7 +279,9 @@ export class Controller {
         throw new Failure(400)
       code = data.code
     }
-    if (grant.state !== "active" || this.executing.has(id)) throw new Failure(409)
+    if (grant.state !== "active") throw new Failure(409)
+    // One run at a time per grant: a second while one runs is told to wait, not that the grant ended.
+    if (this.executing.has(id)) throw new Failure(423)
     this.executing.add(id)
     try {
       if (!this.permits(this.store.get(id))) {
@@ -298,7 +301,7 @@ export class Controller {
       if (this.status(id).state !== "active") throw new Failure(409)
       const result = await this.runtime.execute(grant, code)
       // Record every run, including one whose output is withheld because the grant closed.
-      this.store.executed(id, this.now(), "exit " + result.exit)
+      this.store.executed(id, this.now(), "exit " + result.exit + fileSummary(result.files ?? []))
       if (this.status(id).state !== "active") throw new Failure(409)
       return result
     } finally {

@@ -127,7 +127,9 @@ function tool(ctx, name, notify) {
         details = { operation: role, description, routes, baseUrl: service.url, header: service.header,
           credentialVariable: service.reference }
       } else if (name === "pirlo_execute") {
-        details = await call(path + "/execute", { code: input.code }, 90_000)
+        // Lab mode lists a run's files without saving them; paired mode saves them in the workspace.
+        const { files, ...ran } = await call(path + "/execute", { code: input.code }, 90_000)
+        details = { ...ran, ...(files?.length ? { files: files.map(({ name, type, size }) => ({ name, type, size })) } : {}) }
       } else {
         let grant
         if (name === "pirlo_request_access") {

@@ -118,7 +118,7 @@ export class ServiceDef {
       profile: this.spec.profile, header: this.spec.header, variable: this.spec.variable, provider: binding.provider,
       ...(binding.item ? { credential: { item: binding.item, revision: binding.revision! } } : {}),
       output: op.mcp ? "Pirlo calls the approved MCP tool. Only text results return to the agent." : "The agent's own Python code runs in this sandbox. It sees a placeholder, not the key. "
-        + "Up to 4,000 characters of output return to the agent.",
+        + "Up to 4,000 characters of output and up to 5 files (3 MB in all) that the code saves return to the agent.",
       expiry: "Controller timer. Access may continue during an outage.",
     }
   }

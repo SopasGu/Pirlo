@@ -1,10 +1,10 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
-import { mkdtempSync, readFileSync, statSync } from "node:fs"
+import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { agentIds, brief, paired, sessionAgent } from "../../openclaw/paired.js"
+import { agentIds, brief, paired, saveFiles, sessionAgent } from "../../openclaw/paired.js"
 
 const TOKEN = "c".repeat(64)
 const GRANT = "00000000-0000-4000-8000-0000000000aa"
@@ -14,7 +14,7 @@ const cell = { resource: "service:camera", service: "Camera", operation: "front"
   credentialVariable: "PROTECT_API_KEY", routes: [{ method: "GET", path: "/snapshot" }] }
 
 // A fake Pirlo that records each call with its identity headers.
-async function pirlo({ access = [cell], states = [] } = {}) {
+async function pirlo({ access = [cell], states = [], ran } = {}) {
   const calls = []
   const server = createServer(async (req, res) => {
     const chunks = []
@@ -28,6 +28,11 @@ async function pirlo({ access = [cell], states = [] } = {}) {
     if (req.url === "/v1/agents") return res.end("[]")
     if (req.url === "/v1/access") return res.end(JSON.stringify(access))
     if (req.url === "/v1/sessions/end") return res.end('{"ended":true}')
+    if (ran && req.url.endsWith("/execute")) {
+      const next = ran.shift()
+      if (next.status) { res.statusCode = next.status; return res.end("{}") }
+      return res.end(JSON.stringify(next))
+    }
     const state = req.method === "POST" && req.url === "/v1/grants" ? "requested" : states.shift() ?? "active"
     res.end(JSON.stringify({ id: GRANT, state, deadline: 5, requestedSeconds: 120 }))
   })
@@ -252,4 +257,34 @@ test("a grant says which routes stay closed because the request named no value f
     assert.equal(named.details.state, "active")
     assert.equal(named.details.notOpened, undefined)
   } finally { await fake.close() }
+})
+
+test("a run's files are saved in the agent's workspace, and cut-off text and a busy grant say what to do", async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7])
+  const fake = await pirlo({ ran: [
+    { exit: 0, output: "start [cut] end", truncated: true, files: [{ name: "snap.png", type: "image/png", size: 10, data: png.toString("base64") }] },
+    { status: 423 },
+  ] })
+  const workspace = mkdtempSync(join(tmpdir(), "pirlo-ws-"))
+  try {
+    const h = host(fake)
+    await h.start()
+    const ctx = { ...front, workspaceDir: workspace }
+    const result = await h.tool("pirlo_execute", ctx).execute("call-1", { grantId: GRANT, code: "print(1)" })
+    const [file] = result.details.files
+    assert.ok(file.path.startsWith(realpathSync(workspace) + "/pirlo-files/"))
+    assert.deepEqual(readFileSync(file.path), png)
+    assert.equal(file.type, "image/png")
+    assert.equal(statSync(file.path).mode & 0o777, 0o600)
+    assert.match(result.details.filesNext, /MEDIA:<path>/)
+    assert.match(result.details.outputNext, /save longer data as a file in PIRLO_OUT/)
+    // The file's bytes never reach the model's context.
+    assert.ok(!result.content[0].text.includes(png.toString("base64")))
+    const busy = await h.tool("pirlo_execute", ctx).execute("call-2", { grantId: GRANT, code: "print(2)" })
+    assert.match(busy.details.next, /one run at a time/)
+  } finally { await fake.close() }
+  // Without a workspace the files are listed, not written anywhere.
+  const listed = saveFiles([{ name: "a.txt", type: "text/plain", size: 1, data: "YQ==" }], undefined, GRANT)
+  assert.deepEqual(listed.files, [{ name: "a.txt", type: "text/plain", size: 1 }])
+  assert.throws(() => saveFiles([{ name: "../x", type: "text/plain", size: 1, data: "YQ==" }], workspace, GRANT), /Invalid file name/)
 })

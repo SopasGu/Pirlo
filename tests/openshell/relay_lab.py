@@ -228,14 +228,18 @@ def run(work):
             f"for path in ('/proxy/protect/integration/v1/cameras', '/proxy/protect/integration/v1/cameras/{CAMERAS[1]['id']}/snapshot'):",
             "    c.request('GET', path, headers={'X-API-Key': os.environ['PROTECT_API_KEY']})",
             "    r = c.getresponse()",
-            "    print(r.status, len(r.read()))",
+            "    body = r.read()",
+            "    print(r.status, len(body))",
+            "    if r.status == 200: open(os.path.join(os.environ['PIRLO_OUT'], 'cameras.json'), 'wb').write(body)",
         ])
         result = call(f"grants/{g['id']}/execute", dict(code=program), token=token, headers=agent)
         statuses = [int(line.split()[0]) for line in result["output"].split("\n") if line.strip()]
         assert statuses == [200, 403], result
+        # A file the code saved comes back with the run, typed by its bytes.
+        assert [(f["name"], f["type"]) for f in result.get("files", [])] == [("cameras.json", "text/plain")], result
         assert device.ledger == [("/proxy/protect/integration/v1/cameras", True)], device.ledger
         call(f"grants/{g['id']}/release", {}, token=token, headers=agent)
-        print("Agent grant: its code saw a placeholder; the camera list reached the console with the key, another camera's snapshot was refused")
+        print("Agent grant: its code saw a placeholder; the camera list reached the console with the key and came back as a file, another camera's snapshot was refused")
 
         # The console's certificate changes: the relay refuses before any byte reaches it.
         device.shutdown()

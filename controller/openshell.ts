@@ -10,6 +10,7 @@ import { serviceById, unbound, type Binding, type Policy, type Scope } from "./c
 import type { ListRead, Runtime, Step } from "./controller.ts"
 import type { Grant } from "./store.ts"
 import type { Choices, Route } from "./service.ts"
+import { clip, runFiles } from "./files.ts"
 
 const execute = promisify(execFile)
 const runner = readFileSync(new URL("./runner.py", import.meta.url), "utf8")
@@ -102,14 +103,17 @@ const marker = "PIRLO-RESULT "
 async function exec(name: string, box: Box, code: string) {
   const args = ["sandbox", "exec", "-n", name, "--no-login-shell", "--", box.binary, "-I", "-c", runner, code, box.variable]
   const stdout = await new Promise<string>(resolve => execFile("openshell", args, {
-    env: openshellEnv(), timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 1 << 20,
+    // Room for the files a run returns: up to 3 MB, base64-encoded, plus the text.
+    env: openshellEnv(), timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 8 << 20,
   }, (_error, out) => resolve(String(out ?? ""))))
   // The worker can write to stdout directly. Even the exit status saved in activity is self-reported.
   const line = stdout.split("\n").reverse().find(line => line.trimStart().startsWith(marker))
   try {
     const result = JSON.parse(line!.trimStart().slice(marker.length))
-    if (Number.isInteger(result.exit) && typeof result.output === "string" && typeof result.truncated === "boolean")
-      return { exit: result.exit as number, output: result.output.slice(-4000), truncated: result.truncated }
+    if (Number.isInteger(result.exit) && typeof result.output === "string" && typeof result.truncated === "boolean") {
+      const files = runFiles(result.files)
+      return { exit: result.exit as number, output: clip(result.output), truncated: result.truncated, ...(files.length ? { files } : {}) }
+    }
   } catch {}
   return { exit: null, output: "No result: the code timed out, exited abruptly or the sandbox was unreachable.",
     truncated: false }

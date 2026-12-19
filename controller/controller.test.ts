@@ -136,7 +136,8 @@ test("dispatch requires the exact active session and revalidates the runtime", a
   await assert.rejects(c.execute(g.id, "openclaw/front/session-b", run), rejected(404))
   await assert.rejects(c.execute(g.id, "openclaw/status/session-a", run), rejected(404))
   const first = c.execute(g.id, client, run)
-  await assert.rejects(c.execute(g.id, client, run), rejected(409))
+  // A second run while one is running is told to wait (423), not that the grant ended (409).
+  await assert.rejects(c.execute(g.id, client, run), rejected(423))
   assert.deepEqual(await first, { exit: 0, output: "ok", truncated: false })
   assert.deepEqual(runtime.code, [run.code])
   runtime.drift.add(g.sandbox)
@@ -240,4 +241,20 @@ test("two restarts reconcile interrupted, changed, missing and orphan resources 
   assert.equal(store.get(interrupted.id).reason, "interrupted")
   for (const g of [mismatch, replaced, missing]) assert.equal(store.get(g.id).reason, "verification_failed")
   assert.deepEqual([...runtime.live.keys()], [valid.sandbox, "unmanaged"])
+})
+
+test("a run's files come back to the agent and only their count and size are recorded", async () => {
+  const { c, runtime, store } = fixture()
+  const client = "openclaw/front/session-a"
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(2000)])
+  runtime.execute = async () => ({ exit: 0, output: "saved", truncated: false,
+    files: [{ name: "door.png", type: "image/png", size: png.length, data: png.toString("base64") }] })
+  const g = c.request(request, client)
+  c.decide(g.id, { decision: "approve", revision: g.revision })
+  await c.idle()
+  const result = await c.execute(g.id, client, run)
+  assert.equal(result.files![0].name, "door.png")
+  const executed = store.history().filter(evt => evt.state === "executed")
+  assert.deepEqual(executed.map(evt => evt.reason), ["exit 0 · 1 file, 2 KB"])
+  assert.ok(!JSON.stringify(store.history()).includes(png.toString("base64").slice(0, 40)))
 })

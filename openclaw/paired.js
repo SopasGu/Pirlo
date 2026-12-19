@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { createHmac } from "node:crypto"
-import { readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { join, sep } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
 // Paired mode. The owner pairs this OpenClaw gateway with a code from the Pirlo console; the
@@ -16,7 +16,8 @@ import { setTimeout as sleep } from "node:timers/promises"
 export const descriptions = {
   pirlo_run: "The usual way to use Pirlo for a one-off task: request one operation, wait while the owner decides, run your "
     + "Python 3.12 code (or MCP arguments) in the grant's OpenShell sandbox, then close the grant. Returns the output, "
-    + "or what to tell the user if it did not run. Read routes, inputs and options from pirlo_list_access first.",
+    + "or what to tell the user if it did not run. Read routes, inputs and options from pirlo_list_access first. "
+    + "To return a file, such as an image or a report, save it in the folder named by the PIRLO_OUT environment variable: up to 5 files, 3 MB in all. They come back as paths in your workspace that you can send to the user.",
   pirlo_list_access: "List what you can request through Pirlo: each operation with its mode (ask: the owner approves each "
     + "time; auto: starts at once; first: never asked before, the owner decides), its longest duration, how your code "
     + "reaches the API, and any inputs: values you supply, such as which camera or device, with the options to pick from.",
@@ -26,7 +27,7 @@ export const descriptions = {
   pirlo_execute: "For MCP pass only grantId and arguments using exactly the listed keys and values. Otherwise run your own Python 3.12 code in the grant's OpenShell sandbox while it is active. Read the base URL, "
     + "routes, header and environment variable from pirlo_list_access. The variable holds a placeholder; OpenShell inserts "
     + "the real key only on the routes listed, and other routes return 403. Print what you need: up to 4,000 characters "
-    + "of output come back.",
+    + "of output come back. " + "To return a file, such as an image or a report, save it in the folder named by the PIRLO_OUT environment variable: up to 5 files, 3 MB in all. They come back as paths in your workspace that you can send to the user.",
   pirlo_release_access: "Close one of your grants as soon as you are done with it.",
 }
 const grantId = { type: "string", description: "Pirlo grant ID from pirlo_request_access" }
@@ -120,6 +121,7 @@ export const NEXT = {
   403: "The owner has not allowed this. Tell the user; they can change it in Pirlo under Agents. Do not retry.",
   409: "Pirlo cannot use this key right now: it changed, its certificate changed, or the grant ended. Tell the user to "
     + "check the Vault in Pirlo, or request again if the grant ended.",
+  423: "This grant is already running code: one run at a time. Wait for that result, then run again with the same grant.",
   429: "A first request for this is already waiting for the owner. Tell the user to answer it in Pirlo.",
   denied: "The owner denied this request. Tell the user; do not ask for the same thing again unless they say so.",
   timed_out: "The owner did not answer in time. Tell the user the request expired; they can approve the next one in Pirlo.",
@@ -128,6 +130,34 @@ export const NEXT = {
   approved: "Approved and still starting. Check again with pirlo_access_status.",
   provisioning: "Approved and still starting. Check again with pirlo_access_status.",
   unreachable: "Pirlo did not answer. Tell the user Pirlo is unreachable from this gateway; there is nothing to fix here.",
+}
+
+// A run's files, saved where the agent can send them: a new folder per run inside its workspace, which
+// OpenClaw allows as a media source. Names were checked by Pirlo; they are checked again here.
+export function saveFiles(files, workspaceDir, grantId, now = Date.now()) {
+  if (!files?.length) return {}
+  const listed = files.map(({ name, type, size }) => ({ name, type, size }))
+  if (!workspaceDir) return { files: listed, next: "Pirlo returned files, but this agent has no workspace to save them in." }
+  const root = realpathSync(workspaceDir)
+  const folder = join(root, "pirlo-files", `${new Date(now).toISOString().replace(/[:.]/g, "-")}-${String(grantId).slice(0, 8)}`)
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  if (!realpathSync(folder).startsWith(root + sep)) throw new Error("Pirlo file folder is outside the workspace")
+  const saved = files.map(({ name, type, size, data }) => {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(name)) throw new Error("Invalid file name from Pirlo")
+    const path = join(folder, name)
+    writeFileSync(path, Buffer.from(data, "base64"), { flag: "wx", mode: 0o600 })
+    return { path, type, size }
+  })
+  return { files: saved, filesNext: "To show a file to the user, attach it by its path, for example a line MEDIA:<path> in your reply." }
+}
+
+// What came back from a run, ready for the agent: files saved, a hint when the text was cut.
+function ranResult(ran, workspaceDir, grantId) {
+  const { files, ...rest } = ran
+  const saved = saveFiles(files, workspaceDir, grantId)
+  return { ...rest, ...saved,
+    ...(ran.truncated ? { outputNext: "The output was cut to 4,000 characters, start and end kept. Print less, or save "
+      + "longer data as a file in PIRLO_OUT." } : {}) }
 }
 
 // The configured agent ids, from the host's own helper when it is available.
@@ -346,13 +376,14 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
               try {
                 const ran = await call("grants/" + got.grant.id + "/execute", { ...as, timeout: 90_000,
                   data: "arguments" in input ? { arguments: input.arguments } : { code: input.code } })
-                details = { grantId: got.grant.id, ...ran, state: "done", ...unopened(got.cell) }
+                details = { grantId: got.grant.id, ...ranResult(ran, ctx.workspaceDir, got.grant.id), state: "done", ...unopened(got.cell) }
               } finally {
                 await call("grants/" + got.grant.id + "/release", { ...as, data: {} }).catch(() => {})
               }
             }
           } else if (toolName === "pirlo_execute") {
-            details = await call("grants/" + input.grantId + "/execute", { ...as, data: "arguments" in input ? { arguments: input.arguments } : { code: input.code }, timeout: 90_000 })
+            details = ranResult(await call("grants/" + input.grantId + "/execute", { ...as, data: "arguments" in input ? { arguments: input.arguments } : { code: input.code }, timeout: 90_000 }),
+              ctx.workspaceDir, input.grantId)
           } else {
             const grant = toolName === "pirlo_release_access"
               ? await call("grants/" + input.grantId + "/release", { ...as, data: {} })
