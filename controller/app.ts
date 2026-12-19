@@ -12,11 +12,12 @@ import { privateIPv4 } from "./vault.ts"
 import { tailnetAddress } from "./listen.ts"
 import { EXECUTE_BODY_LIMIT, readJson as body } from "./http.ts"
 import { Registry } from "./registry.ts"
+import { Push, type Post } from "./push.ts"
 
 import type { Runtime } from "./controller.ts"
 
 // What the server needs from the LAN, so a test can stand in for real consoles.
-export interface Seams { discover: typeof lanDiscover, inspect: typeof lanInspect }
+export interface Seams { discover: typeof lanDiscover, inspect: typeof lanInspect, post?: Post }
 
 // The whole controller process: configuration from `env`, sandboxes and keys through `runtime`.
 export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Seams = { discover: lanDiscover, inspect: lanInspect }) {
@@ -45,6 +46,17 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
   const registry = new Registry(store, Date.now, legacy).load()
   const controller = new Controller(store, runtime, Date.now, paired, relaySettings && new Relay(relaySettings))
   registry.attach(controller)
+  // Alerts to the owner's devices when a request waits. The contact goes to the push services in
+  // each signed request, as they require; it should not identify the owner.
+  const contact = env.PIRLO_PUSH_CONTACT ?? "https://github.com/SopasGu/Pirlo"
+  if (!/^(mailto:[^\s@]+@[^\s@]+|https:\/\/[^\s]+)$/.test(contact)) throw new Error("Invalid PIRLO_PUSH_CONTACT")
+  const push = new Push(store, Date.now, seams.post, contact)
+  controller.requested = g => {
+    const agent = g.asserted.agent ?? "An agent"
+    const first = g.policy?.mode === "first" ? "First request: " : ""
+    void push.send({ title: `${agent} is asking`, body: `${first}${g.scope.title} · ${g.scope.service}`,
+      url: "/console/#grant/" + g.id, tag: g.id })
+  }
   const hash = (s: string) => createHash("sha256").update(s).digest()
   const credentials = { owner: owner && hash("Bearer " + owner), client: hash("Bearer " + client) }
   const workers = new Map<Operation, Buffer>()
@@ -215,6 +227,19 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
       if (action === "trust") return controller.vault.trust(item, data)
       if (action === "choices") return controller.vault.choices(item, data)
       return controller.vault.test(item, data)
+    }
+    // The owner's devices for alerts. Only the owner can see or change them.
+    const alerts = /^\/v1\/push(?:\/(subscribe|unsubscribe|test))?$/.exec(url)
+    if (alerts) {
+      if (!isOwner) throw new Failure(403)
+      if (req.method === "GET" && !alerts[1]) return push.view()
+      if (req.method !== "POST" || !alerts[1]) throw new Failure(405)
+      const data = await body(req)
+      if (alerts[1] === "subscribe") return push.subscribe(data)
+      if (alerts[1] === "unsubscribe") return push.unsubscribe(data)
+      fields(data, [])
+      return { sent: (await push.send({ title: "Pirlo", body: "Alerts work on this device.", url: "/console/", tag: "test" }, 60))
+        .filter(s => s >= 200 && s < 300).length }
     }
     const owned = /^\/v1\/(pairings|rules|rules\/starter|agents|settings\/first-ask|gateways\/([0-9a-f-]{36})\/revoke|agents\/([0-9a-f-]{36})\/remove)$/.exec(url)
     if (owned) {

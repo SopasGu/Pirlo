@@ -189,6 +189,9 @@ dialog .actions { margin-top: 22px }
 .request .first { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px }
 .request .first p { margin: 0; color: var(--muted); font-size: 14px }
 .request .first .never { flex: none; min-height: 44px; padding: 0 2px; color: var(--danger); font-weight: 600; font-size: 14px; background: none }
+#alerts > strong { display: block; font-size: 16px }
+#alerts > small { display: block; margin-top: 4px; color: var(--muted); font-size: 14px }
+#alerts .actions { margin-top: 14px }
 #first-ask .confirm { display: flex; gap: 12px; align-items: flex-start }
 #first-ask small { display: block; color: var(--muted); font-size: 13px; margin-top: 2px }
 .agent .actions, .panel .actions { margin-top: 14px }

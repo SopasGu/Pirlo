@@ -14,9 +14,12 @@ Run `node controller/server.ts` as its own user with the OpenShell CLI configure
 | `PIRLO_OWNER_SOCKET`, `PIRLO_OWNER_LOGIN`, `PIRLO_OWNER_ORIGIN` | The owner console behind Tailscale Serve. See [Owner identity](#owner-identity). |
 | `PIRLO_DROP_SOCKET`, `PIRLO_DROP_ORIGIN` | Optional desktop key page: its own socket and its own HTTPS origin, never the owner's. |
 | `PIRLO_RELAY_LISTEN`, `PIRLO_RELAY_PORTS` | Optional relay for pinned devices: the IPv4 address sandboxes reach `host.openshell.internal` at (127.0.0.1 when OpenShell runs sandboxes with host networking) and a port range such as `18800-18819`, one port per pinned item. |
+| `PIRLO_PUSH_CONTACT` | Optional contact sent to push services in each signed alert, as they require (`mailto:` or `https:`). Defaults to the project's page; it should not identify the owner. |
 | `PIRLO_RELAY_CERT`, `PIRLO_RELAY_KEY` | The relay's certificate and key from [`relay-cert.sh`](relay-cert.sh). Add its CA to the gateway's `additional_ca_bundle`. |
 
 A paired gateway calls `GET /v1/access` for what its agent may request (with each operation's inputs and, for listed inputs, the device's options) and `POST /v1/grants` with `operation`, `resource`, `purpose`, `seconds` and `values`. A value in the wrong format is refused with 400, and one not on the device's list with 422. An operation set to Never is refused with 403. One the owner has not decided yet is accepted as a first request while `POST /v1/settings/first-ask` (`{"on": true}`, the default) allows it; a second first request for the same operation while one waits gets 429.
+
+The owner's alert devices: `GET /v1/push` returns Pirlo's public signing key and the number of devices; `POST /v1/push/subscribe` takes a browser subscription's `endpoint` and `keys`; `POST /v1/push/unsubscribe` takes an `endpoint`; `POST /v1/push/test` sends a test alert. Only Apple, Google, Mozilla and Microsoft push endpoints are accepted, at most ten devices, and a device the push service reports gone is removed. These routes are owner-only.
 
 The lab settings below (`PIRLO_SERVICE`, `PIRLO_FRONT_TOKEN`, `PIRLO_STATUS_TOKEN`, a token-mode owner) run the CI labs against the simulated camera in [`services/protect-mock`](../services/protect-mock/operations.yaml).
 

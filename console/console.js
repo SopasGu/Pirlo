@@ -871,8 +871,89 @@ function pairedAgents() {
     <input type="checkbox" data-action="first-ask"${a.firstAsk ? " checked" : ""}>
     <span><strong>Agents may ask for anything not decided</strong><small>You answer the first request. Never hides it.</small></span>
     </label></article>` : ""
-  return `${gatewayCards}${firstAsk}${agentCards || (gateways.length ? empty("agents", "No agents yet", "") : "")}${pairing}
+  return `${alertsPanel()}${gatewayCards}${firstAsk}${agentCards || (gateways.length ? empty("agents", "No agents yet", "") : "")}${pairing}
     ${audit ? `<details class="panel" id="policy-history"><summary>History ${icon("chevron")}</summary>${audit}</details>` : ""}`
+}
+
+// Alerts on this device: Pirlo as a home-screen app that is told when a request waits. Tapping an
+// alert opens the request card; the decision is still made here.
+let alerts
+const pushReady = () => !preview && window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window
+  && "Notification" in window
+const appleBrowser = () => /iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone
+  && !matchMedia("(display-mode: standalone)").matches
+
+async function loadAlerts() {
+  if (!pushReady()) return alerts = { state: appleBrowser() ? "install" : "unsupported" }
+  try {
+    const registration = await navigator.serviceWorker.register("sw.js")
+    const subscription = await registration.pushManager.getSubscription()
+    // Keep the controller's list in step with this device, which may have been forgotten there.
+    if (subscription) await api("push/subscribe", { endpoint: subscription.endpoint, keys: subscription.toJSON().keys })
+    alerts = { state: subscription ? "on" : Notification.permission === "denied" ? "blocked" : "off" }
+  } catch {
+    alerts = { state: "unsupported" }
+  }
+}
+
+function alertsPanel() {
+  if (!alerts) {
+    loadAlerts().then(() => { if (route()[0] === "agents") render() })
+    alerts = { state: "loading" }
+  }
+  const text = {
+    loading: ["Alerts on this device", "Checking…"],
+    install: ["Get alerts on this iPhone", "Add Pirlo to your Home Screen first: tap Share, then Add to Home Screen, and open Pirlo from there."],
+    unsupported: ["Alerts on this device", "This browser can't show Pirlo alerts."],
+    blocked: ["Alerts are blocked", "Allow notifications for Pirlo in this device's settings, then come back."],
+    off: ["Get an alert when an agent asks", "Tapping it opens the request here."],
+    on: ["Alerts are on for this device", "You'll get one when an agent asks for something."],
+  }[alerts.state]
+  const buttons = alerts.state === "off" ? `<button type="button" class="primary" data-action="alerts-on">Turn on alerts</button>`
+    : alerts.state === "on" ? `<button type="button" class="secondary" data-action="alerts-off">Turn off</button>
+      <button type="button" class="secondary" data-action="alerts-test">Send a test</button>` : ""
+  return `<article class="panel" id="alerts"><strong>${text[0]}</strong><small>${text[1]}</small>
+    ${buttons ? `<div class="actions">${buttons}</div>` : ""}</article>`
+}
+
+async function alertsAction(action) {
+  if (busy) return
+  busy = true
+  try {
+    if (action === "alerts-on") {
+      // Ask first, straight from the tap: some browsers only allow the prompt during a user gesture.
+      const permission = await Notification.requestPermission()
+      if (permission !== "granted") {
+        alerts = { state: permission === "denied" ? "blocked" : "off" }
+        return
+      }
+      const registration = await navigator.serviceWorker.register("sw.js")
+      await navigator.serviceWorker.ready
+      const { publicKey } = await api("push")
+      const key = Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0))
+      const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+      await api("push/subscribe", { endpoint: subscription.endpoint, keys: subscription.toJSON().keys })
+      alerts = { state: "on" }
+      message("Alerts on")
+    } else if (action === "alerts-off") {
+      const registration = await navigator.serviceWorker.getRegistration("sw.js")
+      const subscription = await registration?.pushManager.getSubscription()
+      if (subscription) {
+        await api("push/unsubscribe", { endpoint: subscription.endpoint }).catch(() => {})
+        await subscription.unsubscribe()
+      }
+      alerts = { state: "off" }
+      message("Alerts off")
+    } else {
+      const { sent } = await api("push/test", {})
+      message(sent ? "Test sent" : "The test did not reach this device")
+    }
+  } catch {
+    message("Alerts could not be changed. Try again.")
+  } finally {
+    busy = false
+    render()
+  }
 }
 
 function pairingDialog(p) {
@@ -1276,6 +1357,7 @@ document.addEventListener("click", event => {
     message("Sample data restored")
   }
   if (action === "pair") return vaultCall("pairings", {}, "", policyErrors, pairingDialog)
+  if (action?.startsWith("alerts-")) return alertsAction(action)
   if (action === "rule") return ruleDialog(btn.dataset.agent, btn.dataset.resource, btn.dataset.operation)
   if (action === "unpair") return confirmDialog("Unpair this gateway?",
     "Its agents lose their rules and access.", "Unpair",

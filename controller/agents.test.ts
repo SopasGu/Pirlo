@@ -315,3 +315,18 @@ test("an undecided cell is asked for the first time, and the owner's answer beco
   assert.equal(ask(front, "call-9").policy!.mode, "ask", "decided cells are unaffected")
   for (const bad of [{}, { on: "no" }, { on: true, extra: 1 }]) assert.throws(() => agents.setFirstAsk(bad), rejected(400))
 })
+
+test("the owner is alerted when a request waits for them, never for an automatic one", () => {
+  const { c, front, patrol, ask, rule } = fixture()
+  const alerted: string[] = []
+  c.requested = g => { alerted.push(g.policy!.mode) }
+  ask(front, "call-1")
+  rule(patrol, "ask", { seconds: 60 })
+  ask(patrol, "call-2")
+  rule(patrol, "auto", { seconds: 60, hours: 1 }, "status")
+  assert.equal(ask(patrol, "call-3", { operation: "status" }).state, "approved")
+  assert.deepEqual(alerted, ["first", "ask"])
+  // An alert that fails never blocks the request.
+  c.requested = () => { throw new Error("push service down") }
+  assert.equal(ask(front, "call-4", { operation: "status" }).state, "requested")
+})

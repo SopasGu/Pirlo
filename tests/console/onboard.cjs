@@ -27,7 +27,8 @@ async function run() {
     server.stdout.on("data", d => String(d).includes("ready") && resolve())
     server.on("exit", code => reject(new Error("stand-in exited " + code)))
   })
-  const seen = [], errors = []
+  const seen = [], errors = [], alerted = []
+  server.stdout.on("data", d => { for (const line of String(d).split("\n")) if (line.startsWith("ALERT ")) alerted.push(JSON.parse(line.slice(6))) })
   let browser
   try {
     // CHROME_PATH: a local Chrome, when Playwright's own browser is not installed.
@@ -162,6 +163,20 @@ async function run() {
     await setup.locator(".pill, .state").filter({ hasText: "Active" }).first().waitFor()
     assert.equal(await setup.locator(".waiting").count(), 0, "no step once the grant is active")
 
+    // Alerts: the Agents page offers them on this device. A registered device is told when a request waits.
+    await phone.goto(PHONE + "/console/#agents")
+    await phone.locator("#alerts").getByText("Get an alert when an agent asks").waitFor()
+    await phone.locator("#alerts").getByRole("button", { name: "Turn on alerts" }).waitFor()
+    await capture("alerts")
+    const deviceKey = require("node:crypto").createECDH("prime256v1")
+    deviceKey.generateKeys()
+    const endpoint = "https://fcm.googleapis.com/fcm/send/onboard-test"
+    await call(PHONE, "/v1/push/subscribe", { endpoint, keys: { p256dh: deviceKey.getPublicKey().toString("base64url"),
+      auth: Buffer.alloc(16, 1).toString("base64url") } })
+    const refused = await fetch(WORKER + "/v1/push/subscribe", { method: "POST", headers: { "content-type": "application/json",
+      ...gateway, "x-pirlo-call": "call-alerts" }, body: JSON.stringify({ endpoint, keys: {} }) })
+    assert.ok([403, 404].includes(refused.status), "a gateway cannot register devices")
+
     // A first request: nothing decided for Network yet. The card offers Never; Approve keeps Ask.
     const [network] = (await call(WORKER, "/v1/access", undefined, gateway)).filter(c => c.operation === "view" && c.mode === "first")
     assert.ok(network, "an undecided operation is offered to the agent")
@@ -170,6 +185,7 @@ async function run() {
     await phone.goto(PHONE + "/console/#grant/" + first.id)
     const firstCard = phone.locator("#grant-" + first.id)
     await firstCard.getByText(/First request/).waitFor()
+    assert.deepEqual(alerted.map(a => [a.url, a.encoding]), [[endpoint, "aes128gcm"]], "one encrypted alert, to the device")
     await firstCard.getByRole("button", { name: "Never allow this" }).waitFor()
     await capture("first-request")
     await firstCard.getByRole("button", { name: "Approve" }).tap()

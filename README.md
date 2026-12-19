@@ -99,6 +99,15 @@ UniFi consoles, like most home devices, present a self-signed certificate for `u
 - Sandboxes reach the device through a **relay** on the control machine at `host.openshell.internal`. The relay's certificate comes from a CA restricted by name constraints to that one name, whose private key is deleted after signing; OpenShell trusts it through `additional_ca_bundle`.
 - For every connection, the relay opens TLS to the device and compares its certificate with the pin **before** forwarding a byte. A different certificate is refused, new grants on that key stop, and the console asks the owner to check and trust the new one.
 
+## Alerts on the owner's phone
+
+The console installs as a home-screen app (on iPhone, Safari's **Share → Add to Home Screen**, iOS 16.4 or later; on Android, Chrome's install prompt). In **Agents**, **Turn on alerts** subscribes that device. When a request waits for the owner, Pirlo sends it an alert naming the agent, the operation and the service; tapping it opens the request card, and the owner decides there, as always.
+
+- **The alert decides nothing.** Approval stays in Pirlo, under the owner's identity, so a paired gateway still cannot approve its own agents' requests ([D47](docs/decisions.md)).
+- **Only the device can read it.** Alerts are encrypted to the device (RFC 8291) and signed with Pirlo's own key (RFC 8292). Apple, Google or Mozilla carry them but cannot read them. Automatic grants send no alert.
+- **No agent text.** The alert never includes the agent's purpose or values, so an agent cannot write what appears on the lock screen.
+- **Nothing cached.** The app's service worker only shows alerts and opens requests; the console always loads the controller's current code.
+
 ## The desktop key page
 
 Typing a long API key on a phone is error-prone. When the phone is waiting for a key, it can offer **Paste it on your PC instead**. The owner opens Pirlo's key page on their computer (its own Tailscale Serve origin, which the owner limits to that computer), pastes the key and presses **Send**. The page can only hand over that one key, once, within five minutes; it cannot see the Vault or anything else.

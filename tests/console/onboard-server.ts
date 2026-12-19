@@ -84,6 +84,11 @@ class Stand implements Runtime {
 
 const { start } = await import("../../controller/app.ts")
 await start(process.env, new Stand(), {
+  // A push service: the test reads which device each alert went to and checks it is encrypted.
+  post: async (url, init) => {
+    console.log("ALERT " + JSON.stringify({ url, encoding: init.headers["Content-Encoding"], bytes: init.body.length }))
+    return { status: 201 }
+  },
   discover: async () => { await pause(900); return [{ host: "192.168.1.1", name: "Dream Machine Pro", model: "UDMPRO", console: true }] },
   inspect: async (host: string) => {
     await pause(300)

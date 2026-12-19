@@ -74,6 +74,9 @@ export class Controller {
   agents?: Agents
   relay?: Relay
 
+  // Called when a request waits for the owner, such as to alert their phone.
+  requested?: (g: Grant) => void
+
   constructor(store: Store, runtime: Runtime, now = Date.now, paired = false, relay?: Relay) {
     this.store = store
     this.runtime = runtime
@@ -249,6 +252,10 @@ export class Controller {
     const saved = this.store.save({ ...record, state: "requested", revision: digest(record) }, this.now(), "client")
     // Automatic: Pirlo approves at once, for no longer than the rule lasts.
     if (mode === "auto" && rule) return this.approve(saved, saved.requestedSeconds, "policy", rule.expires!)
+    // Waiting for the owner: tell their devices. An alert that fails never blocks the request.
+    try {
+      this.requested?.(saved)
+    } catch {}
     return saved
   }
 
