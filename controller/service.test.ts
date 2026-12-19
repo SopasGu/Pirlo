@@ -123,3 +123,20 @@ test("a UUID field takes only the canonical form, and the key check still guards
     assert.ok(!fieldValue(uuid, bad), bad)
   assert.ok(!fieldValue({ title: "Name", format: "slug", min: 1, max: 64 }, "k1-" + "ab12".repeat(9)))
 })
+
+test("per-request inputs are named, formatted, used, and kept apart from setup fields", () => {
+  const input = (extra = "") => `inputs:\n  item: { title: Item, format: digits, min: 1, max: 4${extra} }\n`
+  const service = loadService(minimal(input(), "    allow:\n      - GET /items\n      - GET /items/{item}\n"))
+  assert.deepEqual(service.inputs.item, { title: "Item", format: "digits", min: 1, max: 4 })
+  assert.deepEqual(service.operations.read.inputs, ["item"])
+  assert.equal(loadService(minimal(input(", optional: true"), "    allow:\n      - GET /items/{item}\n")).inputs.item.optional, true)
+  // An input no route uses, a placeholder that is no input, an inexact segment, a bad option.
+  rejects(minimal(input()), /inputs\.item is not used/)
+  rejects(minimal("", "    allow:\n      - GET /items/{item}\n"), /undefined parameter \{item\}/)
+  rejects(minimal(input(), "    allow:\n      - GET /items/x{item}\n"), /exact path/)
+  rejects(minimal(input(", optional: yes"), "    allow:\n      - GET /items/{item}\n"), /inputs\.item/)
+  rejects(minimal(input(", default: \"1\""), "    allow:\n      - GET /items/{item}\n"), /inputs\.item\.default is not a known field/)
+  // A pick list is read with the owner's key, so it needs a Vault item.
+  rejects(minimal(input(", choices: { route: GET /items, list: \"\", id: id, label: name }"),
+    "    allow:\n      - GET /items/{item}\n"), /needs a vault section/)
+})

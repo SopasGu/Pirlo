@@ -1,5 +1,5 @@
 # UniFi Protect, added by the owner in Pirlo's Vault. No secrets or addresses go in this
-# file: the owner picks the console and camera on the phone, and the key goes straight to
+# file: the owner picks the console on the phone, and the key goes straight to
 # OpenShell's credential store under the provider named below.
 service:
   title: UniFi Protect
@@ -16,30 +16,42 @@ vault:
   destination:
     hosts: private-ip             # one RFC 1918 address; OpenShell may connect to it only
     ports: [443]
-  fields:
-    camera:
-      title: Camera
-      format: hex
-      min: 24
-      max: 24
-      choices: { route: GET /proxy/protect/integration/v1/cameras, list: "", id: id, label: name }
-    # The Protect API lists no presets: slot 1 unless the owner changes it.
-    preset: { title: Front door preset, format: digits, min: 1, max: 2, default: "1" }
   test:
     route: GET /proxy/protect/integration/v1/meta/info
     expect: 200
 
+# Values the agent names in each request. The owner sees them before approving, and the grant
+# opens only the routes they fill. A camera must be one the console lists.
+inputs:
+  camera:
+    title: Camera
+    format: hex
+    min: 24
+    max: 24
+    optional: true
+    choices: { route: GET /proxy/protect/integration/v1/cameras, list: "", id: id, label: name }
+  position:
+    # Protect's API lists no saved positions: the agent names the slot number.
+    title: Saved position
+    format: digits
+    min: 1
+    max: 2
+
 operations:
-  status:
-    title: Read camera status
-    description: Read the camera inventory and status repeatedly.
+  view:
+    title: View cameras
+    description: Read the cameras and recorder and their status. With a camera named, also that camera's details and current snapshots. Read only.
     allow:
+      - GET /proxy/protect/integration/v1/meta/info
+      - GET /proxy/protect/integration/v1/nvrs
       - GET /proxy/protect/integration/v1/cameras
+      - GET /proxy/protect/integration/v1/cameras/{camera}
+      - GET /proxy/protect/integration/v1/cameras/{camera}/snapshot
     max_seconds: 300
-  front:
-    title: Check the front door
-    description: Move to the front-door preset and read current snapshots repeatedly, in any order. The view can change.
+  move:
+    title: Move a camera
+    description: Turn one pan-tilt camera to one of its saved positions, and read its current snapshots. The view changes.
     allow:
-      - POST /proxy/protect/integration/v1/cameras/{camera}/ptz/goto/{preset}
+      - POST /proxy/protect/integration/v1/cameras/{camera}/ptz/goto/{position}
       - GET /proxy/protect/integration/v1/cameras/{camera}/snapshot
     max_seconds: 300

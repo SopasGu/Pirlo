@@ -14,6 +14,8 @@ const { Failure, Store } = await import("./store.ts")
 const value = (...parts: string[]) => parts.join("-")
 const KEYS = { protect: value("synthetic", "protect", "key"), network: value("synthetic", "network", "key") }
 const SITE = "88f7af54-98f8-306a-a1c7-c9349722b1f6"
+const DEVICE = "0b6c2f4e-1d3a-4f5b-8c7d-9e0f1a2b3c4d"
+const CAMERA = "0123456789abcdef01234567"
 
 class Lab implements Runtime {
   live = new Map<string, string>()
@@ -51,30 +53,95 @@ class Lab implements Runtime {
   }
   async deleteCredential(provider: string) { this.providers.delete(provider) }
   async probe(_b: Binding) { return "ok" }
+  // The consoles' own lists: one switch, one camera.
+  async choices(_b: Binding, _name: string, route: { path: string }) {
+    if (route.path === `/proxy/network/integration/v1/sites/${SITE}/devices`)
+      return { result: "ok", options: [[DEVICE, "Office switch"]] }
+    if (route.path === "/proxy/protect/integration/v1/cameras") return { result: "ok", options: [[CAMERA, "Driveway"]] }
+    return { result: "unexpected_status" }
+  }
 }
 
 const rejected = (status: number) => (err: unknown) => err instanceof Failure && err.status === status
 
-test("the Network adapter is read only and takes a canonical site UUID", async () => {
+const rules = (g: { scope: { policy: { network_policies: Record<string, { endpoints: unknown[] }> } } }) =>
+  (Object.values(g.scope.policy.network_policies)[0].endpoints[0] as { rules: Array<{ allow: { method: string, path: string } }> })
+    .rules.map(r => r.allow.method + " " + r.allow.path)
+const N = "/proxy/network/integration/v1", P = "/proxy/protect/integration/v1"
+
+test("the Network adapter takes a canonical site UUID and keeps each console's key apart", async () => {
   const c = new Controller(new Store(":memory:"), new Lab(), () => 1000)
   const vault = c.vault!
   const console = { service: "network", host: "192.168.1.1", port: 443 }
   for (const site of [SITE.toUpperCase(), SITE.replace(/-/g, ""), SITE + "0", "../" + SITE.slice(3), "default"])
     await assert.rejects(vault.add({ ...console, fields: { site }, key: KEYS.network }), rejected(400), site)
   const network = await vault.add({ ...console, fields: { site: SITE }, key: KEYS.network })
-  // Protect on the same console is a separate item with its own provider and key.
-  const protect = await vault.add({ service: "camera", host: "192.168.1.1", port: 443,
-    fields: { camera: "a".repeat(24), preset: "1" }, key: KEYS.protect })
+  // Protect on the same console is a separate item with its own provider and key. It has no setup fields.
+  await assert.rejects(vault.add({ service: "camera", host: "192.168.1.1", port: 443, fields: { camera: CAMERA },
+    key: KEYS.protect }), rejected(400))
+  const protect = await vault.add({ service: "camera", host: "192.168.1.1", port: 443, key: KEYS.protect })
   assert.notEqual(network.provider, protect.provider)
   assert.match(network.provider, /^network-[0-9a-f]{8}$/)
-  const g = c.request({ resource: network.id, operation: "clients", task: "t", agent: "a", purpose: "Who is home", seconds: 60 })
-  const [endpoint] = Object.values(g.scope.policy.network_policies)[0].endpoints as Array<{
-    host: string, allowed_ips: string[], rules: Array<{ allow: { method: string, path: string } }> }>
-  assert.deepEqual(endpoint.rules.map(r => r.allow), [
-    { method: "GET", path: `/proxy/network/integration/v1/sites/${SITE}/clients` }])
+  const g = c.request({ resource: network.id, operation: "view", task: "t", agent: "a", purpose: "Who is home", seconds: 60 })
+  // Without a device named, the grant opens the site-wide reads only.
+  assert.deepEqual(rules(g), [`GET ${N}/info`, `GET ${N}/sites`, `GET ${N}/sites/${SITE}/devices`, `GET ${N}/sites/${SITE}/clients`])
+  const [endpoint] = Object.values(g.scope.policy.network_policies)[0].endpoints as Array<{ allowed_ips: string[] }>
   assert.deepEqual(endpoint.allowed_ips, ["192.168.1.1/32"])
-  for (const s of [c.resources().find(r => r.resource === network.id)!])
-    for (const op of Object.values(s.operations))
-      assert.ok(op.routes.every(r => r.method === "GET"), "every Network route is a read")
   assert.equal((await c.execute(g.id, "lab", { code: "print(1)" }).catch(e => e)).status, 409)
+})
+
+test("a request names its values: checked, on the device's list, shown by name, and the only routes opened", async () => {
+  const c = new Controller(new Store(":memory:"), new Lab(), () => 1000)
+  const vault = c.vault!
+  const network = await vault.add({ service: "network", host: "192.168.1.1", port: 443, fields: { site: SITE }, key: KEYS.network })
+  const protect = await vault.add({ service: "camera", host: "192.168.1.1", port: 443, key: KEYS.protect })
+  let task = 0
+  const ask = (resource: string, operation: string, values?: unknown) => c.request({ resource, operation,
+    task: "t" + ++task, agent: "a", purpose: "Check", seconds: 60, ...(values ? { values } : {}) })
+  // Before Pirlo has read the device's list, no listed value can be named.
+  assert.throws(() => ask(network.id, "restart", { device: DEVICE }), rejected(422))
+  vault.test(network.id, {})
+  await vault.job
+  vault.test(protect.id, {})
+  await vault.job
+  assert.deepEqual(vault.get(network.id).lists?.device.options, [{ id: DEVICE, label: "Office switch" }])
+  assert.equal(vault.get(network.id).test?.result, "ok")
+  const restart = ask(network.id, "restart", { device: DEVICE })
+  assert.deepEqual(rules(restart), [`POST ${N}/sites/${SITE}/devices/${DEVICE}/actions`, `GET ${N}/sites/${SITE}/devices/${DEVICE}`])
+  assert.deepEqual(restart.names, { device: "Office switch" })
+  assert.deepEqual(restart.scope.values, { device: DEVICE })
+  // The owner approves exactly what was asked: the recomputed scope still matches.
+  assert.equal(c.decide(restart.id, { revision: restart.revision, decision: "approve" }).state, "approved")
+  const view = ask(network.id, "view", { device: DEVICE })
+  assert.ok(rules(view).includes(`GET ${N}/sites/${SITE}/devices/${DEVICE}/statistics/latest`))
+  assert.deepEqual(rules(ask(network.id, "power_cycle", { device: DEVICE, port: "7" })),
+    [`POST ${N}/sites/${SITE}/devices/${DEVICE}/interfaces/ports/7/actions`, `GET ${N}/sites/${SITE}/devices/${DEVICE}`])
+  for (const values of [undefined, {}, { device: "0b6c2f4e-0000-4f5b-8c7d-9e0f1a2b3c4d" }])
+    assert.throws(() => ask(network.id, "restart", values), rejected(values?.device ? 422 : 400))
+  for (const values of [{ device: "../admin" }, { device: DEVICE.toUpperCase() }, { device: DEVICE, port: "1" },
+      { device: DEVICE, site: SITE }, { device: 7 }, [DEVICE], "x"])
+    assert.throws(() => ask(network.id, "restart", values), rejected(400), JSON.stringify(values))
+  for (const port of ["", "1a", "1234", "-1"])
+    assert.throws(() => ask(network.id, "power_cycle", { device: DEVICE, port }), rejected(400), port)
+  // Protect: the camera list read, any listed camera; a position is a slot number the agent names.
+  assert.deepEqual(rules(ask(protect.id, "view")), [`GET ${P}/meta/info`, `GET ${P}/nvrs`, `GET ${P}/cameras`])
+  assert.deepEqual(rules(ask(protect.id, "move", { camera: CAMERA, position: "2" })),
+    [`POST ${P}/cameras/${CAMERA}/ptz/goto/2`, `GET ${P}/cameras/${CAMERA}/snapshot`])
+  assert.throws(() => ask(protect.id, "move", { camera: CAMERA }), rejected(400))
+  assert.throws(() => ask(protect.id, "move", { camera: "fedcba9876543210fedcba98", position: "2" }), rejected(422))
+  // A retried request must name the same values.
+  const again = { resource: protect.id, operation: "move", task: "same", agent: "a", purpose: "Check", seconds: 60 }
+  c.request({ ...again, values: { camera: CAMERA, position: "1" } })
+  assert.throws(() => c.request({ ...again, values: { camera: CAMERA, position: "3" } }), rejected(409))
+})
+
+test("starter rules on the UniFi services allow asking for the views only; moves and restarts stay Never", async () => {
+  const c = new Controller(new Store(":memory:"), new Lab(), () => 1000, true)
+  const agents = c.agents!
+  const { token } = agents.pair({ code: agents.pairing().code, name: "home" })
+  const [main] = agents.sync(agents.gateway(token)!, { agents: ["main"] }).map(a => agents.agent(a.enrollment)!)
+  const network = await c.vault!.add({ service: "network", host: "192.168.1.1", port: 443, fields: { site: SITE }, key: KEYS.network })
+  const protect = await c.vault!.add({ service: "camera", host: "192.168.1.1", port: 443, key: KEYS.protect })
+  for (const item of [network, protect])
+    assert.deepEqual(c.starterRules({ agent: main.id, resource: item.id }).map(r => [r!.operation, r!.mode]), [["view", "ask"]])
 })

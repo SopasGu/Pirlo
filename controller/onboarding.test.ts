@@ -12,7 +12,7 @@ import type { Runtime } from "./controller.ts"
 import type { Binding } from "./catalog.ts"
 import type { Grant } from "./store.ts"
 
-process.env.PIRLO_SERVICE = fileURLToPath(new URL("../services/protect/operations.yaml", import.meta.url))
+process.env.PIRLO_SERVICE = fileURLToPath(new URL("./testdata/protect-fields.yaml", import.meta.url))
 const { Controller } = await import("./controller.ts")
 const { Failure, Store } = await import("./store.ts")
 const { Relay, RELAY_HOST, fingerprintOf } = await import("./relay.ts")

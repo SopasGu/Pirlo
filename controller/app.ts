@@ -80,11 +80,17 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
       const operation = service.operations[r.operation]
       if (!operation) return []
       const info = service.info(binding)
+      // Values the agent supplies with its request, and for a listed input the values it may pick from.
+      const inputs = operation.inputs.map(k => {
+        const spec = service.inputs[k]
+        const list = spec.choices ? controller.vault?.get(r.resource).lists?.[k]?.options ?? [] : undefined
+        return { name: k, title: spec.title, required: service.required(r.operation, k), format: spec.format, ...(list ? { options: list } : {}) }
+      })
       return [{ resource: r.resource, service: info.title, operation: r.operation, title: operation.title,
         ...(operation.mcp ? { mcp: { tool: operation.mcp.tool, arguments: operation.mcp.arguments } } : {}),
         description: operation.description, mode: r.mode, seconds: r.seconds, expires: r.expires,
         baseUrl: info.url, header: info.header, credentialVariable: info.reference,
-        routes: service.routes(r.operation, binding) }]
+        routes: service.routes(r.operation, binding), ...(inputs.length ? { inputs } : {}) }]
     })
   }
 
@@ -108,7 +114,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
       const call = req.headers["x-pirlo-call"]
       if (typeof call !== "string" || !/^[^\p{C}]{1,200}$/u.test(call)) throw new Failure(400)
       const data = await body(req)
-      fields(data, ["purpose", "seconds", "operation", "resource"])
+      fields(data, ["purpose", "seconds", "operation", "resource", "values"])
       return controller.request({ ...data, agent: agent.name, task: digest([agent.id, session, call]) }, clientId, agent)
     }
     const match = /^\/v1\/grants\/([0-9a-f-]{36})(?:\/(release|execute))?$/.exec(url)

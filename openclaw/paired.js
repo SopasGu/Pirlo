@@ -15,8 +15,10 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 export const descriptions = {
   pirlo_list_access: "List the services and operations the owner lets you request, each with its mode (ask: the owner "
-    + "decides each time; auto: starts at once), its longest duration, and how your code reaches the API.",
-  pirlo_request_access: "Request one operation from pirlo_list_access. With ask, this waits while the owner decides in "
+    + "decides each time; auto: starts at once), its longest duration, how your code reaches the API, and any inputs: "
+    + "values you supply with the request, such as which camera or device, with the options you may pick from.",
+  pirlo_request_access: "Request one operation from pirlo_list_access, with values for its inputs. The owner sees those "
+    + "values, and the grant opens only the routes they fill. With ask, this waits while the owner decides in "
     + "Pirlo; with auto it starts at once. Returns the grant's state: active, denied or timed_out.",
   pirlo_access_status: "Check one of your grants again, waiting up to 90 seconds for a pending decision.",
   pirlo_execute: "For MCP pass only grantId and arguments using exactly the listed keys and values. Otherwise run your own Python 3.12 code in the grant's OpenShell sandbox while it is active. Read the base URL, "
@@ -34,6 +36,8 @@ export const parameters = {
       operation: { type: "string", description: "Operation ID from pirlo_list_access. Optional when only one fits." },
       purpose: { type: "string", description: "What you will do with it, shown to the owner (up to 160 characters)" },
       seconds: { type: "integer", description: "How long you need it, up to the listed maximum" },
+      values: { type: "object", additionalProperties: { type: "string" },
+        description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id." },
     },
     required: ["purpose"],
   },
@@ -163,7 +167,9 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
     if (!UUID.test(grant.id)) throw new Error("Invalid Pirlo request ID")
     const recipient = parents.get(ctx.sessionKey) ?? ctx.sessionKey
     const minutes = Math.max(1, Math.round(grant.requestedSeconds / 60))
-    const what = (cell?.title ?? grant.scope?.title ?? "access").replace(/[[\]()\n]/g, " ")
+    // The request's values as the device names them, such as which camera.
+    const values = Object.entries(grant.scope?.values ?? {}).map(([k, v]) => grant.names?.[k] ?? v)
+    const what = [cell?.title ?? grant.scope?.title ?? "access", ...values].join(" · ").replace(/[[\]()\n]/g, " ")
     const message = `${ctx.agentId} asks for "${what}" for ${minutes} min. `
       + `[Review #${grant.id.slice(-6)} in Pirlo](${ownerOrigin}/console/#grant/${grant.id})`
     sent.add(grant.id)
@@ -191,7 +197,9 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
             || ("code" in input && (typeof input.code !== "string" || input.code.length > 8192))
             || ("purpose" in input && (typeof input.purpose !== "string" || !input.purpose.trim() || input.purpose.length > 160))
             || ("seconds" in input && !Number.isInteger(input.seconds))
-            || ["resource", "operation"].some(k => k in input && typeof input[k] !== "string"))
+            || ["resource", "operation"].some(k => k in input && typeof input[k] !== "string")
+            || ("values" in input && (!input.values || typeof input.values !== "object" || Array.isArray(input.values)
+              || Object.keys(input.values).length > 8 || Object.values(input.values).some(v => typeof v !== "string"))))
           throw new Error("Invalid Pirlo arguments")
         const as = { agent, session, signal }
         const settle = async (grant, seconds) => {
@@ -209,19 +217,32 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
           details = { access: cells.map(c => ({ resource: c.resource, service: c.service, operation: c.operation,
             title: c.title, description: c.description, mode: c.mode, maxSeconds: c.seconds,
             ...(c.expires ? { automaticUntil: new Date(c.expires).toISOString() } : {}),
-            ...(c.mcp ? { mcp: c.mcp } : {}), baseUrl: c.baseUrl, header: c.header, credentialVariable: c.credentialVariable, routes: c.routes })) }
+            ...(c.mcp ? { mcp: c.mcp } : {}), baseUrl: c.baseUrl, header: c.header, credentialVariable: c.credentialVariable, routes: c.routes,
+            ...(c.inputs ? { inputs: c.inputs } : {}) })) }
           if (!cells.length) details.note = "The owner has not allowed you anything yet."
         } else if (toolName === "pirlo_request_access") {
           const cells = (await call("access", as)).filter(c =>
             (!input.resource || c.resource === input.resource) && (!input.operation || c.operation === input.operation))
+          let grant
           if (cells.length !== 1) {
             details = { error: cells.length ? "Several operations fit: name resource and operation."
               : "Nothing you may request fits. Call pirlo_list_access." }
           } else {
             const [cell] = cells
             const seconds = Math.min(input.seconds ?? 120, cell.seconds)
-            let grant = await call("grants", { ...as, callId, data: { resource: cell.resource, operation: cell.operation,
-              purpose: input.purpose, seconds } })
+            try {
+              grant = await call("grants", { ...as, callId, data: { resource: cell.resource, operation: cell.operation,
+                purpose: input.purpose, seconds, ...(input.values ? { values: input.values } : {}) } })
+            } catch (error) {
+              // Values Pirlo refused: a missing or unknown input, a bad format, or one not on the device's list.
+              if (!/: (400|422)$/.test(error.message)) throw error
+              details = { error: error.message.endsWith("422")
+                ? "A value is not on the device's list. Use an option id from pirlo_list_access; the owner can refresh the list with Check in Pirlo."
+                : "Pirlo refused the request. Check the operation's inputs in pirlo_list_access: names, required ones and formats." }
+            }
+          }
+          if (cells.length === 1 && grant) {
+            const [cell] = cells
             await notify(ctx, grant, cell)
             // The owner has two minutes to decide; activation can take another minute.
             grant = await settle(grant, 190)

@@ -6,7 +6,7 @@ import type { Binding } from "./catalog.ts"
 import type { Grant } from "./store.ts"
 
 // The catalog reads PIRLO_SERVICE at import. node --test runs each file in its own process.
-process.env.PIRLO_SERVICE = fileURLToPath(new URL("../services/protect/operations.yaml", import.meta.url))
+process.env.PIRLO_SERVICE = fileURLToPath(new URL("./testdata/protect-fields.yaml", import.meta.url))
 const { Controller } = await import("./controller.ts")
 const { Failure, Store } = await import("./store.ts")
 

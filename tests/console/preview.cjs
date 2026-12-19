@@ -103,13 +103,14 @@ async function run(engine) {
       asserted: { agent: "triage", task: "alt", purpose: "Label the new issue." } })
     const alt = page.locator("#grant-" + altId)
     await alt.waitFor()
-    assert.equal(await alt.locator(".operation").innerText(), "Read issue 7 & add the <b>triaged</b> label. Nothing else.")
+    // The card names the operation and service; its description sits in the details. All of it is text, never markup.
+    assert.equal(await alt.locator(".operation").innerText(), "Label one issue · Issue Tracker <test>")
     assert.equal(await alt.locator("b, img, script").count(), 0)
     assert.equal(await alt.locator(".glyph svg.write").count(), 1)
     await alt.getByText("See details").tap()
     await alt.getByText("Technical details").tap()
     const details = await alt.locator("#scope-" + altId).innerText()
-    for (const text of ["Issue Tracker <test>", "api.tracker.test:8443",
+    for (const text of ["Issue Tracker <test>", "api.tracker.test:8443", "Read issue 7 & add the <b>triaged</b> label. Nothing else.",
       "GET /repos/demo/issues/7", "POST /repos/demo/issues/7/labels"]) assert.ok(details.includes(text), text)
     assert.equal(await alt.locator("dd").filter({ hasText: /^tracker$/ }).count(), 1)
     for (const text of ["camera", "host.openshell.internal", "preset"]) assert.ok(!details.toLowerCase().includes(text), text)

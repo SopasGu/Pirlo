@@ -93,7 +93,7 @@ def status_server(work, key):
 
 def start(work, cleanup, service, log):
     env = dict(os.environ, PIRLO_DB=str(work / "vault.db"), PIRLO_OWNER_TOKEN=OWNER, PIRLO_CLIENT_TOKEN=CLIENT,
-               PIRLO_SERVICE=str(ROOT / "services" / service / "operations.yaml"),
+               PIRLO_SERVICE=str(ROOT / service if "/" in service else ROOT / "services" / service / "operations.yaml"),
                PIRLO_FRONT_TOKEN=FRONT_TOKEN, PIRLO_READ_TOKEN=READ_TOKEN)
     output = open(log, "ab")
     cleanup.callback(output.close)
@@ -303,7 +303,9 @@ def run(work, server, key, front):
         assert history[-1] == ("removed", "ok"), history
         stop()
 
-        # The shipped Protect adapter: a private IPv4 destination on 443, pinned with allowed_ips.
+        # A Protect adapter with a private IPv4 destination on 443, pinned with allowed_ips. The lab's two
+        # fixed workers need the camera and preset as setup fields, so this step uses the test fixture
+        # with the shipped Protect profile; the shipped file names the camera per request instead.
         lan = lan_receiver(work, key)
         cleanup.callback(lan.shutdown)
         # The mock's profile shares the id pirlo-protect and no provider uses it any more:
@@ -312,7 +314,7 @@ def run(work, server, key, front):
         cli("profile", "import", "-f", str(ROOT / "services/protect/profile.yaml"))
         shipped = subprocess.check_output(["openshell", "profile", "describe", "pirlo-protect"], text=True, timeout=30)
         assert "UniFi Protect" in shipped and "mock" not in shipped.lower(), "the shipped Protect profile is not in place"
-        stop = start(work, cleanup, "protect", log)
+        stop = start(work, cleanup, "controller/testdata/protect-fields.yaml", log)
         console = dict(host=LAN, port=443, fields=dict(camera=LAN_CAMERA, preset="1"))
         api("vault", dict(console, host="10.213.7.1.nip.io", key=key), expected=400)
         api("vault", dict(console, port=18766, key=key), expected=400)
@@ -334,7 +336,7 @@ def run(work, server, key, front):
         api(f"vault/{item['id']}/remove", {})
         assert item["provider"] not in providers()
         stop()
-        print("The Protect adapter reached a private IPv4 console on 443 through OpenShell, limited by allowed_ips")
+        print("A Protect adapter reached a private IPv4 console on 443 through OpenShell, limited by allowed_ips")
 
         # The second adapter: one operations file and one profile, no controller change.
         status = status_server(work, STATUS_KEY)

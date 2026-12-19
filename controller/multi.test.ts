@@ -7,7 +7,7 @@ import type { Grant } from "./store.ts"
 
 // Two adapters in one controller. node --test runs each file in its own process.
 const file = (name: string) => fileURLToPath(new URL(`../services/${name}/operations.yaml`, import.meta.url))
-process.env.PIRLO_SERVICES = [file("protect"), file("status-lab")].join(",")
+process.env.PIRLO_SERVICES = [fileURLToPath(new URL("./testdata/protect-fields.yaml", import.meta.url)), file("status-lab")].join(",")
 const { Controller } = await import("./controller.ts")
 const { Failure, Store } = await import("./store.ts")
 

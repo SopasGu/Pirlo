@@ -85,7 +85,8 @@ test("the native catalog lists Protect and Network, and adding one needs the rev
     [["protect", "camera", "in_use", "pirlo-protect"], ["network", "network", "available", "pirlo-network"]])
   assert.throws(() => registry.native({ entry: "protect", revision: view.natives[0].revision }), rejected(409))
   const network = view.natives[1]
-  assert.ok(network.operations.every(o => o.routes.every(r => r.method === "GET")))
+  // The owner sees every operation, with its exact routes, before adding the service.
+  assert.deepEqual(network.operations.map(o => o.id ?? o.title), ["view", "restart", "power_cycle"])
   assert.throws(() => registry.native({ entry: "network", revision: "0".repeat(64) }), rejected(409))
   assert.throws(() => registry.native({ entry: "github", revision: network.revision }), rejected(404))
   assert.throws(() => registry.native({ entry: "network", revision: network.revision, extra: 1 }), rejected(400))
@@ -96,7 +97,7 @@ test("the native catalog lists Protect and Network, and adding one needs the rev
   // Registered, the service is a Vault adapter. A key can be added; nothing is granted.
   const item = await controller.vault!.add({ service: "network", host: "192.168.1.1", port: 443, fields: { site: SITE }, key: KEY })
   assert.equal(controller.agents!.rules().length, 0)
-  assert.throws(() => controller.request({ resource: item.id, operation: "clients", agent: agent.name, task: "t1",
+  assert.throws(() => controller.request({ resource: item.id, operation: "view", agent: agent.name, task: "t1",
     purpose: "List clients", seconds: 30 }, "gw/x", agent), rejected(403))
   assert.ok(controller.resources().some(r => r.resource === item.id))
   assert.deepEqual(registry.history().map(h => [h.service, h.action, h.kind]), [["network", "registered", "native"]])
@@ -197,7 +198,7 @@ test("registrations survive a restart from their saved text, and a changed shipp
   // The shipped Network file gains a write operation after registration.
   writeFileSync(join(root, "services/network/operations.yaml"), `${
     readFileSync(new URL("../services/network/operations.yaml", import.meta.url), "utf8")}
-  restart:
+  reboot_console:
     title: Restart the console
     description: Restart it.
     allow:

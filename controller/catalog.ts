@@ -2,7 +2,7 @@ import { mcpRules, type ToolRule } from "./mcp.ts"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { isIPv4 } from "node:net"
-import { fill, loadService, type Route, type Service } from "./service.ts"
+import { fieldValue, fill, loadService, requestRoutes, usableRoutes, type Route, type Service } from "./service.ts"
 
 export type Operation = string
 
@@ -23,7 +23,8 @@ export const fixedResource = (service: string) => "service:" + service
 export class ServiceDef {
   id: string
   spec: Service
-  operations: Record<string, { mcp?: ToolRule, title: string, description: string, routes: Route[], maxSeconds: number }>
+  operations: Record<string, { mcp?: ToolRule, title: string, description: string, routes: Route[], maxSeconds: number,
+    inputs: string[] }>
   fixed?: Binding
 
   constructor(spec: Service) {
@@ -32,14 +33,39 @@ export class ServiceDef {
     this.id = spec.provider
     this.operations = Object.fromEntries(Object.entries(spec.operations).map(([id, op]) =>
       [id, { ...(op.mcp ? { mcp: op.mcp } : {}), title: op.title,
-        description: op.mcp ? op.mcp.tool + " · permitted argument values " + JSON.stringify(op.mcp.arguments) : op.description, routes: op.routes, maxSeconds: op.maxSeconds }]))
+        description: op.mcp ? op.mcp.tool + " · permitted argument values " + JSON.stringify(op.mcp.arguments) : op.description, routes: op.routes, maxSeconds: op.maxSeconds,
+        inputs: op.inputs }]))
     if (spec.endpoint) this.fixed = { ...spec.endpoint, fields: {}, service: this.id, provider: spec.provider }
   }
 
   get title() { return this.spec.title }
 
+  get inputs() { return this.spec.inputs }
+
+  // Routes as the agent sees them before asking: setup fields filled, per-request inputs still {named}.
   routes(operation: Operation, binding: Binding): Route[] {
-    return this.operations[operation].routes.map(r => ({ method: r.method, path: fill(r.path, binding.fields) }))
+    const keep = Object.fromEntries(this.operations[operation].inputs.map(k => [k, `{${k}}`]))
+    return this.operations[operation].routes.map(r => ({ method: r.method, path: fill(r.path, { ...binding.fields, ...keep }) }))
+  }
+
+  // Whether a request for this operation must name the input: it is not optional, or every route uses it.
+  required(operation: Operation, input: string) {
+    return !this.spec.inputs[input].optional || this.operations[operation].routes.every(r => r.path.includes(`{${input}}`))
+  }
+
+  // The values one request supplies, checked against each input's format. Unknown names, missing
+  // required inputs and values in the wrong format are refused. Pick lists are checked by the caller.
+  values(operation: Operation, raw: unknown): Record<string, string> {
+    const op = this.operations[operation]
+    const given = raw ?? {}
+    if (typeof given !== "object" || Array.isArray(given)) throw new Error("Invalid inputs")
+    const entries = Object.entries(given as Record<string, unknown>)
+    if (entries.some(([k]) => !op.inputs.includes(k))) throw new Error("Invalid inputs")
+    for (const [k, v] of entries) if (!fieldValue(this.spec.inputs[k], v)) throw new Error("Invalid inputs")
+    if (op.inputs.some(k => !this.spec.inputs[k].optional && !Object.hasOwn(given, k))) throw new Error("Invalid inputs")
+    const values = Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b))) as Record<string, string>
+    usableRoutes(this.spec.operations[operation], values)
+    return values
   }
 
   // What a worker's code needs to reach the service. The key itself never leaves OpenShell.
@@ -52,6 +78,11 @@ export class ServiceDef {
     if (!binding) return this.operations
     return Object.fromEntries(Object.keys(this.operations).map(id =>
       [id, { ...this.operations[id], routes: this.routes(id, binding) }]))
+  }
+
+  // The exact routes a grant opens: fields and this request's values filled in.
+  granted(operation: Operation, binding: Binding, values: Record<string, string> = {}): Route[] {
+    return requestRoutes(this.spec.operations[operation], this.spec.inputs, values, binding.fields)
   }
 
   endpointPolicy(allowed: Route[], binding: Binding, bound = true, tool?: string): Policy {
@@ -68,18 +99,20 @@ export class ServiceDef {
       [binding.provider]: { endpoints: [endpoint], binaries: [{ path: this.spec.binary }] } } }
   }
 
-  policy(operation: Operation, binding: Binding, bound = true) {
-    return this.endpointPolicy(this.routes(operation, binding), binding, bound, this.operations[operation].mcp?.tool)
+  policy(operation: Operation, binding: Binding, bound = true, values: Record<string, string> = {}) {
+    return this.endpointPolicy(this.granted(operation, binding, values), binding, bound, this.operations[operation].mcp?.tool)
   }
 
   // Everything the runtime needs for one sandbox: one service, one resource revision, one operation.
-  scope(operation: Operation, binding: Binding) {
+  scope(operation: Operation, binding: Binding, values: Record<string, string> = {}) {
     const op = this.operations[operation]
     return {
+      // Present only when the request supplied values, so grants without inputs keep their shape.
+      ...(Object.keys(values).length ? { values } : {}),
       ...(op.mcp ? { mcp: { rule: op.mcp, host: binding.host, port: binding.port, path: op.routes[0].path } } : {}),
       operation, serviceId: this.id, service: this.spec.title, title: op.title, description: op.description,
       resource: binding.item ?? fixedResource(this.id),
-      image: this.spec.image, binary: this.spec.binary, policy: this.policy(operation, binding, true),
+      image: this.spec.image, binary: this.spec.binary, policy: this.policy(operation, binding, true, values),
       profile: this.spec.profile, header: this.spec.header, variable: this.spec.variable, provider: binding.provider,
       ...(binding.item ? { credential: { item: binding.item, revision: binding.revision! } } : {}),
       output: op.mcp ? "Pirlo calls the approved MCP tool. Only text results return to the agent." : "The agent's own Python code runs in this sandbox. It sees a placeholder, not the key. "

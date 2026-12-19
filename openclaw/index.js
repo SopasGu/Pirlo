@@ -154,8 +154,9 @@ export default {
   id: "pirlo",
   name: "Pirlo",
   register(api) {
-    // Paired mode serves every configured agent under the owner's rules. The legacy lab mode
-    // below serves two fixed worker roles with per-role tokens.
+    // Paired mode is the product: every configured agent, under the owner's rules. Without it the
+    // plugin runs lab mode, a CI test fixture with two fixed workers (front, status) and per-worker
+    // tokens against the simulated camera. Lab mode is not a way to run Pirlo.
     if (api.pluginConfig?.mode === "paired" || process.env.PIRLO_PAIRED === "1")
       return void paired(api, { base: pirloBase, ownerOrigin })
     const notify = reviewLinks(api)

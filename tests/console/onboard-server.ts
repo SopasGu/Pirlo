@@ -31,6 +31,7 @@ Object.assign(process.env, {
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const SITES = [["6f1c8e2a-5d4b-4f6e-9a8b-1c2d3e4f5a6b", "Default"], ["0b9e8d7c-6a5f-4e3d-8c2b-1a0f9e8d7c6b", "Guest network"]]
+const DEVICES = [["2c4e6a8b-1d3f-4a5b-9c7d-8e0f1a2b3c4d", "Office switch"]]
 const CAMERAS = [["65f1a2b3c4d5e6f708192a3b", "Front Door"], ["65f1a2b3c4d5e6f708192a3c", "Garage"], ["65f1a2b3c4d5e6f708192a3d", "Backyard"]]
 
 class Stand implements Runtime {
@@ -59,7 +60,7 @@ class Stand implements Runtime {
   async choices(binding: Binding, _name: string, route: { path: string }) {
     await pause(1500)
     if (!this.works(binding)) return { result: "key_rejected" }
-    return { result: "ok", options: route.path.endsWith("/sites") ? SITES : CAMERAS }
+    return { result: "ok", options: route.path.endsWith("/sites") ? SITES : route.path.endsWith("/devices") ? DEVICES : CAMERAS }
   }
 }
 

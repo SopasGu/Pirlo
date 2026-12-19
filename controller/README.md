@@ -1,6 +1,24 @@
 # Pirlo grant controller
 
-This prototype implements the grant lifecycle for a test client, optional [OpenClaw workers](../openclaw/README.md) and an independent test owner. It needs one pinned dependency, the `yaml` parser: run `npm ci --prefix controller` first. It runs on a disposable GitHub-hosted machine with real OpenShell 0.1.12, one synthetic provider and the two operations in [`services/protect-mock/operations.yaml`](../services/protect-mock/operations.yaml), or another file named by `PIRLO_SERVICE`. It has no route for credential export, shell commands, user-provided policies or arbitrary URLs.
+The controller decides what agents may do and tracks every grant: the Vault, the owner's rules, requests and approvals, OpenShell sandboxes and policies, the device relay, and the history. It needs one pinned dependency, the `yaml` parser: run `npm ci --prefix controller` first. It has no route for credential export, shell commands, user-provided policies or arbitrary URLs.
+
+## Settings for a real deployment
+
+Run `node controller/server.ts` as its own user with the OpenShell CLI configured for a dedicated gateway.
+
+| Setting | Purpose |
+| --- | --- |
+| `PIRLO_DB` | The SQLite file. One controller owns it. |
+| `PIRLO_PAIRED=1` | Paired mode: agent runtimes pair with a one-use code and act under the owner's rules. |
+| `PIRLO_SERVICES` | Comma-separated operations files, such as `services/protect/operations.yaml,services/network/operations.yaml`. |
+| `PIRLO_OWNER_SOCKET`, `PIRLO_OWNER_LOGIN`, `PIRLO_OWNER_ORIGIN` | The owner console behind Tailscale Serve. See [Owner identity](#owner-identity). |
+| `PIRLO_DROP_SOCKET`, `PIRLO_DROP_ORIGIN` | Optional desktop key page: its own socket and its own HTTPS origin, never the owner's. |
+| `PIRLO_RELAY_LISTEN`, `PIRLO_RELAY_PORTS` | Optional relay for pinned devices: the IPv4 address sandboxes reach `host.openshell.internal` at (127.0.0.1 when OpenShell runs sandboxes with host networking) and a port range such as `18800-18819`, one port per pinned item. |
+| `PIRLO_RELAY_CERT`, `PIRLO_RELAY_KEY` | The relay's certificate and key from [`relay-cert.sh`](relay-cert.sh). Add its CA to the gateway's `additional_ca_bundle`. |
+
+A paired gateway calls `GET /v1/access` for what its agent may request (with each operation's inputs and, for listed inputs, the device's options) and `POST /v1/grants` with `operation`, `resource`, `purpose`, `seconds` and `values`. A value in the wrong format is refused with 400, and one not on the device's list with 422.
+
+The lab settings below (`PIRLO_SERVICE`, `PIRLO_FRONT_TOKEN`, `PIRLO_STATUS_TOKEN`, a token-mode owner) run the CI labs against the simulated camera in [`services/protect-mock`](../services/protect-mock/operations.yaml).
 
 ## Run remotely
 
@@ -25,7 +43,7 @@ The controller has two mutually exclusive owner modes. Choose one at startup. In
 
 The intended proxy is [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with an HTTPS listener and a Unix socket backend. Pirlo checks the login on every socket request. It expects [Serve’s Unix proxy headers](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/serve.go), including `Host: localhost`, the original `X-Forwarded-Host` and an HTTPS `X-Forwarded-Proto`. API calls require a custom same-origin request header. Writes also require an exact Origin match. Serve must strip user-supplied identity headers. Anyone with access to the socket can impersonate the owner, so the proxy, controller account and host administrator are trusted. Never expose the socket to a worker or a shared group.
 
-The [VM lab](../tests/vm/README.md) uses a certificate-backed test proxy. Real Serve, tailnet policy and device identity still require separate validation.
+The [VM lab](../tests/vm/README.md) uses a certificate-backed test proxy. A home deployment runs behind real Tailscale Serve; the owner keeps every other device off the console with tailnet rules.
 
 ## API contract
 

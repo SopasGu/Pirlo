@@ -198,8 +198,10 @@ function scopeView(g) {
     if (!Array.isArray(rules.endpoints) || rules.endpoints.length !== 1) return
     const [endpoint] = rules.endpoints
     const routes = endpoint.rules.map(r => r.allow)
+    const values = s.values ?? {}
+    if (typeof values !== "object" || Array.isArray(values)) return
     const text = [s.service, s.title, s.description, s.output, endpoint.host, provider,
-      ...routes.flatMap(r => [r.method, r.path])]
+      ...routes.flatMap(r => [r.method, r.path]), ...Object.entries(values).flat()]
     if (!routes.length || !text.every(v => typeof v === "string" && v) || !Number.isInteger(endpoint.port)
         || endpoint.credential_binding?.provider !== provider) return
     return { provider, host: endpoint.host, port: endpoint.port, routes,
@@ -207,6 +209,10 @@ function scopeView(g) {
   } catch {}
 }
 const scopeTitle = g => scopeView(g) ? g.scope.title : "Scope unavailable"
+// What the agent named in its request, as the device names it: "Camera: Driveway".
+const inputTitle = (g, k) => data.vault?.adapters.find(a => a.service === g.scope.serviceId)?.inputs?.[k]?.title ?? k
+const requestValues = g => Object.entries(g.scope.values ?? {}).map(([k, v]) => [inputTitle(g, k), g.names?.[k] ?? v])
+const valuesLine = g => requestValues(g).map(([t, v]) => `<span class="value">${escapeText(t)}: <strong>${escapeText(v)}</strong></span>`).join("")
 const unreadable = "Can't show what this asks for. Approval is off."
 
 function scopeInfo(g, view) {
@@ -219,9 +225,10 @@ function scopeInfo(g, view) {
         <option value="${g.requestedSeconds}">${duration(g.requestedSeconds)} (requested)</option>
         ${presets.reverse().map(s => `<option value="${s}">${duration(s)}</option>`).join("")}
       </select></label>` : ""}
-    ${requested ? "" : `<p>${escapeText(g.scope.description)}</p>`}
+    <p>${escapeText(g.scope.description)}</p>
     <dl>
     <dt>Service</dt><dd>${escapeText(g.scope.service)}</dd>
+    ${requestValues(g).map(([t, v]) => `<dt>${escapeText(t)}</dt><dd>${escapeText(v)}</dd>`).join("")}
     <dt>Purpose</dt><dd>${escapeText(g.asserted.purpose)}</dd>
     <dt>How it runs</dt><dd>${escapeText(output)}</dd>
     <dt>Requested</dt><dd>${duration(g.requestedSeconds)}</dd>
@@ -248,7 +255,8 @@ function requestCard(g) {
       <div><h2>${escapeText(roleName(g.asserted.agent))}</h2>
       <small>${requester(g)}${duplicate ? " · #" + g.id.slice(-6) : ""}</small></div>
     </div>
-    ${view ? `<p class="operation">${escapeText(g.scope.description)}</p>
+    ${view ? `<p class="operation"><strong>${escapeText(g.scope.title)}</strong> · ${escapeText(g.scope.service)}</p>
+    ${requestValues(g).length ? `<p class="values">${valuesLine(g)}</p>` : ""}
     <div class="terms">
       <span class="duration">${icon("clock")}<span>${duration(g.requestedSeconds)}</span></span>
       ${scopeInfo(g, view)}
@@ -270,7 +278,7 @@ function grantCard(g) {
     <div class="meta">${pill(g.state)}
     ${running ? `<span>Closes in <strong data-until="${g.deadline}"></strong></span>` : ""}</div>
     <h2>${escapeText(roleName(g.asserted.agent))}</h2>
-    <p>${view ? escapeText(g.scope.service) + " · " + escapeText(g.scope.title) : "Can't show what this is for."}</p>
+    <p>${view ? [g.scope.service, g.scope.title, ...requestValues(g).map(([, v]) => v)].map(escapeText).join(" · ") : "Can't show what this is for."}</p>
     <small>${requester(g)} · #${g.id.slice(-6)}${g.policy?.mode === "auto" ? " · automatic" : ""}</small>
     ${warning ? `<p class="warn">${warning}</p>` : ""}
     ${!running && !warning && g.reason ? `<p>${labels[g.state]} · ${escapeText(g.reason.replaceAll("_", " "))}</p>` : ""}
@@ -286,9 +294,10 @@ const outcomes = {
   changed_outside_pirlo: "Changed outside Pirlo", rotate_failed: "Replace unconfirmed", remove_failed: "Removal unconfirmed",
   openshell_error: "OpenShell refused", pending: "In progress", cleanup_needed: "Key may still be in OpenShell",
   foreign_provider: "Replaced outside Pirlo", certificate_changed: "Certificate changed",
+  service_changed: "Service updated",
 }
 const actions = { adding: "Adding", added: "Added", rotated: "New key", removed: "Removed", tested: "Checked",
-  blocked: "Blocked", add_failed: "Add failed", fields_set: "Picked", trusted: "Certificate trusted" }
+  blocked: "Blocked", add_failed: "Add failed", fields_set: "Picked", trusted: "Certificate trusted", lists_read: "Lists read" }
 const adapterOf = service => data.vault.adapters.find(a => a.service === service)
 const grouped = hex => hex.slice(0, 16).toUpperCase().match(/.{4}/g).join(" ")
 
@@ -430,13 +439,15 @@ function advance() {
     if (Object.keys(w.values).length) {
       w.saving = true
       step("vault/" + item.id + "/fields", { fields: { ...item.fields, ...w.values } }, () => {
-        Object.assign(w, { values: {}, saving: false, step: "test" })
+        // Picking starts a new revision, which is checked again: wait for it before reading the result.
+        Object.assign(w, { values: {}, saving: false, step: "test", stale: item.revision })
         advance()
       }).finally(() => { w.saving = false })
       return
     }
     w.step = "test"
   }
+  if (w.stale === item.revision) return
   if (item.test?.result === "ok" && !item.busy) {
     // Without paired agents there is no one to allow: the key is ready.
     if (data.agents) w.step = "agents"

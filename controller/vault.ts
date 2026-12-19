@@ -125,7 +125,8 @@ export class Vault {
     return {
       adapters: this.adapters.map(s => {
         const spec = s.spec.vault!
-        return { service: s.id, title: s.title, hosts: spec.hosts, ports: spec.ports, fields: spec.fields, test: spec.test }
+        return { service: s.id, title: s.title, hosts: spec.hosts, ports: spec.ports, fields: spec.fields, test: spec.test,
+          inputs: s.spec.inputs }
       }),
       items: this.items().map(item => ({ ...this.public(item), busy: this.busy.get(item.id) ?? null,
         missing: this.missing(item), picked: this.picked.get(item.id) ?? null })),
@@ -371,7 +372,8 @@ export class Vault {
           ?? (item.fields[k] === v ? item.names?.[k] : undefined)
         if (name) names[k] = name
       }
-      const next = { ...item, fields, names, revision: randomUUID(), updated: this.now() }
+      // A new revision is checked again; the check also reads the lists per-request values come from.
+      const next = { ...item, fields, names, revision: randomUUID(), updated: this.now(), test: undefined, lists: undefined }
       this.store.vault(id, next, this.now(), "fields_set", "ok")
       this.changed(id)
       return this.public(next)
@@ -487,18 +489,47 @@ export class Vault {
     }
   }
 
-  // Send the adapter's read-only test request through OpenShell's own credential injection.
+  // The label the device gave a per-request value, when it is on the item's list for that input.
+  listed(id: string, input: string, value: string) {
+    return this.items().find(i => i.id === id)?.lists?.[input]?.options.find(o => o.id === value)?.label
+  }
+
+  // Read the device's list for every per-request input that has one. Called after a working test.
+  private async readLists(id: string, names: string[]) {
+    const item = this.get(id)
+    const service = this.adapter(item.service)
+    const lists: NonNullable<VaultItem["lists"]> = {}
+    for (const [key, input] of Object.entries(service.spec.inputs)) {
+      if (!input.choices) continue
+      const name = "pirlo-" + digest(randomUUID()).slice(0, 13)
+      names.push(name)
+      const reply = await this.runtime.choices!(this.binding(id), name, { method: "GET",
+        path: fill(input.choices.route.path, item.fields) }, input.choices)
+      names.pop()
+      if (reply.result !== "ok") return reply.result
+      lists[key] = { at: this.now(), options: options(input, reply.options) }
+    }
+    const current = this.items().find(i => i.id === id)
+    if (current && Object.keys(lists).length) this.store.vault(id, { ...current, lists, updated: this.now() }, this.now(), "lists_read", "ok")
+    return "ok"
+  }
+
+  // Send the adapter's read-only test request through OpenShell's own credential injection, then
+  // refresh the lists per-request values are checked against.
   test(id: string, data: unknown) {
     only(data, [])
     const item = this.get(id)
     this.claim(id, "test", item)
     const name = "pirlo-" + digest(randomUUID()).slice(0, 13)
+    const pending = [name]
     this.job = (async () => {
       let result = "setup_failed"
       try {
         try {
           await this.check(undefined, id)
           result = await this.runtime.probe!(this.binding(id), name)
+          pending.pop()
+          if (result === "ok") result = await this.readLists(id, pending)
         } catch (error) {
           const message = error instanceof Error ? error.message : ""
           result = ["Credential changed", "Credential unavailable"].includes(message) ? "changed_outside_pirlo"
@@ -511,7 +542,7 @@ export class Vault {
         // A failed history write must not crash the controller. The busy state still clears below.
       } finally {
         if (result === "cleanup_unconfirmed") {
-          this.leftovers.set(id, new Set([...this.leftovers.get(id) ?? [], name]))
+          this.leftovers.set(id, new Set([...this.leftovers.get(id) ?? [], ...pending]))
           this.busy.set(id, "cleanup")
         } else this.busy.delete(id)
       }
@@ -554,6 +585,17 @@ export class Vault {
   }
 
   async reconcile() {
+    // A service file that dropped a setup field (it became a per-request input, say): the item keeps
+    // working without it. Like any field change this is a new revision, so older requests cannot pass.
+    for (const item of this.items()) {
+      const spec = this.adapters.find(s => s.id === item.service)!.spec.vault!
+      const stale = Object.keys(item.fields).filter(k => !Object.hasOwn(spec.fields, k))
+      if (!stale.length) continue
+      const fields = Object.fromEntries(Object.entries(item.fields).filter(([k]) => !stale.includes(k)))
+      const names = Object.fromEntries(Object.entries(item.names ?? {}).filter(([k]) => !stale.includes(k)))
+      this.store.vault(item.id, { ...item, fields, names, revision: randomUUID(), updated: this.now() }, this.now(),
+        "fields_set", "service_changed")
+    }
     for (const item of this.items()) {
       try {
         await this.openRelay(item)

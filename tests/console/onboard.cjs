@@ -84,22 +84,14 @@ async function run() {
     await desk.reload()
     await desk.getByText("Waiting for your phone…").waitFor()
 
-    await phone.getByRole("heading", { name: "Camera" }).waitFor()
-    await phone.getByText("Reading the list with your key…").waitFor()
-    await phone.getByRole("button", { name: "Front Door" }).waitFor()
-    await capture("camera")
-    await phone.getByRole("button", { name: "Front Door" }).tap()
-    await phone.getByRole("heading", { name: "Front door preset" }).waitFor()
-    assert.equal(await phone.locator("#wiz-input").inputValue(), "1")
-    await capture("preset")
-    await tap("Next")
+    // Protect asks nothing more at setup: the agent names a camera in each request.
     await phone.getByText("Who can ask for it?").waitFor()
     await capture("agents")
     await phone.getByRole("button", { name: "main", exact: true }).tap()
     await phone.getByRole("button", { name: /main\s*Can ask/ }).waitFor()
     await capture("agents-set")
     await tap("Done")
-    await phone.locator(".item").filter({ hasText: "Front Door · 192.168.1.1" }).filter({ hasText: "Working" }).waitFor()
+    await phone.locator(".item").filter({ hasText: "UniFi Protect" }).filter({ hasText: "Working" }).waitFor()
 
     // Network, typed on the phone: a wrong key first, then the right one.
     await tap("Add a key")
@@ -122,13 +114,34 @@ async function run() {
     await phone.locator(".item").filter({ hasText: "Default · 192.168.1.1" }).filter({ hasText: "Working" }).waitFor()
     await capture("vault")
 
-    // The agent can now ask for camera status only: moving the camera stays Never.
+    // The agent can now ask to view cameras: moving one stays Never.
     await phone.goto(PHONE + "/console/#agents")
     await phone.locator("#agents-main, .agent").first().waitFor()
     await capture("rules")
     const main = phone.locator(".agent").filter({ has: phone.getByRole("heading", { name: "main" }) })
-    assert.match(await main.innerText(), /Read camera status[\s\S]*Ask every time/)
-    assert.match(await main.innerText(), /Check the front door[\s\S]*Never/)
+    assert.match(await main.innerText(), /View cameras[\s\S]*Ask every time/)
+    assert.match(await main.innerText(), /Move a camera[\s\S]*Never/)
+
+    // The agent names a camera from the console's own list; the owner sees it by name before deciding.
+    const gateway = { authorization: "Bearer " + token, origin: "", "x-pirlo-agent": "main",
+      "x-pirlo-session": randomBytes(32).toString("hex") }
+    const [view] = (await call(WORKER, "/v1/access", undefined, gateway)).filter(c => c.operation === "view")
+    const camera = view.inputs.find(i => i.name === "camera")
+    assert.deepEqual(camera.options.map(o => o.label), ["Front Door", "Garage", "Backyard"])
+    const unknown = await fetch(WORKER + "/v1/grants", { method: "POST", headers: { "content-type": "application/json",
+      ...gateway, "x-pirlo-call": "call-0" }, body: JSON.stringify({ resource: view.resource, operation: "view",
+      purpose: "Check the porch", seconds: 60, values: { camera: "ffffffffffffffffffffffff" } }) })
+    assert.equal(unknown.status, 422, "a camera the console does not list is refused")
+    const asked = await call(WORKER, "/v1/grants", { resource: view.resource, operation: "view", purpose: "Check the porch",
+      seconds: 60, values: { camera: camera.options[0].id } }, { ...gateway, "x-pirlo-call": "call-1" })
+    assert.equal(asked.state, "requested")
+    await phone.goto(PHONE + "/console/#grant/" + asked.id)
+    const card = phone.locator("#grant-" + asked.id)
+    await card.locator(".values").getByText("Front Door").waitFor()
+    assert.match(await card.innerText(), /View cameras · UniFi Protect[\s\S]*Camera: Front Door/)
+    await capture("request-values")
+    await card.getByRole("button", { name: "Deny" }).tap()
+    await phone.locator("#grant-" + asked.id + ".request").waitFor({ state: "detached" })
 
     for (const key of [PROTECT_KEY, NETWORK_KEY, WRONG_KEY]) {
       assert.ok(!seen.some(body => body.includes(key)), "a key came back in a response")

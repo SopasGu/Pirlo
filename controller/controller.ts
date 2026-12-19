@@ -158,7 +158,27 @@ export class Controller {
 
   // The scope a grant would have now. A grant whose recorded scope differs must not proceed.
   currentScope(g: Grant) {
-    return serviceById(g.scope.serviceId).scope(g.scope.operation, this.binding(g.scope.resource))
+    return serviceById(g.scope.serviceId).scope(g.scope.operation, this.binding(g.scope.resource), g.scope.values)
+  }
+
+  // A request's per-request values: right format, and on the device's own list when the input has one.
+  // Returns the display names the owner sees. Unknown values are refused, never guessed.
+  private checkValues(resource: string, operation: string, raw: unknown) {
+    const service = serviceById(this.binding(resource).service)
+    let values: Record<string, string>
+    try {
+      values = service.values(operation, raw)
+    } catch {
+      throw new Failure(400)
+    }
+    const names: Record<string, string> = {}
+    for (const [k, v] of Object.entries(values)) {
+      if (!service.inputs[k].choices) continue
+      const label = this.vault?.listed(resource, k, v)
+      if (label === undefined) throw new Failure(422)
+      names[k] = label
+    }
+    return { values, names }
   }
 
   // A grant whose credential changed since approval must not reach OpenShell again.
@@ -175,7 +195,7 @@ export class Controller {
   request(data: unknown, client = "lab", agent?: Agent) {
     // Paired mode admits only enrolled agents, and legacy mode only legacy clients.
     if (!!this.agents !== !!agent) throw new Failure(403)
-    fields(data, ["agent", "task", "purpose", "seconds", "operation", "resource"])
+    fields(data, ["agent", "task", "purpose", "seconds", "operation", "resource", "values"])
     const asserted = { agent: label(data.agent), task: label(data.task), purpose: label(data.purpose, true) }
     const operation = label(data.operation)
     const resource = data.resource === undefined ? this.defaultResource() : label(data.resource, false, true)
@@ -185,11 +205,13 @@ export class Controller {
     const rule = agent && this.agents!.rule(agent.id, resource, operation)
     // Never is the default: no rule, no request.
     if (agent && !rule) throw new Failure(403)
+    const { values, names } = this.checkValues(resource, operation, data.values)
     const limit = Math.min(service.operations[operation].maxSeconds, rule?.seconds ?? Infinity)
     // An Automatic rule about to end asks instead, so no automatic grant is cut to almost nothing.
     const mode = rule?.mode === "auto" && rule.expires! > this.now() + 5000 ? "auto" as const : "ask" as const
     const request = { client, asserted, requestedSeconds: seconds(data.seconds, limit),
-      scope: service.scope(operation, binding), ...(agent ? { policy: { agent: agent.id, mode } } : {}) }
+      scope: service.scope(operation, binding, values), ...(agent ? { policy: { agent: agent.id, mode } } : {}),
+      ...(Object.keys(names).length ? { names } : {}) }
     const old = this.store.byTask(request.client, asserted.task)
     if (old) {
       if (digest([old.asserted, old.requestedSeconds, old.scope]) !== digest([asserted, request.requestedSeconds, request.scope]))

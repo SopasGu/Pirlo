@@ -113,10 +113,13 @@ assert front == protect_mock.FRONT_VIEW and server.settings_writes == 1
 service = yaml.safe_load(Path(operations_path).read_text())
 # Owner-entered Vault fields fill a single path segment each; any sample value finds the documented template.
 vault = service.get("vault", {})
-params = {**service.get("params", {}), **{name: "1" for name in vault.get("fields", {})}}
+# Per-request inputs do the same, and each listed input's pick-list route must be documented too.
+inputs = service.get("inputs", {})
+params = {**service.get("params", {}), **{name: "1" for name in [*vault.get("fields", {}), *inputs]}}
 routes = [(name, route) for name, operation in service["operations"].items() for route in operation["allow"]]
 if vault:
     routes.append(("vault.test", vault["test"]["route"]))
+routes += [(f"inputs.{name}.choices", spec_["choices"]["route"]) for name, spec_ in inputs.items() if "choices" in spec_]
 for name, route in routes:
     method, path = route.split(" ", 1)
     path = path.format(**params).removeprefix(base)

@@ -2,13 +2,19 @@ import { operationId, parseToolRule, type ToolRule } from "./mcp.ts"
 import { parse } from "yaml"
 
 export interface Route { method: string, path: string }
-export interface OperationSpec { mcp?: ToolRule, title: string, description: string, routes: Route[], maxSeconds: number }
+// `inputs`: the per-request values (see InputSpec) this operation's routes use.
+export interface OperationSpec { mcp?: ToolRule, title: string, description: string, routes: Route[], maxSeconds: number,
+  inputs: string[] }
 export type FieldFormat = "hex" | "slug" | "digits" | "uuid"
 // `choices`: a read the owner's key makes once, through OpenShell, so the owner picks a value from a
 // list instead of typing an ID. `list` is the dotted path of the array in the reply ("" for the reply
 // itself); `id` and `label` name each entry's value and display name. `default` prefills the field.
 export interface Choices { route: Route, list: string, id: string, label: string }
 export interface FieldSpec { title: string, format: FieldFormat, min: number, max: number, choices?: Choices, default?: string }
+// A value the agent supplies with each request, such as which camera or device. The owner sees it
+// before approving, and the grant opens only the routes it fills. With `choices`, only a value from
+// the device's own list is accepted. `optional`: routes that use it are left out when it is not given.
+export interface InputSpec extends FieldSpec { optional?: boolean }
 export interface VaultSpec {
   // "private-ip": the owner enters one RFC 1918 IPv4 address. Otherwise an exact list of host names.
   hosts: "private-ip" | string[], ports: number[], fields: Record<string, FieldSpec>, test: Route, expect: number,
@@ -17,7 +23,7 @@ export interface Service {
   title: string, profile: string, provider: string, variable: string, header: string,
   // A fixed destination (a lab-managed key), or none when the owner adds the key in the Vault.
   endpoint?: { host: string, port: number }, vault?: VaultSpec, image: string, binary: string,
-  operations: Record<string, OperationSpec>,
+  inputs: Record<string, InputSpec>, operations: Record<string, OperationSpec>,
 }
 
 // Errors name the field, never the value: a rejected value may be a secret.
@@ -98,6 +104,37 @@ function route(value: unknown, field: string, params: Record<string, string>, fi
   return { method, path }
 }
 
+// One value: a setup field the owner picks, or a per-request input. `earlier` fields may fill its pick-list route.
+function fieldSpec(raw: unknown, field: string, key: string, params: Record<string, string>, earlier: string[],
+                   input = false): InputSpec {
+  text(key, field, /^[a-z][a-z0-9_]{0,31}$/)
+  if (Object.hasOwn(params, key)) throw new Invalid(field, "repeats a fixed parameter")
+  const f = object(raw, field, ["title", "format", "min", "max"], ["choices", ...(input ? ["optional"] : ["default"])])
+  if (typeof f.format !== "string" || !Object.hasOwn(formats, f.format)) throw new Invalid(field + ".format", "must be hex, slug, digits or uuid")
+  const min = integer(f.min, field + ".min", 1, 64)
+  const spec: InputSpec = { title: text(f.title, field + ".title", /^[^\p{C}]{1,60}$/u), format: f.format as FieldFormat,
+    min, max: integer(f.max, field + ".max", min, 64) }
+  if (f.default !== undefined) {
+    if (!fieldValue(spec, f.default)) throw new Invalid(field + ".default", "does not fit the field")
+    spec.default = f.default as string
+  }
+  if (f.optional !== undefined) {
+    if (typeof f.optional !== "boolean") throw new Invalid(field + ".optional", "must be true or false")
+    if (f.optional) spec.optional = true
+  }
+  if (f.choices !== undefined) {
+    const c = object(f.choices, field + ".choices", ["route", "list", "id", "label"])
+    // Earlier fields may fill the route, so a camera list can lead to that camera's settings.
+    const read = route(c.route, field + ".choices.route", params, earlier)
+    if (read.method !== "GET") throw new Invalid(field + ".choices.route", "must be a GET route")
+    spec.choices = { route: read,
+      list: c.list === "" ? "" : text(c.list, field + ".choices.list", /^[A-Za-z][A-Za-z0-9_]{0,31}(\.[A-Za-z][A-Za-z0-9_]{0,31}){0,3}$/),
+      id: text(c.id, field + ".choices.id", /^[A-Za-z][A-Za-z0-9_]{0,31}$/),
+      label: text(c.label, field + ".choices.label", /^[A-Za-z][A-Za-z0-9_]{0,31}$/) }
+  }
+  return spec
+}
+
 function vaultSpec(value: unknown, params: Record<string, string>, mcp: boolean): VaultSpec {
   const v = object(value, "vault", ["destination", "test"], ["fields"])
   const destination = object(v.destination, "vault.destination", ["hosts", "ports"])
@@ -111,30 +148,8 @@ function vaultSpec(value: unknown, params: Record<string, string>, mcp: boolean)
   const ports = destination.ports.map((p, i) => integer(p, `vault.destination.ports[${i}]`, 1, 65535))
   const rawFields = v.fields === undefined ? {} : object(v.fields, "vault.fields", [], Object.keys(v.fields ?? {}))
   const fields: Record<string, FieldSpec> = Object.create(null)
-  for (const [key, raw] of Object.entries(rawFields)) {
-    const field = "vault.fields." + key
-    text(key, field, /^[a-z][a-z0-9_]{0,31}$/)
-    if (Object.hasOwn(params, key)) throw new Invalid(field, "repeats a fixed parameter")
-    const f = object(raw, field, ["title", "format", "min", "max"], ["choices", "default"])
-    if (typeof f.format !== "string" || !Object.hasOwn(formats, f.format)) throw new Invalid(field + ".format", "must be hex, slug, digits or uuid")
-    const min = integer(f.min, field + ".min", 1, 64)
-    fields[key] = { title: text(f.title, field + ".title", /^[^\p{C}]{1,60}$/u), format: f.format as FieldFormat,
-      min, max: integer(f.max, field + ".max", min, 64) }
-    if (f.default !== undefined) {
-      if (!fieldValue(fields[key], f.default)) throw new Invalid(field + ".default", "does not fit the field")
-      fields[key].default = f.default as string
-    }
-    if (f.choices !== undefined) {
-      const c = object(f.choices, field + ".choices", ["route", "list", "id", "label"])
-      // Earlier fields may fill the route, so a camera list can lead to that camera's settings.
-      const read = route(c.route, field + ".choices.route", params, Object.keys(fields).filter(k => k !== key))
-      if (read.method !== "GET") throw new Invalid(field + ".choices.route", "must be a GET route")
-      fields[key].choices = { route: read,
-        list: c.list === "" ? "" : text(c.list, field + ".choices.list", /^[A-Za-z][A-Za-z0-9_]{0,31}(\.[A-Za-z][A-Za-z0-9_]{0,31}){0,3}$/),
-        id: text(c.id, field + ".choices.id", /^[A-Za-z][A-Za-z0-9_]{0,31}$/),
-        label: text(c.label, field + ".choices.label", /^[A-Za-z][A-Za-z0-9_]{0,31}$/) }
-    }
-  }
+  for (const [key, raw] of Object.entries(rawFields))
+    fields[key] = fieldSpec(raw, "vault.fields." + key, key, params, Object.keys(fields))
   const test = object(v.test, "vault.test", ["route", "expect"])
   const probe = route(test.route, "vault.test.route", params)
   if (mcp && probe.method !== "POST") throw new Invalid("vault.test.route", "MCP requires POST")
@@ -155,7 +170,7 @@ export function loadService(source: string): Service {
   } catch {
     throw new Invalid("file", "is not valid YAML")
   }
-  const root = object(data, "root", ["service", "operations"], ["params", "vault", "protocol"])
+  const root = object(data, "root", ["service", "operations"], ["params", "vault", "inputs", "protocol"])
   const s = object(root.service, "service", ["title", "profile", "provider", "credential", "sandbox"], ["endpoint"])
   const credential = object(s.credential, "service.credential", ["variable", "header"])
   if ((s.endpoint === undefined) === (root.vault === undefined))
@@ -173,6 +188,17 @@ export function loadService(source: string): Service {
       || s.profile !== "pirlo-mcp")) throw new Invalid("protocol", "requires the MCP Vault profile")
   const vault = root.vault === undefined ? undefined : vaultSpec(root.vault, params, mcp)
   const fieldNames = vault ? Object.keys(vault.fields) : []
+  if (mcp && root.inputs !== undefined) throw new Invalid("inputs", "are not supported with MCP")
+  const rawInputs = root.inputs === undefined ? {} : object(root.inputs, "inputs", [], Object.keys(root.inputs ?? {}))
+  if (Object.keys(rawInputs).length > 8) throw new Invalid("inputs", "must define at most 8 inputs")
+  const inputs: Record<string, InputSpec> = Object.create(null)
+  for (const [key, raw] of Object.entries(rawInputs)) {
+    if (fieldNames.includes(key)) throw new Invalid("inputs." + key, "repeats a vault field")
+    // A pick list is read with the owner's key, so it needs a Vault item. Its route may use setup fields only.
+    inputs[key] = fieldSpec(raw, "inputs." + key, key, params, fieldNames, true)
+    if (inputs[key].choices && !vault) throw new Invalid("inputs." + key + ".choices", "needs a vault section")
+  }
+  const placeholders = [...fieldNames, ...Object.keys(inputs)]
   const image = sandbox.image
   if (typeof image !== "string" || !/^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/.test(image))
     throw new Invalid("service.sandbox.image", "must be pinned by sha256 digest")
@@ -186,14 +212,15 @@ export function loadService(source: string): Service {
     const op = object(rawOperations[id], field, ["title", "description", "allow", "max_seconds", ...(mcp ? ["mcp"] : [])])
     if (!Array.isArray(op.allow) || op.allow.length < 1 || op.allow.length > 16)
       throw new Invalid(field + ".allow", "must list 1 to 16 routes")
-    const routes = op.allow.map((r, i) => route(r, `${field}.allow[${i}]`, params, fieldNames))
+    const routes = op.allow.map((r, i) => route(r, `${field}.allow[${i}]`, params, placeholders))
     if (new Set(routes.map(r => r.method + " " + r.path)).size !== routes.length)
       throw new Invalid(field + ".allow", "repeats a route")
     const rule = mcp ? parseToolRule(op.mcp, secretLike) : undefined
     if (rule && (operationId(rule) !== id || routes.length !== 1 || routes[0].method !== "POST"
         || routes[0].path !== vault!.test.path)) throw new Invalid(field, "must match its MCP rule and endpoint")
+    const used = Object.keys(inputs).filter(k => routes.some(r => r.path.includes(`{${k}}`)))
     operations[id] = {
-      ...(rule ? { mcp: rule } : {}),
+      ...(rule ? { mcp: rule } : {}), inputs: used,
       title: text(op.title, field + ".title", /^[^\p{C}]{1,60}$/u),
       description: text(op.description, field + ".description", /^[^\p{C}]{1,300}$/u),
       routes, maxSeconds: integer(op.max_seconds, field + ".max_seconds", 1, 300),
@@ -207,6 +234,26 @@ export function loadService(source: string): Service {
     header: text(credential.header, "service.credential.header", /^[A-Za-z0-9-]{1,64}$/),
     ...(s.endpoint === undefined ? { vault } : { endpoint: fixedEndpoint(s.endpoint) }),
     image, binary: text(sandbox.binary, "service.sandbox.binary", /^(\/[A-Za-z0-9._-]+)+$/),
-    operations,
+    inputs: checkUsed(inputs, operations), operations,
   }
+}
+
+function checkUsed(inputs: Record<string, InputSpec>, operations: Record<string, OperationSpec>) {
+  for (const key of Object.keys(inputs))
+    if (!Object.values(operations).some(op => op.inputs.includes(key))) throw new Invalid("inputs." + key, "is not used by any operation")
+  return inputs
+}
+
+// The routes one request opens: placeholders filled, and routes needing an optional input it left out dropped.
+// Values must already be checked. Throws when no route remains.
+export function requestRoutes(op: OperationSpec, inputs: Record<string, InputSpec>, values: Record<string, string>,
+                              fields: Record<string, string>) {
+  const given = { ...fields, ...values }
+  return usableRoutes(op, values).map(r => ({ method: r.method, path: fill(r.path, given) }))
+}
+
+export function usableRoutes(op: OperationSpec, values: Record<string, string>) {
+  const routes = op.routes.filter(r => op.inputs.every(k => Object.hasOwn(values, k) || !r.path.includes(`{${k}}`)))
+  if (!routes.length) throw new Error("No route for these inputs")
+  return routes
 }

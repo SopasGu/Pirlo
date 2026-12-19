@@ -19,6 +19,8 @@ export interface Grant {
   reason?: string
   // Paired mode: the enrolled agent that asked, and whether its rule asked the owner or issued it automatically.
   policy?: { agent: string, mode: "ask" | "auto" }
+  // What the device calls the request's values when Pirlo checked them, for display only.
+  names?: Record<string, string>
 }
 
 // Metadata only. Pirlo never stores, returns or logs a key: OpenShell holds it under `provider`.
@@ -38,6 +40,8 @@ export interface VaultItem {
   pin?: string, relay?: number, pinFailed?: number,
   // Display names the device gave for chosen field values. Never used to reach the device.
   names?: Record<string, string>,
+  // The device's own lists for per-request inputs, read with the item's key on each check.
+  lists?: Record<string, { at: number, options: { id: string, label: string }[] }>,
 }
 
 export class Store {

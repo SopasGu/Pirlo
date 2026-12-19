@@ -1,12 +1,14 @@
-# UniFi Network, read only, added by the owner in Pirlo's Vault. No secrets or addresses go in
+# UniFi Network, added by the owner in Pirlo's Vault. No secrets or addresses go in
 # this file: the owner picks the console and site on the phone, and the key goes straight to
 # OpenShell's credential store under the provider named below.
 #
 # Routes follow the official UniFi Network API 10.6.102 (developer.ui.com), whose server is
-# /integration. Not verified against a live console: the /proxy/network prefix and the
-# X-API-Key header are assumed by analogy with UniFi Protect on the same consoles.
+# /proxy/network/integration on a local console; every route below is a documented path. The
+# /proxy/network prefix and X-API-Key header work on a live console.
 # Pagination (offset, limit up to 200) and filter are query parameters. OpenShell matches the
-# path only, so they pass through; on these GET routes they narrow what is read.
+# path only, so they pass through; on these GET routes they narrow what is read. On the POST
+# routes the body names the action; the API offers one per route (RESTART for a device,
+# POWER_CYCLE for a port), so the path alone decides what the grant can do.
 service:
   title: UniFi Network
   profile: pirlo-network          # OpenShell provider profile, see profile.yaml
@@ -33,16 +35,49 @@ vault:
     route: GET /proxy/network/integration/v1/info
     expect: 200
 
+# Values the agent names in each request. The owner sees them before approving, and the grant
+# opens only the routes they fill. A device must be one the console lists.
+inputs:
+  device:
+    title: Device
+    format: uuid
+    min: 36
+    max: 36
+    optional: true
+    choices:
+      route: GET /proxy/network/integration/v1/sites/{site}/devices
+      list: data
+      id: id
+      label: name
+  port:
+    title: Port
+    format: digits
+    min: 1
+    max: 3
+
 operations:
-  clients:
-    title: List connected clients
-    description: Read the site's connected clients, page by page. Read only.
+  view:
+    title: View network
+    description: Read the console, its sites, the site's devices and connected clients. With a device named, also that device's details and latest statistics. Read only.
     allow:
-      - GET /proxy/network/integration/v1/sites/{site}/clients
-    max_seconds: 300
-  sites:
-    title: List sites
-    description: Read the console's local sites. Read only.
-    allow:
+      - GET /proxy/network/integration/v1/info
       - GET /proxy/network/integration/v1/sites
+      - GET /proxy/network/integration/v1/sites/{site}/devices
+      - GET /proxy/network/integration/v1/sites/{site}/clients
+      - GET /proxy/network/integration/v1/sites/{site}/devices/{device}
+      - GET /proxy/network/integration/v1/sites/{site}/devices/{device}/statistics/latest
+    max_seconds: 300
+  restart:
+    title: Restart a device
+    description: Send an action, such as restart, to one device. Its clients may drop while it restarts.
+    allow:
+      - POST /proxy/network/integration/v1/sites/{site}/devices/{device}/actions
+      - GET /proxy/network/integration/v1/sites/{site}/devices/{device}
+    max_seconds: 300
+  power_cycle:
+    title: Power-cycle a port
+    description: Cut and restore PoE power on one port of one switch. Whatever it powers restarts.
+    allow:
+      - POST /proxy/network/integration/v1/sites/{site}/devices/{device}/interfaces/ports/{port}/actions
+      - GET /proxy/network/integration/v1/sites/{site}/devices/{device}
     max_seconds: 300
