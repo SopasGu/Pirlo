@@ -269,6 +269,18 @@ export class Agents {
     })
   }
 
+  // Rules for operations a service no longer has (its file changed) go, and say so.
+  dropStale(exists: (resource: string, operation: string) => boolean) {
+    const gone = this.rules().filter(r => !exists(r.resource, r.operation))
+    if (!gone.length) return
+    this.tx(() => {
+      for (const r of gone) {
+        this.store.db.prepare("DELETE FROM rules WHERE agent = ? AND resource = ? AND operation = ?").run(r.agent, r.resource, r.operation)
+        this.audit("controller", "rule_cleared", r.agent, { resource: r.resource, operation: r.operation, reason: "operation_removed" })
+      }
+    })
+  }
+
   // Automatic rules that reached their end fall back to Ask, and say so.
   lapse() {
     const now = this.now()

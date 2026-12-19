@@ -145,3 +145,19 @@ test("starter rules on the UniFi services allow asking for the views only; moves
   for (const item of [network, protect])
     assert.deepEqual(c.starterRules({ agent: main.id, resource: item.id }).map(r => [r!.operation, r!.mode]), [["view", "ask"]])
 })
+
+test("rules for operations a service file no longer has are cleared at startup, with an audit line", async () => {
+  const store = new Store(":memory:")
+  const c = new Controller(store, new Lab(), () => 1000, true)
+  const agents = c.agents!
+  const { token } = agents.pair({ code: agents.pairing().code, name: "home" })
+  const [main] = agents.sync(agents.gateway(token)!, { agents: ["main"] }).map(a => agents.agent(a.enrollment)!)
+  const network = await c.vault!.add({ service: "network", host: "192.168.1.1", port: 443, fields: { site: SITE }, key: KEYS.network })
+  c.starterRules({ agent: main.id, resource: network.id })
+  // A rule saved under an earlier file's operation name.
+  const old = { ...agents.rules()[0], operation: "clients" }
+  store.db.prepare("INSERT INTO rules VALUES (?, ?, ?, ?)").run(old.agent, old.resource, old.operation, JSON.stringify(old))
+  await c.recover()
+  assert.deepEqual(agents.rules().map(r => r.operation), ["view"])
+  assert.ok(agents.history().some(e => e.action === "rule_cleared" && e.detail?.operation === "clients"))
+})

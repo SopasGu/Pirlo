@@ -383,6 +383,9 @@ export class Controller {
 
   async recover() {
     await this.vault?.reconcile()
+    // A resource that is gone takes its rules along elsewhere; here, operations a service file dropped.
+    const resources = new Map(this.resources().map(r => [r.resource, r.operations]))
+    this.agents?.dropStale((resource, operation) => !resources.has(resource) || Object.hasOwn(resources.get(resource)!, operation))
     this.agents?.lapse()
     const live = await this.runtime.inventory()
     for (const id of this.store.pendingIds()) {
