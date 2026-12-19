@@ -40,7 +40,7 @@ export const parameters = {
       seconds: { type: "integer", description: "How long you need it, up to the listed maximum" },
       values: { type: "object", additionalProperties: { type: "string" },
         description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id. "
-          + "A route that uses an input, such as one camera's snapshot, opens only when you name its value here." },
+          + "A route that uses an input opens only when you name its value here." },
       arguments: { type: "object", description: "MCP arguments from the operation. Never include code." },
       code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters. Print what you need." },
     },
@@ -54,7 +54,7 @@ export const parameters = {
       seconds: { type: "integer", description: "How long you need it, up to the listed maximum" },
       values: { type: "object", additionalProperties: { type: "string" },
         description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id. "
-          + "A route that uses an input, such as one camera's snapshot, opens only when you name its value here." },
+          + "A route that uses an input opens only when you name its value here." },
     },
     required: ["purpose"],
   },
@@ -314,8 +314,8 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
         }
         const outcome = grant => ({ grantId: grant.id, state: grant.state, deadline: grant.deadline,
           ...(grant.state === "active" ? {} : { next: NEXT[grant.state] ?? NEXT.closed }) })
-        // Routes that use an input this request did not name stay closed, such as one camera's snapshot when no
-        // camera was named. Say so with the grant, so the agent asks again with the value instead of guessing why.
+        // Routes that use an input this request did not name stay closed. Say so with the grant, so the agent asks
+        // again with the value instead of guessing why its call was refused.
         const unopened = cell => {
           const named = Object.keys(input.values ?? {})
           const missing = (cell.inputs ?? []).map(i => i.name).filter(k => !named.includes(k))
