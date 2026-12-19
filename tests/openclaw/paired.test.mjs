@@ -38,19 +38,19 @@ async function pirlo({ access = [cell], states = [] } = {}) {
 }
 
 function host(fake, config = { mode: "paired", pairingCode: "ABCD-EFGH-JKLM" }) {
-  const tools = {}, hooks = {}, services = [], injected = [], warnings = []
+  const tools = {}, hooks = {}, services = [], injected = [], warnings = [], guidance = []
   const api = {
     pluginConfig: config, logger: { warn: t => warnings.push(t), info() {} },
     on: (name, fn) => { hooks[name] = fn },
     registerService: s => services.push(s),
-    registerTool: (factory, { name }) => { tools[name] = factory },
+    registerTool: (factory, { name, promptGuidance }) => { tools[name] = factory; if (promptGuidance) guidance.push(promptGuidance) },
   }
   const plugin = paired(api, { base: fake.base, ownerOrigin: "https://owner.test", config,
     execute: async (_bin, args) => { injected.push(JSON.parse(args[4])) } })
   const stateDir = mkdtempSync(join(tmpdir(), "pirlo-paired-"))
   const start = (agents = { entries: { main: {}, front: {}, patrol: {} } }) =>
     services[0].start({ config: { agents }, stateDir, logger: api.logger })
-  return { tools, hooks, services, injected, warnings, plugin, stateDir, start,
+  return { tools, hooks, services, injected, warnings, guidance, plugin, stateDir, start,
     tool: (name, ctx = front) => tools[name](ctx) }
 }
 
@@ -179,6 +179,10 @@ test("each turn the agent is told what Pirlo offers it, or that nothing is allow
   try {
     const h = host(fake)
     assert.equal(await h.hooks.before_prompt_build({}, front), undefined, "nothing before pairing")
+    // Standing guidance, on one tool, needs no conversation access and names no service.
+    assert.equal(h.guidance.length, 1)
+    assert.match(h.guidance[0], /only way you can reach those services: do not look for keys/)
+    assert.match(h.guidance[0], /pirlo_list_access[\s\S]*pirlo_run/)
     await h.start()
     const allowed = { ...front, toolAuthority: { allows: name => name === "pirlo_list_access", assertActive() {} } }
     const { appendSystemContext: text } = await h.hooks.before_prompt_build({}, allowed)

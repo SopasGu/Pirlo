@@ -73,6 +73,15 @@ const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 // What the agent is told each turn: what Pirlo can reach for it, so it turns to Pirlo when the user
 // asks about one of the owner's services instead of looking for keys or calling the service itself.
 // Everything in it comes from Pirlo's answer for this agent, which comes from the service files.
+// Standing guidance OpenClaw puts in the system prompt whenever Pirlo's tools are callable. It needs no
+// access to the conversation, so it works for every owner; the per-turn note below adds this agent's
+// services when the owner also grants conversation access.
+export const GUIDANCE = "Pirlo holds the owner's keys for some of their own services, such as home devices and accounts. "
+  + "It is the only way you can reach those services: do not look for keys, log in, or call them directly. When the "
+  + "user asks about one of the owner's own devices, accounts or services, call pirlo_list_access to see what Pirlo "
+  + "can reach for you, then pirlo_run for a one-off task. If Pirlo does not give access, tell the user what its "
+  + "`next` field says; there is nothing to troubleshoot on this machine."
+
 export const NOTHING = "Pirlo is paired with this gateway, but the owner has not allowed you anything through it. If the "
   + "user asks about their own devices or accounts, tell them they can allow it in the Pirlo console under Agents. "
   + "There is nothing to troubleshoot on this machine."
@@ -346,7 +355,8 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
     }
   }
 
-  for (const toolName of Object.keys(descriptions)) api.registerTool(ctx => tool(ctx, toolName), { name: toolName })
+  for (const toolName of Object.keys(descriptions)) api.registerTool(ctx => tool(ctx, toolName),
+    { name: toolName, ...(toolName === "pirlo_list_access" ? { promptGuidance: GUIDANCE } : {}) })
 
   // Each turn that may call Pirlo's tools, say what Pirlo offers this agent. The answer changes only
   // when the owner changes a rule, so it is kept for 30 seconds and goes in the stable system context.

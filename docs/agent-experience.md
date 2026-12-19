@@ -31,7 +31,11 @@ Each cause is general. None is about cameras, OpenClaw's model choice or this ow
 
 ## What we built
 
-### 1. A note every turn (D52)
+### 1. Standing guidance, and a note every turn (D52)
+
+Whenever Pirlo's tools are callable, OpenClaw adds the plugin's tool guidance to the system prompt: Pirlo is the only way to the owner's own services, do not look for keys or log in, check `pirlo_list_access`, use `pirlo_run`. It names no service and needs nothing but OpenClaw's default prompt permission.
+
+OpenClaw treats every prompt hook as conversation access, which a plugin from outside OpenClaw must be granted. A credential broker should not need to read conversations, so the specific note below is optional. An owner who grants it gets the agent's own services listed every turn. Without it, the agent learns them from one `pirlo_list_access` call.
 
 Before each turn that may call Pirlo's tools, the plugin adds a short note to the agent's system context:
 
