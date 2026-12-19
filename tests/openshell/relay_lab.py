@@ -98,8 +98,9 @@ def serve(work, name):
 def start(work, cleanup, log):
     env = dict(os.environ, PIRLO_DB=str(work / "relay.db"), PIRLO_OWNER_TOKEN=OWNER, PIRLO_CLIENT_TOKEN=CLIENT, PIRLO_PAIRED="1",
                PIRLO_SERVICES=",".join(str(ROOT / "services" / s / "operations.yaml") for s in ("protect", "network")),
-               # Sandboxes reach the host at host.openshell.internal; the relay listens for them there.
-               PIRLO_RELAY_LISTEN="0.0.0.0", PIRLO_RELAY_PORTS="%d-%d" % RELAY_PORTS,
+               # With host networking (a gateway on 127.0.0.1) OpenShell's proxy maps
+               # host.openshell.internal to 127.0.0.1, so the relay listens only there.
+               PIRLO_RELAY_LISTEN="127.0.0.1", PIRLO_RELAY_PORTS="%d-%d" % RELAY_PORTS,
                PIRLO_RELAY_CERT=str(work / "relay/relay.pem"), PIRLO_RELAY_KEY=str(work / "relay/relay.key"))
     output = open(log, "ab")
     cleanup.callback(output.close)

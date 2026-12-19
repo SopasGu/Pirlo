@@ -46,8 +46,8 @@ openssl req -new -newkey rsa:2048 -nodes -subj /CN=host.openshell.internal \
 openssl x509 -req -days 1 -in "$work/server.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" \
     -extfile <(echo 'subjectAltName=DNS:host.openshell.internal,IP:127.0.0.1') -out "$work/server.pem"
 if [[ ${PIRLO_RELAY:-} == 1 ]]; then
-    # Pirlo's relay CA, limited to host.openshell.internal and the Docker bridge, trusted at gateway start.
-    bash ../../controller/relay-cert.sh "$work/relay" 172.17.0.1
+    # Pirlo's relay CA, limited to host.openshell.internal and loopback, trusted at gateway start.
+    bash ../../controller/relay-cert.sh "$work/relay" 127.0.0.1
     cat "$work/relay/relay-ca.pem" >> "$work/ca.pem"
 fi
 cat > "$work/gateway.toml" <<EOF
