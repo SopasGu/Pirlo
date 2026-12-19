@@ -172,3 +172,31 @@ test("paired MCP tools expose constrained arguments and never send code alongsid
     await assert.rejects(h.tool("pirlo_execute").execute("bad", { ...input, code: "print(1)" }))
   } finally { await fake.close() }
 })
+
+test("each turn the agent is told what Pirlo offers it, or that nothing is allowed yet", async () => {
+  const fake = await pirlo({ access: [{ ...cell, inputs: [{ name: "camera", title: "Camera", required: true }] }] })
+  try {
+    const h = host(fake)
+    assert.equal(await h.hooks.before_prompt_build({}, front), undefined, "nothing before pairing")
+    await h.start()
+    const allowed = { ...front, toolAuthority: { allows: name => name === "pirlo_list_access", assertActive() {} } }
+    const { appendSystemContext: text } = await h.hooks.before_prompt_build({}, allowed)
+    assert.match(text, /only way you can reach them/)
+    assert.match(text, /- Camera: Check the front door \(the owner approves each time, up to 2 min; you name the camera\)/)
+    const access = fake.calls.filter(c => c.url === "/v1/access")
+    assert.equal(access.length, 1)
+    assert.equal(access[0].agent, "front")
+    // Kept for 30 seconds, and skipped on a turn that may not call Pirlo's tools.
+    await h.hooks.before_prompt_build({}, allowed)
+    assert.equal(fake.calls.filter(c => c.url === "/v1/access").length, 1)
+    assert.equal(await h.hooks.before_prompt_build({}, { ...front, toolAuthority: { allows: () => false } }), undefined)
+  } finally { await fake.close() }
+  const empty = await pirlo({ access: [] })
+  try {
+    const h = host(empty)
+    await h.start()
+    const { appendSystemContext: text } = await h.hooks.before_prompt_build({}, front)
+    assert.match(text, /not allowed you anything/)
+    assert.match(text, /Pirlo console under Agents/)
+  } finally { await empty.close() }
+})

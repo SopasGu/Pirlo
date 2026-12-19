@@ -55,6 +55,25 @@ export const parameters = {
 const pending = ["requested", "approved", "provisioning"]
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 
+// What the agent is told each turn: what Pirlo lets it reach, so it knows to ask Pirlo when the
+// user asks about one of the owner's devices or accounts. Built from Pirlo's answer for this agent.
+export function brief(cells) {
+  const clean = (text, max) => String(text ?? "").replace(/[\p{C}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max)
+  if (!cells.length)
+    return "Pirlo is paired with this gateway, but the owner has not allowed you anything through it yet. If the user "
+      + "asks about their own devices or accounts, tell them they can allow it in the Pirlo console under Agents."
+  const lines = cells.slice(0, 40).map(c => {
+    const asks = (c.inputs ?? []).map(i => clean(i.title, 40).toLowerCase()).filter(Boolean)
+    const minutes = Math.max(1, Math.round((Number(c.seconds) || 60) / 60))
+    return `- ${clean(c.service, 60)}: ${clean(c.title, 80)} (${c.mode === "auto" ? "starts at once" : "the owner approves each time"}`
+      + `, up to ${minutes} min${asks.length ? "; you name the " + asks.join(" and ") : ""})`
+  })
+  return ["Pirlo holds the owner's keys for these services and is the only way you can reach them. You never see a key.",
+    ...lines,
+    "When the user asks about one of these, use Pirlo: pirlo_list_access for the details and options, pirlo_request_access "
+      + "with a short purpose, pirlo_execute while the grant is active, then pirlo_release_access."].join("\n")
+}
+
 // The configured agent ids, from the host's own helper when it is available.
 export async function agentIds(config) {
   try {
@@ -263,5 +282,25 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
   }
 
   for (const toolName of Object.keys(descriptions)) api.registerTool(ctx => tool(ctx, toolName), { name: toolName })
+
+  // Each turn that may call Pirlo's tools, say what Pirlo offers this agent. The answer changes only
+  // when the owner changes a rule, so it is kept for 30 seconds and goes in the stable system context.
+  const briefs = new Map()
+  api.on("before_prompt_build", async (_event, ctx) => {
+    const agent = ctx?.agentId, session = ctx?.sessionKey
+    if (!token || !agent || !session) return
+    if (ctx.toolAuthority && !ctx.toolAuthority.allows("pirlo_list_access")) return
+    let kept = briefs.get(agent)
+    if (!kept || Date.now() - kept.at > 30_000) {
+      try {
+        kept = { at: Date.now(), text: brief(await call("access", { agent, session, timeout: 5000 })) }
+      } catch {
+        return
+      }
+      briefs.set(agent, kept)
+    }
+    ctx.toolAuthority?.assertActive?.()
+    return { appendSystemContext: kept.text }
+  }, { requiresToolAuthority: true })
   return { ensurePaired, sync, endSession, notify, parents }
 }
