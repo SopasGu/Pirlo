@@ -23,6 +23,8 @@ jobs:
           "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install chromium --only-shell
           "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install --with-deps webkit
           echo "NODE_PATH=$RUNNER_TEMP/ui/node_modules" >> "$GITHUB_ENV"
+      - name: Add UniFi keys from the phone and the desktop key page
+        run: node tests/console/onboard.cjs
       - name: Build and test the standalone sample
         run: |
           node tests/console/build.mjs

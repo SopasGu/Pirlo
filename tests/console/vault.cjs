@@ -30,48 +30,47 @@ async function run() {
     await page.goto(base + "/console/#vault")
     await page.locator("#token").fill(owner)
     await page.getByRole("button", { name: "Unlock console" }).click()
-    await page.locator("#vault-add").waitFor()
-
-    // Add with the wrong key first: the test must show OpenShell sent it and the camera refused it.
-    await page.locator("#vault-host").selectOption("host.openshell.internal")
-    await page.locator("#vault-port").selectOption("18766")
-    await page.locator("#vault-field-camera").fill("demo")
-    await page.locator("#vault-field-preset").fill("1")
-    await page.locator("#vault-key").fill(wrong)
-    // The history panel repeats earlier labels, so every wait targets this item's own state or the
-    // exact notice, which the console shows only once it accepts taps again.
+    const tap = name => page.getByRole("button", { name, exact: true }).tap()
     const notice = text => page.locator("#notice").filter({ hasText: text }).waitFor()
-    const lastTest = pattern => page.locator('article[id^="vault-"] dd').filter({ hasText: pattern }).first()
-      .waitFor({ timeout: 180000 })
-    // Changes wait while a test sandbox is being removed, as the owner would.
-    const settled = () => page.getByText("A test sandbox is still being removed").waitFor({ state: "detached", timeout: 180000 })
-    await page.getByRole("button", { name: "Save to OpenShell" }).tap()
-    await notice("Saved to OpenShell")
-    await page.getByRole("button", { name: "Rotate key" }).waitFor()
+    const item = page.locator("article.item")
+    // Changes wait while a check sandbox is being removed, as the owner would.
+    const settled = () => page.getByText("Removing a check sandbox").waitFor({ state: "detached", timeout: 180000 })
+
+    // Add with the wrong key first: the check must show OpenShell sent it and the camera refused it.
+    await tap("Add a key")
+    await page.locator("#wiz-port").selectOption("18766")
+    await page.getByRole("button", { name: /host\.openshell\.internal/ }).tap()
+    await page.locator("#vault-key").fill(wrong)
+    await tap("Save")
+    await page.getByRole("heading", { name: "Camera ID" }).waitFor()
     assert.equal(await page.locator("#vault-key").count(), 0, "the key field must be gone once saved")
-    await page.getByRole("button", { name: "Test", exact: true }).tap()
-    await notice("Test started")
-    // A test provisions and removes a sandbox; the API lab allows it two minutes too.
-    await lastTest(/^Key rejected · /)
+    await page.locator("#wiz-input").fill("demo")
+    await tap("Next")
+    await page.getByRole("heading", { name: "Front door preset" }).waitFor()
+    await page.locator("#wiz-input").fill("1")
+    await tap("Next")
+    // A check provisions and removes a sandbox; the API lab allows it two minutes too.
+    await page.locator("#wizard").getByText("Key rejected").waitFor({ timeout: 180000 })
+    await page.screenshot({ path: "artifacts/vault-rejected.png", scale: "css" })
     await settled()
 
-    await page.getByRole("button", { name: "Rotate key" }).tap()
+    await tap("New key")
     await page.locator("#vault-new-key").fill(key)
-    await page.getByRole("button", { name: "Rotate", exact: true }).tap()
-    await notice("Key rotated in OpenShell")
-    await lastTest(/^Not tested yet$/)
+    await page.locator("dialog").getByRole("button", { name: "Save", exact: true }).tap()
+    await notice("Added")
+    await item.filter({ hasText: "Working" }).waitFor({ timeout: 180000 })
     await settled()
-    await page.getByRole("button", { name: "Test", exact: true }).tap()
-    await notice("Test started")
-    await lastTest(/^Passed · /)
+    await item.getByRole("button", { name: "Check", exact: true }).tap()
+    await item.filter({ hasText: "Checking…" }).waitFor()
+    await item.filter({ hasText: "Working" }).waitFor({ timeout: 180000 })
     await settled()
     await page.evaluate(() => document.fonts.ready)
     await page.screenshot({ path: "artifacts/vault.png", scale: "css" })
     const shown = await page.content()
 
-    await page.getByRole("button", { name: "Remove", exact: true }).tap()
+    await tap("Remove")
     await page.locator("#confirm").tap()
-    await page.locator("#vault-add").waitFor()
+    await item.waitFor({ state: "detached" })
 
     for (const secret of [key, wrong]) {
       assert.ok(!shown.includes(secret), "key on the page")
@@ -79,7 +78,7 @@ async function run() {
       assert.ok(!seen.some(body => body.includes(secret)), "key in a response to the console")
     }
     assert.deepEqual(errors, [])
-    console.log("PASS: on a phone the owner added, tested, rotated, retested and removed a key; the page never showed it")
+    console.log("PASS: on a phone the owner added a key, saw it refused, saved a new one, checked and removed it; the page never showed it")
   } catch (error) {
     await failure()
     throw error

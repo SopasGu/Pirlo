@@ -45,6 +45,11 @@ openssl req -new -newkey rsa:2048 -nodes -subj /CN=host.openshell.internal \
     -keyout "$work/server.key" -out "$work/server.csr" 2>/dev/null
 openssl x509 -req -days 1 -in "$work/server.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" \
     -extfile <(echo 'subjectAltName=DNS:host.openshell.internal,IP:127.0.0.1') -out "$work/server.pem"
+if [[ ${PIRLO_RELAY:-} == 1 ]]; then
+    # Pirlo's relay CA, limited to host.openshell.internal and the Docker bridge, trusted at gateway start.
+    bash ../../controller/relay-cert.sh "$work/relay" 172.17.0.1
+    cat "$work/relay/relay-ca.pem" >> "$work/ca.pem"
+fi
 cat > "$work/gateway.toml" <<EOF
 [openshell]
 version = 2
@@ -88,6 +93,22 @@ if [[ ${PIRLO_AGENTS:-} == 1 ]]; then
 | Sessions | One session held two grants; ending it released only its own; a new session reacquired |
 | Phone | Pairing, Automatic with confirmation, Ask with a denial, Never and unpair in the Agents view |
 | Custody | No key in Pirlo's database, controller log, gateway log or any API response |
+EOF
+    exit 0
+fi
+if [[ ${PIRLO_RELAY:-} == 1 ]]; then
+    python3 -u relay_lab.py "$work"
+    cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+### OpenShell 0.1.12 · Pinned relay for a self-signed console
+
+| Check | Verified result |
+| --- | --- |
+| Inspect | Certificate read with one handshake and nothing sent: self-signed, no IP address |
+| Direct | OpenShell refused the console's certificate and sent nothing |
+| Pinned | Through Pirlo's relay, OpenShell injected the key: camera and site lists, key check |
+| Agent grant | A paired agent's grant reached the console through the relay; other routes refused |
+| New certificate | Refused before any byte reached the device; blocked until the owner trusted it |
+| Custody | No key in Pirlo's database, controller log or any API response |
 EOF
     exit 0
 fi

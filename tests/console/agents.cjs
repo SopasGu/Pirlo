@@ -32,7 +32,7 @@ async function run() {
     await page.getByRole("button", { name: "Unlock console" }).click()
 
     // Pair: the owner creates a code, and the gateway trades it for a token.
-    await page.getByRole("button", { name: "Create pairing code" }).click()
+    await page.getByRole("button", { name: "Pair a gateway" }).click()
     const code = (await page.locator("#pairing-code").innerText()).trim()
     assert.match(code, /^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/)
     await page.screenshot({ path: "artifacts/agents-pairing.png", scale: "css" })

@@ -201,3 +201,25 @@ dialog form .choice input, dialog form .confirm input { display: inline-block; w
 .vault-form .choice input, .panel .confirm input { display: inline-block; width: 22px; height: 22px; min-height: 22px; margin: 2px 0 0; flex: none }
 #import-review h3 { margin-top: 6px }
 .code { font: 650 28px/1.2 ui-monospace, monospace; letter-spacing: .06em; text-align: center; padding: 14px 0; user-select: all }
+/* Add a key: one decision per step. */
+.stack > .primary { width: 100% }
+.state { flex: none; font-size: 13px; font-weight: 620; color: var(--muted) }
+.state.ok { color: #146551 }
+.state.warn { color: var(--danger) }
+.item .line { padding: 0 }
+.wizard h2 { margin-bottom: 4px }
+.wizard dl { padding-bottom: 4px }
+.wizard > input, .wizard form > input, .wizard select { display: block; width: 100%; margin-top: 16px }
+.wizard label { display: block; margin-top: 14px; font-weight: 580; font-size: 15px }
+.choice-row { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; text-align: left; min-height: 56px }
+.choice-row .chevron, .choice-row .plus { color: #818797; width: 18px }
+.choice-row:disabled { opacity: 1 }
+.wizard .choice-row:first-of-type { margin-top: 8px }
+.inline { display: flex; gap: 8px; margin-top: 12px }
+.inline input { flex: 1; min-width: 0 }
+.inline button { flex: none; min-height: 44px; padding: 0 16px; border-radius: 10px }
+.waiting { padding: 18px 0 }
+.waiting::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 10px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .9s linear infinite; vertical-align: -1px }
+@keyframes spin { to { transform: rotate(1turn) } }
+.link { display: block; width: 100%; min-height: 44px; margin-top: 10px; color: var(--accent); font-weight: 600; font-size: 15px }

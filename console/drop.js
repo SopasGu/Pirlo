@@ -15,6 +15,7 @@ async function call(payload) {
 function show() {
   const ready = !!waiting && !sent
   $("key").disabled = $("send").disabled = !ready
+  $("key").hidden = $("send").hidden = !ready
   if (sent) return
   if (!waiting) {
     $("for").textContent = "Waiting for your phone…"

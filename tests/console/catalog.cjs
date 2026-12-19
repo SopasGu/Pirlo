@@ -30,16 +30,16 @@ async function run() {
     await page.getByRole("button", { name: "Unlock console" }).click()
 
     // From the Vault to the catalog.
-    await page.getByRole("link", { name: /Add a service/ }).click()
-    await page.getByRole("heading", { name: "Add a service" }).waitFor()
+    await page.getByRole("link", { name: /More services/ }).click()
+    await page.getByRole("heading", { name: "More services" }).waitFor()
     await page.screenshot({ path: "artifacts/catalog-home.png", scale: "css", fullPage: true })
 
     // A built-in service: one confirmation, and no agent gets anything.
     const network = page.locator("#native-network")
     await network.getByRole("button", { name: "Add to Pirlo" }).click()
-    await page.getByText("No agent gets access").first().waitFor()
+    await page.getByText("Agents get nothing until you set a rule.").first().waitFor()
     await page.locator("#confirm").click()
-    await network.getByText("Added. Add its key in the Vault.").waitFor()
+    await network.getByText("Added.", { exact: true }).waitFor()
 
     // An OpenAPI description: Pirlo reads it and writes every label itself.
     await page.locator("#import-file").setInputFiles(spec)
@@ -66,7 +66,7 @@ async function run() {
 
     // The Vault opens on the new service, ready for its key.
     await page.waitForURL(/#vault$/)
-    await page.getByText("Imported API added. Add its key below.").waitFor()
+    await page.locator("#wizard").getByText("Imported API").waitFor()
     await page.screenshot({ path: "artifacts/catalog-vault.png", scale: "css", fullPage: true })
     const catalog = await (await page.request.get(base + "/v1/catalog", { headers: { Authorization: "Bearer " + owner } })).json()
     const imported = catalog.registered.find(r => r.kind === "openapi")

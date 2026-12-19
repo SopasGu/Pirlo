@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { mkdtempSync, chmodSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { ownerConfig, verifyOwner } from "./owner.ts"
+import { dropConfig, ownerConfig, verifyOwner } from "./owner.ts"
 import { Failure } from "./store.ts"
 
 const origin = "https://control.example.test"
@@ -45,4 +45,20 @@ test("Serve verifies each request and rejects ambiguous identity and cross-origi
     { "tailscale-user-login": [login, login] }, { "tailscale-user-login": ["someone@example.test"] },
     { "tailscale-user-login": undefined },
   ]) assert.throws(() => verify(bad), e => e instanceof Failure && e.status === 403)
+})
+
+test("The desktop key page needs the Serve owner setup and its own origin and socket", t => {
+  const dir = mkdtempSync(join(tmpdir(), "pirlo-drop-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const owner = { ...config, socket: join(dir, "owner.sock") }
+  const env = { PIRLO_DROP_SOCKET: join(dir, "drop.sock"), PIRLO_DROP_ORIGIN: origin + ":8443" }
+  assert.deepEqual(dropConfig(env, owner),
+    { origin: origin + ":8443", host: new URL(origin).host + ":8443", socket: env.PIRLO_DROP_SOCKET, login })
+  assert.equal(dropConfig({}, owner), undefined)
+  for (const override of [
+    { PIRLO_DROP_SOCKET: undefined }, { PIRLO_DROP_ORIGIN: undefined }, { PIRLO_DROP_ORIGIN: origin },
+    { PIRLO_DROP_SOCKET: owner.socket }, { PIRLO_DROP_ORIGIN: "http://control.example.test:8443" },
+  ]) assert.throws(() => dropConfig({ ...env, ...override }, owner))
+  // Without the owner's Serve login there is no one to check the page against.
+  assert.throws(() => dropConfig(env))
 })

@@ -19,9 +19,10 @@ const paths = {
   write: '<path d="M4 20h4L19 9l-4-4L4 16zm10-14 4 4"/>',
   status: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 }
 const titles = { approvals: "Approvals", vault: "Vault", agents: "Agents", active: "Active access", activity: "Activity",
-  catalog: "Add a service" }
+  catalog: "More services" }
 const labels = {
   requested: "Requested", approved: "Approved", provisioning: "Setting up", active: "Active", closing: "Closing",
   closed: "Closed", cleanup_unconfirmed: "Cleanup unconfirmed", timed_out: "Timed out", denied: "Denied", executed: "Executed",
@@ -36,8 +37,8 @@ const stamp = ms => new Date(ms).toLocaleDateString([], {month:"short",day:"nume
 const route = () => (location.hash.slice(1) || (preview ? "approvals" : "home")).split("/")
 const pill = state => `<span class="pill ${state}">${labels[state]}</span>`
 let key = "", data, offset = 0, generation = 0, lastSuccess = 0, filter = "All", busy = false, toast
-// The Vault adapter the add form is for, and whether the owner opened the form beside existing items.
-let vaultService, vaultAdding = false
+// Adding a key, one step at a time. Held in memory only, and cleared on lock.
+let wiz
 // An OpenAPI import in progress: the uploaded text, Pirlo's preview, the owner's choices and the review.
 // Held in memory only, and cleared on lock.
 let importState
@@ -75,13 +76,14 @@ function lock(error = "") {
   lastSuccess = 0
   busy = false
   importState = undefined
+  wiz = undefined
   modal.close()
   modal.innerHTML = ""
   $("#lock").hidden = $("#back").hidden = $("#footer").hidden = $("#notice").hidden = true
   if (serve) {
     document.title = "Pirlo"
     main.innerHTML = `<form class="panel signin"><h1>${error ? "Access unavailable" : "Console hidden"}</h1>
-      <p>${error ? escapeText(error) : "Pirlo will check your identity when you reopen."}</p>
+      ${error ? `<p>${escapeText(error)}</p>` : ""}
       <button class="primary">${error ? "Try again" : "Show console"}</button></form>`
     return
   }
@@ -89,7 +91,6 @@ function lock(error = "") {
   main.innerHTML = `<form class="panel signin">
     <span class="glyph">${icon("vault")}</span>
     <h1>Unlock Pirlo</h1>
-    <p>Use the owner token for this lab. It stays in memory until you lock the console or reload.</p>
     <label for="token">Owner token</label>
     <input id="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required>
     <button class="primary">Unlock console ${icon("arrow")}</button>
@@ -104,7 +105,7 @@ function status() {
   const content = preview
     ? 'Sample data <i></i><button data-action="reset">Reset demo</button>'
     : stale ? 'Connection lost <i></i><button data-action="retry">Retry</button>'
-    : 'Controller online <i></i> Lab environment'
+    : 'Online'
   if (footer.innerHTML !== content) footer.innerHTML = content
 }
 
@@ -128,8 +129,9 @@ async function sync(force = false, afterDecision = false) {
     const changed = JSON.stringify(data) !== JSON.stringify(fresh)
     data = fresh
     // Do not wipe a vault form the owner is filling in. A forced refresh after submitting still renders.
-    const editing = [...document.querySelectorAll("#vault-add input")].some(i => i.value)
+    const editing = [...document.querySelectorAll("#wizard input")].some(i => i.value)
       || (route()[0] === "catalog" && !!importState)
+    if (wiz) advance()
     if (force || (changed && !editing)) render()
     tick()
   } catch (error) {
@@ -168,7 +170,7 @@ function dashboard(requests, live, agents) {
 }
 
 function empty(view, title, details) {
-  return `<div class="panel empty"><span class="glyph">${icon(view)}</span><h2>${title}</h2><p>${details}</p></div>`
+  return `<div class="panel empty"><span class="glyph">${icon(view)}</span><h2>${title}</h2>${details ? `<p>${details}</p>` : ""}</div>`
 }
 
 function duration(seconds) {
@@ -205,7 +207,7 @@ function scopeView(g) {
   } catch {}
 }
 const scopeTitle = g => scopeView(g) ? g.scope.title : "Scope unavailable"
-const unreadable = "Pirlo cannot show this scope. Approval is disabled."
+const unreadable = "Can't show what this asks for. Approval is off."
 
 function scopeInfo(g, view) {
   const requested = g.state === "requested"
@@ -217,8 +219,7 @@ function scopeInfo(g, view) {
         <option value="${g.requestedSeconds}">${duration(g.requestedSeconds)} (requested)</option>
         ${presets.reverse().map(s => `<option value="${s}">${duration(s)}</option>`).join("")}
       </select></label>` : ""}
-    ${requested ? `<p>Time starts at approval. Access may continue during a controller outage.</p>`
-      : `<p>${escapeText(g.scope.description)}</p>`}
+    ${requested ? "" : `<p>${escapeText(g.scope.description)}</p>`}
     <dl>
     <dt>Service</dt><dd>${escapeText(g.scope.service)}</dd>
     <dt>Purpose</dt><dd>${escapeText(g.asserted.purpose)}</dd>
@@ -263,95 +264,268 @@ function grantCard(g) {
   if (g.state === "requested") return requestCard(g)
   const view = scopeView(g)
   const running = ["approved", "provisioning", "active"].includes(g.state)
-  const warning = g.state === "cleanup_unconfirmed" ? "Pirlo could not verify removal. Access may still work. Cleanup will retry."
-    : g.state === "closing" ? "Waiting for OpenShell to confirm removal." : ""
+  const warning = g.state === "cleanup_unconfirmed" ? "Removal not confirmed. Access may still work. Retrying."
+    : g.state === "closing" ? "Closing…" : ""
   return `<article id="grant-${g.id}" class="panel">
     <div class="meta">${pill(g.state)}
-    ${running ? `<span>Scheduled close in <strong data-until="${g.deadline}"></strong></span>` : ""}</div>
+    ${running ? `<span>Closes in <strong data-until="${g.deadline}"></strong></span>` : ""}</div>
     <h2>${escapeText(roleName(g.asserted.agent))}</h2>
-    <p>${view ? escapeText(g.scope.service) + " · " + escapeText(g.scope.title) : "Pirlo cannot show this scope."}</p>
-    <small>${requester(g)} · #${g.id.slice(-6)}${g.policy?.mode === "auto" ? " · approved by an Automatic rule" : ""}</small>
+    <p>${view ? escapeText(g.scope.service) + " · " + escapeText(g.scope.title) : "Can't show what this is for."}</p>
+    <small>${requester(g)} · #${g.id.slice(-6)}${g.policy?.mode === "auto" ? " · automatic" : ""}</small>
     ${warning ? `<p class="warn">${warning}</p>` : ""}
     ${!running && !warning && g.reason ? `<p>${labels[g.state]} · ${escapeText(g.reason.replaceAll("_", " "))}</p>` : ""}
-    ${running ? `<p>Scheduled to close at ${time(g.deadline)}. Cleanup can take longer.</p>` : ""}
     ${view ? scopeInfo(g, view) : ""}
     ${running ? `<div class="actions"><button class="danger" data-action="revoke" data-id="${g.id}">Revoke access</button></div>` : ""}
   </article>`
 }
 
 const outcomes = {
-  ok: "Passed", key_rejected: "Key rejected", denied: "Denied by policy", upstream_error: "Service error",
+  ok: "Working", key_rejected: "Key rejected", denied: "Denied by policy", upstream_error: "Service error",
   unreachable: "Unreachable", tls: "Certificate not trusted", unexpected_status: "Unexpected reply",
-  setup_failed: "Test could not run", cleanup_unconfirmed: "Test cleanup unconfirmed",
-  changed_outside_pirlo: "Changed outside Pirlo", rotate_failed: "Rotation unconfirmed", remove_failed: "Removal unconfirmed",
+  setup_failed: "Check failed", cleanup_unconfirmed: "Cleanup unconfirmed",
+  changed_outside_pirlo: "Changed outside Pirlo", rotate_failed: "Replace unconfirmed", remove_failed: "Removal unconfirmed",
   openshell_error: "OpenShell refused", pending: "In progress", cleanup_needed: "Key may still be in OpenShell",
-  foreign_provider: "Provider replaced outside Pirlo",
+  foreign_provider: "Replaced outside Pirlo", certificate_changed: "Certificate changed",
 }
-const actions = { adding: "Adding", added: "Added", rotated: "Key rotated", removed: "Removed", tested: "Tested", blocked: "Blocked", add_failed: "Add failed" }
+const actions = { adding: "Adding", added: "Added", rotated: "New key", removed: "Removed", tested: "Checked",
+  blocked: "Blocked", add_failed: "Add failed", fields_set: "Picked", trusted: "Certificate trusted" }
+const adapterOf = service => data.vault.adapters.find(a => a.service === service)
+const grouped = hex => hex.slice(0, 16).toUpperCase().match(/.{4}/g).join(" ")
+
+function itemState(item) {
+  if (item.pinFailed) return ["warn", "Certificate changed"]
+  if (item.mismatch) return ["warn", "Blocked"]
+  if (item.missing.length) return ["warn", "Unfinished"]
+  if (["test", "choices"].includes(item.busy)) return ["", "Checking…"]
+  if (!item.test) return ["", "Not checked"]
+  return [item.test.result === "ok" ? "ok" : "warn", outcomes[item.test.result] ?? "Unknown"]
+}
+
+function itemLabel(item) {
+  const named = Object.keys(item.fields).filter(k => item.names?.[k]).map(k => item.names[k])
+  return [...(named.length ? named : Object.values(item.fields)), item.host].join(" · ")
+}
 
 function vaultItem(v, item) {
-  const adapter = v.adapters.find(a => a.service === item.service)
-  const fields = Object.entries(adapter?.fields ?? {})
-  const test = item.test ? `${outcomes[item.test.result] ?? "Unknown"} · ${stamp(item.test.at)}` : "Not tested yet"
-  const working = item.busy && item.busy !== "cleanup"
-  return `<article class="panel" id="vault-${item.id}"${working ? ' aria-busy="true"' : ""}><span class="eyebrow">OpenShell provider · ${escapeText(item.provider)}</span>
-    <h2>${escapeText(adapter?.title ?? item.service)}</h2>
-    ${item.mismatch ? `<p class="warn">OpenShell no longer matches what Pirlo saved. New access is blocked. Rotate the key or remove it. If Pirlo refuses the rotation, remove the item and add the key again.</p>` : ""}
-    ${item.busy === "cleanup" ? `<p class="warn">A test sandbox is still being removed. Changes wait until it is gone.</p>` : ""}
-    <dl><dt>Destination</dt><dd>${escapeText(item.host)}:${item.port}</dd>
-    ${fields.map(([name, f]) => `<dt>${escapeText(f.title)}</dt><dd>${escapeText(item.fields[name])}</dd>`).join("")}
-    <dt>Key</dt><dd>Held by OpenShell · never shown</dd>
-    <dt>Last test</dt><dd>${item.busy === "test" ? "Testing…" : escapeText(test)}</dd>
-    <dt>Updated</dt><dd>${stamp(item.updated)}</dd></dl>
-    <div class="actions"><button class="secondary" data-action="vault-test" data-item="${item.id}">Test</button>
-    <button class="secondary" data-action="vault-rotate" data-item="${item.id}">Rotate key</button>
+  const a = adapterOf(item.service)
+  const [tone, state] = itemState(item)
+  const fix = item.pinFailed ? `<button class="primary" data-action="vault-check" data-item="${item.id}">Check certificate</button>`
+    : item.missing.length && !item.mismatch ? `<button class="primary" data-action="vault-finish" data-item="${item.id}">Finish</button>` : ""
+  return `<article class="panel item" id="vault-${item.id}"${item.busy && item.busy !== "cleanup" ? ' aria-busy="true"' : ""}>
+    <div class="line"><span><strong>${escapeText(a?.title ?? item.service)}</strong><small>${escapeText(itemLabel(item))}</small></span>
+    <span class="state ${tone}">${escapeText(state)}</span></div>
+    ${item.mismatch ? `<p class="warn">OpenShell changed. Replace the key or remove it.</p>` : ""}
+    ${item.busy === "cleanup" ? `<p class="warn">Removing a check sandbox…</p>` : ""}
+    <div class="actions">${fix}<button class="secondary" data-action="vault-test" data-item="${item.id}">Check</button>
+    <button class="secondary" data-action="vault-rotate" data-item="${item.id}">New key</button>
     <button class="danger" data-action="vault-remove" data-item="${item.id}">Remove</button></div></article>`
 }
 
-function vaultForm(v) {
-  if (!v.adapters.some(a => a.service === vaultService)) vaultService = v.adapters[0].service
-  const a = v.adapters.find(a => a.service === vaultService)
-  // One form at a time, so its field ids stay unique. With several adapters the owner picks one first.
-  const picker = v.adapters.length > 1 ? `<label for="vault-service">Service</label><select id="vault-service">${
-    v.adapters.map(x => `<option value="${escapeText(x.service)}"${x.service === a.service ? " selected" : ""}>${escapeText(x.title)}</option>`).join("")}</select>` : ""
-  const host = a.hosts === "private-ip"
-    ? `<input id="vault-host" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.1.20" required>`
-    : `<select id="vault-host">${a.hosts.map(h => `<option>${escapeText(h)}</option>`).join("")}</select>`
-  return `<form class="panel vault-form" id="vault-add" data-service="${escapeText(a.service)}"><span class="eyebrow">Add to the vault</span><h2>${escapeText(a.title)}</h2>
-    <p>The key goes straight to OpenShell. Pirlo keeps the destination and a test result, never the key.</p>
-    ${picker}
-    <label for="vault-host">${a.hosts === "private-ip" ? "Local address" : "Host"}</label>${host}
-    <label for="vault-port">Port</label><select id="vault-port">${a.ports.map(p => `<option>${p}</option>`).join("")}</select>
-    ${Object.entries(a.fields).map(([name, f]) => `<label for="vault-field-${name}">${escapeText(f.title)}</label>
-      <input id="vault-field-${name}" data-field="${name}" ${f.format === "digits" ? 'inputmode="numeric"' : ""} minlength="${f.min}" maxlength="${f.max}"
-        autocomplete="off" autocapitalize="none" spellcheck="false" required>`).join("")}
-    <label for="vault-key">API key</label>
-    <input id="vault-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="512" required>
-    <button class="primary">Save to OpenShell</button></form>`
+function vault() {
+  if (!data.vault) return `${catalogLink()}<article class="panel"><h2>${escapeText(data.service)}</h2><p>Key held by OpenShell.</p></article>`
+  const v = data.vault
+  if (wiz) return wizard(v)
+  const events = v.events.slice(-8).reverse().map(e => `<p class="line"><span><strong>${actions[e.action] ?? escapeText(e.action)}</strong>
+    <small>${stamp(e.at)}${e.result !== "ok" ? " · " + escapeText(outcomes[e.result] ?? e.result) : ""}</small></span></p>`).join("")
+  return `${v.items.map(item => vaultItem(v, item)).join("")}
+    <button class="primary" data-action="vault-add">${icon("plus")} Add a key</button>
+    ${catalogLink()}
+    ${events ? `<details class="panel" id="vault-history"><summary>History ${icon("chevron")}</summary>${events}</details>` : ""}`
 }
 
-function vault() {
-  if (data.vault) {
-    const v = data.vault
-    const events = v.events.slice(-6).reverse().map(e => `<p class="line"><span><strong>${actions[e.action] ?? escapeText(e.action)}</strong>
-      <small>${stamp(e.at)}${e.result !== "ok" ? " · " + escapeText(outcomes[e.result] ?? e.result) : ""}</small></span></p>`).join("")
-    const form = !v.items.length || vaultAdding ? vaultForm(v)
-      : `<button class="secondary" data-action="vault-another">Add another key</button>`
-    // Each service's operations, with routes shown as templates until an item fills them.
-    const operations = (data.services ?? []).filter(s => s.vault).map(s => Object.values(s.operations).map(item => `<article class="panel">
-      <span class="eyebrow">${escapeText(s.title)}</span><h3>${escapeText(item.title)}</h3><p>${escapeText(item.description)}</p>
-      <details><summary>Allowed routes</summary>${item.routes.map(r => `<p><code>${escapeText(r.method)} ${escapeText(r.path)}</code></p>`).join("")}</details>
-      </article>`).join("")).join("")
-    return `${v.items.map(item => vaultItem(v, item)).join("")}${form}${catalogLink()}${operations}
-      ${events ? `<div class="panel"><span class="eyebrow">Vault history</span>${events}</div>` : ""}`
+// The add flow. Each step is one decision; Pirlo looks up everything it can.
+function startWizard(item) {
+  const v = data.vault
+  wiz = item ? { step: "pick", service: item.service, host: item.host, port: item.port, item: item.id, values: {} }
+    : { step: v.adapters.length > 1 ? "service" : "device", service: v.adapters[0].service, values: {} }
+  if (wiz.step === "device") findDevices()
+  advance()
+  render()
+}
+
+async function findDevices() {
+  const a = adapterOf(wiz.service)
+  wiz.port = a.ports[0]
+  if (a.hosts !== "private-ip") {
+    wiz.devices = a.hosts.map(host => ({ host, name: host, model: "" }))
+    return
   }
-  return `${catalogLink()}<article class="panel"><span class="eyebrow">OpenShell provider</span>
-    <h2>${escapeText(data.service)}</h2><p>Managed by OpenShell</p>
-    <p>The key stays with OpenShell. Each operation requires a separate owner decision.</p></article>
-    ${Object.entries(data.operations).map(([op, item]) => `<article class="panel">
-    <h3>${escapeText(item.title)}</h3><p>${escapeText(item.description)}</p>
-    <details><summary>Allowed routes</summary>${item.routes.map(r => `<p><code>${escapeText(r.method)} ${escapeText(r.path)}</code></p>`).join("")}</details>
-    </article>`).join("")}`
+  wiz.devices = null
+  const w = wiz
+  try {
+    w.devices = (await api("vault/discover")).devices
+  } catch {
+    w.devices = []
+  }
+  if (wiz === w) render()
+}
+
+async function chooseDevice(host, name) {
+  const w = wiz
+  const a = adapterOf(w.service)
+  Object.assign(w, { host, name: name || host, port: Number($("#wiz-port")?.value ?? a.ports[0]), error: "" })
+  if (a.hosts !== "private-ip") {
+    w.step = "key"
+    return render()
+  }
+  w.step = "trust"
+  w.cert = undefined
+  render()
+  try {
+    const cert = await api("vault/inspect", { host: w.host, port: w.port })
+    if (wiz !== w) return
+    if (cert.unreachable) {
+      w.step = "device"
+      w.error = "Can't reach " + host + "."
+    } else if (cert.verified) w.step = "key"
+    else w.cert = cert
+  } catch {
+    if (wiz !== w) return
+    w.step = "device"
+    w.error = "Check the address."
+  }
+  render()
+}
+
+// Fire one call the flow needs, then refresh. Taps stay free; a failure is shown in the flow.
+async function step(path, payload, then) {
+  const w = wiz
+  try {
+    const result = await api(path, payload)
+    if (wiz === w) w.error = ""
+    if (then && wiz === w) then(result)
+  } catch (error) {
+    if (wiz === w) w.error = vaultErrors[error.message] ?? "Not confirmed. Try again."
+  }
+  await sync(true)
+}
+
+// Move the flow on as the controller reports progress.
+function advance() {
+  const w = wiz
+  const v = data?.vault
+  if (!w || !v) return
+  if (w.step === "drop") {
+    const d = v.drop
+    if (d?.state === "done" && d.item) Object.assign(w, { step: "pick", item: d.item })
+    else if (d?.state === "failed" || !d) Object.assign(w, { step: "key", error: d ? "Not saved. Try again." : "Expired. Try again." })
+  }
+  if (!["pick", "test"].includes(w.step)) return
+  const item = v.items.find(i => i.id === w.item)
+  if (!item) {
+    wiz = undefined
+    return
+  }
+  const a = adapterOf(item.service)
+  if (w.step === "pick") {
+    w.field = Object.keys(a.fields).find(k => !Object.hasOwn(item.fields, k) && !Object.hasOwn(w.values, k))
+    const f = a.fields[w.field]
+    // Read each list once per key: a replaced key reads it again.
+    const ask = w.field + ":" + item.revision
+    if (f?.choices && !item.busy && w.asked !== ask) {
+      Object.assign(w, { asked: ask, before: item.picked?.at ?? 0 })
+      step("vault/" + item.id + "/choices", { field: w.field })
+    }
+    if (w.field || w.saving) return
+    if (Object.keys(w.values).length) {
+      w.saving = true
+      step("vault/" + item.id + "/fields", { fields: { ...item.fields, ...w.values } }, () => {
+        Object.assign(w, { values: {}, saving: false, step: "test" })
+        advance()
+      }).finally(() => { w.saving = false })
+      return
+    }
+    w.step = "test"
+  }
+  if (item.test?.result === "ok" && !item.busy) {
+    // Without paired agents there is no one to allow: the key is ready.
+    if (data.agents) w.step = "agents"
+    else {
+      wiz = undefined
+      message("Added")
+    }
+    return
+  }
+  if (!item.busy && w.tested !== item.revision) {
+    w.tested = item.revision
+    step("vault/" + item.id + "/test", {})
+  }
+}
+
+function wizard(v) {
+  const w = wiz
+  const a = adapterOf(w.service)
+  const item = v.items.find(i => i.id === w.item)
+  const head = (title, sub) => `<span class="eyebrow">${escapeText(a.title)}</span><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ""}`
+  const cancel = `<button type="button" class="secondary" data-action="wiz-cancel">Cancel</button>`
+  const error = w.error ? `<p class="warn" role="alert">${escapeText(w.error)}</p>` : ""
+  const row = (action, data, title, sub = "") => `<button type="button" class="line choice-row" data-action="${action}" ${data}>
+    <span><strong>${escapeText(title)}</strong>${sub ? `<small>${escapeText(sub)}</small>` : ""}</span>${icon("chevron")}</button>`
+  const wait = text => `<p class="waiting">${escapeText(text)}</p>`
+  let body = ""
+  if (w.step === "service") body = `<h2>Add a key</h2>
+    ${v.adapters.map(x => row("wiz-service", `data-service="${escapeText(x.service)}"`, x.title)).join("")}
+    <div class="actions">${cancel}</div>`
+  if (w.step === "device") {
+    const local = a.hosts === "private-ip"
+    const list = w.devices === null ? wait("Looking for consoles…")
+      : w.devices.map(d => row("wiz-device", `data-host="${escapeText(d.host)}" data-name="${escapeText(d.name)}"`,
+        d.name, d.host + (d.model && d.model !== d.name ? " · " + d.model : ""))).join("") || (local ? "<p>None found.</p>" : "")
+    body = `${head(local ? "Pick the console" : "Pick the host")}${error}
+      ${a.ports.length > 1 ? `<label for="wiz-port">Port</label><select id="wiz-port">${a.ports.map(p => `<option>${p}</option>`).join("")}</select>` : ""}
+      ${list}
+      ${local ? `<form id="wiz-address" class="inline"><input id="wiz-host" inputmode="decimal" autocomplete="off" spellcheck="false"
+        placeholder="Other address" aria-label="Other address" required><button class="secondary">Next</button></form>` : ""}
+      <div class="actions">${cancel}</div>`
+  }
+  if (w.step === "trust") body = !w.cert ? head(escapeText(w.name)) + wait("Reading its certificate…") + `<div class="actions">${cancel}</div>`
+    : `${head("Trust this console?")}
+      <dl><dt>Device</dt><dd>${escapeText(w.name)}</dd><dt>Address</dt><dd>${escapeText(w.host)}</dd>
+      <dt>Fingerprint</dt><dd><code>${grouped(w.cert.sha256)}</code></dd>
+      <dt>Expires</dt><dd>${new Date(w.cert.notAfter).toLocaleDateString([], { year: "numeric", month: "short" })}</dd></dl>
+      <div class="actions">${cancel}<button type="button" class="primary" data-action="wiz-trust">Trust</button></div>`
+  if (w.step === "key") body = `<form id="wiz-key">${head("API key", escapeText(w.name ?? w.host))}${error}
+      <input id="vault-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="512"
+        aria-label="API key" required>
+      <div class="actions">${cancel}<button class="primary">Save</button></div>
+      ${data.keyPage ? `<button type="button" class="link" data-action="wiz-pc">Paste it on your PC instead</button>` : ""}</form>`
+  if (w.step === "drop") body = `${head("Paste the key on your PC")}
+      <p><code>${escapeText(data.keyPage)}</code></p><p>Open for <strong data-until="${v.drop?.expires ?? 0}"></strong></p>
+      <div class="actions">${cancel}</div>`
+  if (w.step === "pick" && item) {
+    const f = a.fields[w.field]
+    if (!f) body = head("Saving…")
+    else if (!f.choices) body = `<form id="wiz-value">${head(escapeText(f.title))}${error}
+      <input id="wiz-input" ${f.format === "digits" ? 'inputmode="numeric"' : ""} minlength="${f.min}" maxlength="${f.max}" autocomplete="off"
+        autocapitalize="none" spellcheck="false" required value="${escapeText(f.default ?? "")}" aria-label="${escapeText(f.title)}">
+      <div class="actions">${cancel}<button class="primary">Next</button></div></form>`
+    else {
+      const p = item.picked?.field === w.field && item.busy !== "choices" && item.picked.at > (w.before ?? 0) ? item.picked : undefined
+      const failed = p && p.result !== "ok"
+      body = `${head(escapeText(f.title))}${error}
+        ${!p ? wait("Reading the list with your key…") : failed ? `<p class="warn">${escapeText(outcomes[p.result] ?? "Check failed")}</p>`
+          : p.options.map(o => row("wiz-pick", `data-value="${escapeText(o.id)}"`, o.label)).join("") || "<p>The list is empty.</p>"}
+        <div class="actions">${cancel}${failed ? `<button type="button" class="secondary" data-action="vault-rotate" data-item="${item.id}">New key</button>
+          <button type="button" class="primary" data-action="wiz-retry">Retry</button>` : ""}</div>`
+    }
+  }
+  if (w.step === "test" && item) {
+    const failed = !item.busy && item.test && item.test.result !== "ok" && w.tested === item.revision
+    body = `${head("Checking the key")}${error}
+      ${failed ? `<p class="warn">${escapeText(outcomes[item.test.result] ?? "Check failed")}</p>` : wait("Checking…")}
+      <div class="actions">${cancel}${failed ? `<button type="button" class="secondary" data-action="vault-rotate" data-item="${item.id}">New key</button>
+        <button type="button" class="primary" data-action="wiz-retest">Retry</button>` : ""}</div>`
+  }
+  if (w.step === "agents") {
+    const agents = (data.agents?.agents ?? []).filter(x => !x.removed)
+    w.allowed ??= []
+    body = `${head("Who can ask for it?", "Read-only. You approve each request.")}
+      ${agents.map(x => `<button type="button" class="line choice-row" data-action="wiz-ask" data-agent="${x.id}"${w.allowed.includes(x.id) ? " disabled" : ""}>
+        <span><strong>${escapeText(x.name)}</strong></span>${w.allowed.includes(x.id) ? `<span class="state ok">Can ask</span>` : icon("plus")}</button>`).join("")
+        || "<p>No agents yet.</p>"}
+      <div class="actions"><button type="button" class="primary" data-action="wiz-done">Done</button></div>`
+  }
+  return `<div class="panel wizard" id="wizard">${body || wait("…")}</div>`
 }
 
 // Service catalog: native services that ship with Pirlo, and services imported from an OpenAPI
@@ -359,8 +533,7 @@ function vault() {
 // The description's prose is never sent to the console, so none of it can appear here.
 function catalogLink() {
   if (!data.catalog || data.catalog.locked) return ""
-  return `<a class="line panel" href="#catalog"><span><strong>Add a service</strong>
-    <small>UniFi Protect, UniFi Network, or an API from its OpenAPI description</small></span>${icon("chevron")}</a>`
+  return `<a class="line panel" href="#catalog"><span><strong>More services</strong></span>${icon("chevron")}</a>`
 }
 
 const blockText = {
@@ -443,13 +616,13 @@ function nativeCard(n) {
     + " · port " + n.destination.ports.join(", ") : ""
   const state = {
     available: `<div class="actions"><button class="primary" data-action="native-add" data-entry="${escapeText(n.entry)}">Add to Pirlo</button></div>`,
-    registered: `<p>Added. Add its key in the Vault.</p>${n.update ? "<p>A newer version ships with Pirlo. Remove this service and add it again to use it.</p>" : ""}`,
-    configured: "<p>Configured when Pirlo started.</p>",
+    registered: `<p>Added.</p>${n.update ? "<p>Newer version available: remove and add again.</p>" : ""}`,
+    configured: "<p>Built in.</p>",
     in_use: `<p class="warn">Another service already uses the name ${escapeText(n.id)}.</p>`,
   }[n.state] ?? ""
-  return `<article class="panel" id="native-${escapeText(n.entry)}"><span class="eyebrow">Built into Pirlo · OpenShell profile ${escapeText(n.profile.id)}</span>
+  return `<article class="panel" id="native-${escapeText(n.entry)}">
     <h2>${escapeText(n.title)}</h2>
-    <p>${count(n.operations.length, "operation")} · ${where ? escapeText(where) + " · " : ""}key in the ${escapeText(n.profile.header)} header</p>
+    <p>${count(n.operations.length, "operation")}${where ? " · " + escapeText(where) : ""}</p>
     <details><summary>Operations and routes ${icon("chevron")}</summary>${n.operations.map(o => `<p><strong>${escapeText(o.title)}</strong><br>
       ${escapeText(o.description)}<br>${o.routes.map(r => mono(r.method + " " + r.path)).join("<br>")}</p>`).join("")}</details>
     ${state}</article>`
@@ -461,13 +634,11 @@ function catalogHome(c) {
       ${r.keys ? "<small>Remove its keys first</small>" : `<button class="secondary" data-action="catalog-remove" data-id="${escapeText(r.id)}">Remove</button>`}</div>`).join("")
   const history = c.history.slice(-6).reverse().map(e => `<p class="line"><span><strong>${e.action === "registered" ? "Added" : "Removed"}
       · ${escapeText(e.title ?? e.service)}</strong><small>${stamp(e.at)} · ${e.kind === "openapi" ? "OpenAPI import" : "built in"}</small></span></p>`).join("")
-  return `<div class="panel"><p>Adding a service lets you store its key in the Vault. No agent gets access: every agent stays at Never until you set a rule.</p></div>
-    ${c.natives.map(nativeCard).join("")}
+  return `${c.natives.map(nativeCard).join("")}
     <form class="panel vault-form" id="import-form"><span class="eyebrow">Import an OpenAPI description</span><h2>Another API</h2>
-      <p>Pirlo reads only paths, methods, parameters and the security scheme. It ignores every description and never follows links outside the file. Nothing is added until you review and confirm.</p>
-      <label for="import-file">OpenAPI 3.0 or 3.1 file, JSON or YAML</label>
+      <label for="import-file">OpenAPI 3.0 or 3.1, JSON or YAML</label>
       <input id="import-file" type="file" accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml">
-      <p>Supported: a key sent whole in the ${escapeText(c.importProfile.header)} header, over HTTPS. OpenShell needs the profile ${escapeText(c.importProfile.id)} from ${mono(c.importProfile.file)}.</p>
+      <p>Key in the ${escapeText(c.importProfile.header)} header, over HTTPS. You review everything before it's added.</p>
     </form>
     ${registered ? `<div class="panel"><span class="eyebrow">Added services</span>${registered}</div>` : ""}
     ${history ? `<div class="panel"><span class="eyebrow">Catalog history</span>${history}</div>` : ""}`
@@ -490,7 +661,7 @@ function importSelect(s) {
   const servers = p.servers.map(x => mono(x.url)).join(" ")
   const remarks = p.serverNotes.map(n => serverNotes[n]).filter(Boolean)
   return `<div class="panel"><span class="eyebrow">OpenAPI ${escapeText(p.version)} · read by Pirlo</span><h2>Choose operations</h2>
-      <p>${p.counts.importable} of ${count(p.counts.total, "operation")} can be imported. Pirlo wrote every label here from the method and path.</p>
+      <p>${p.counts.importable} of ${count(p.counts.total, "operation")} can be imported.</p>
       ${p.auth.supported ? "" : `<p class="warn">No security scheme sends a key in the ${escapeText(p.auth.header)} header, so only operations without authentication can be imported.</p>`}
     </div>
     <form class="panel vault-form" id="import-select">
@@ -538,7 +709,7 @@ function importReview(s) {
     ${r.warnings.map(w => `<p class="warn">${escapeText(warningText[w] ?? w)}</p>`).join("")}
     <form id="import-confirm">
       <label class="confirm"><input type="checkbox" id="import-ok" required>
-        <span>I checked this destination and these exact routes. No agent gets access until I set a rule.</span></label>
+        <span>I checked this destination and these routes.</span></label>
       <div class="actions"><button type="button" class="secondary" data-action="import-back">Back</button>
       <button class="primary">Add to Pirlo</button></div>
     </form></article>`
@@ -546,8 +717,8 @@ function importReview(s) {
 
 function catalog() {
   const c = data.catalog
-  if (!c) return empty("vault", "Catalog unavailable", "This controller does not offer the service catalog.")
-  if (c.locked) return empty("vault", "Catalog closed", "Legacy lab worker tokens tie this controller to the one service it started with.")
+  if (!c) return empty("vault", "Catalog unavailable", "")
+  if (c.locked) return empty("vault", "Catalog closed", "This lab controller runs one fixed service.")
   if (importState?.review) return importReview(importState)
   if (importState?.preview) return importSelect(importState)
   return catalogHome(c)
@@ -584,18 +755,17 @@ async function readImport(input) {
     importState = { spec, preview, selected: [], formats: {}, title: "", seconds: 120,
       base: preview.servers[0]?.url ?? "https://", test: test?.key ?? "" }
     render()
-    message(preview.counts.importable ? "Read by Pirlo. Choose what agents may request." : "Pirlo found nothing it can import.")
+    message(preview.counts.importable ? "Choose what agents may request." : "Nothing can be imported.")
   })
 }
 
 function nativeDialog(n) {
   modal.innerHTML = `<h2 id="dialog-title">Add ${escapeText(n.title)}?</h2>
-    <p>Pirlo adds it to the Vault with ${count(n.operations.length, "operation")}. No agent gets access: every agent stays at Never until you set a rule.</p>
-    <p>The OpenShell gateway needs the profile ${escapeText(n.profile.id)} from ${mono(n.profile.file)}.</p>
+    <p>Agents get nothing until you set a rule.</p>
     <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
     <button class="primary" id="confirm">Add</button></div>`
   $("#confirm").onclick = () => vaultCall("catalog/native", { entry: n.entry, revision: n.revision },
-    n.title + " added. Add its key in the Vault.", catalogErrors)
+    n.title + " added", catalogErrors)
   modal.showModal()
 }
 
@@ -642,11 +812,9 @@ function auditText(e) {
 function pairedAgents() {
   const a = data.agents
   const gateways = a.gateways.filter(g => !g.revoked)
-  const pairing = `<div class="panel"><span class="eyebrow">Pair a gateway</span>
-    <p>Create a one-time code and set it as the Pirlo plugin's pairing code in OpenClaw. It expires in ${a.pairingSeconds / 60} minutes.</p>
-    <div class="actions"><button class="primary" data-action="pair">Create pairing code</button></div></div>`
+  const pairing = `<button class="primary" data-action="pair">${icon("plus")} Pair a gateway</button>`
   const gatewayCards = gateways.map(g => `<article class="panel" id="gateway-${g.id}"><span class="eyebrow">Gateway</span>
-    <h2>${escapeText(g.name)}</h2><p>Paired ${stamp(g.created)} · ${count(a.agents.filter(x => x.gateway === g.id).length, "agent")}</p>
+    <h2>${escapeText(g.name)}</h2><p>${count(a.agents.filter(x => x.gateway === g.id).length, "agent")}</p>
     <div class="actions"><button class="danger" data-action="unpair" data-gateway="${g.id}">Unpair</button></div></article>`).join("")
   const cells = a.resources.flatMap(r => Object.entries(r.operations).map(([op, o]) => ({ r, op, o })))
   const agentCards = a.agents.map(agent => {
@@ -659,20 +827,19 @@ function pairedAgents() {
     }).join("")
     return `<article class="panel agent" id="agent-${agent.id}"><span class="eyebrow">${escapeText(gateway?.name ?? "Gateway")}</span>
       <h2>${escapeText(agent.name)}</h2>
-      ${rows || "<p>Add a key in the Vault to give agents something to request.</p>"}
+      ${rows || "<p>No keys yet.</p>"}
       <div class="actions"><button class="secondary" data-action="agent-remove" data-agent="${agent.id}">Remove agent</button></div></article>`
   }).join("")
   const audit = a.audit.slice(-8).reverse().map(e => `<p class="line"><span><strong>${escapeText(auditText(e))}</strong>
     <small>${stamp(e.at)} · ${escapeText(e.actor)}</small></span></p>`).join("")
-  return `${pairing}${gatewayCards}${agentCards || (gateways.length ? empty("agents", "No agents reported",
-    "The gateway reports its configured agents when it starts.") : "")}
-    ${audit ? `<div class="panel"><span class="eyebrow">Policy history</span>${audit}</div>` : ""}`
+  return `${gatewayCards}${agentCards || (gateways.length ? empty("agents", "No agents yet", "") : "")}${pairing}
+    ${audit ? `<details class="panel" id="policy-history"><summary>History ${icon("chevron")}</summary>${audit}</details>` : ""}`
 }
 
 function pairingDialog(p) {
   modal.innerHTML = `<h2 id="dialog-title">Pairing code</h2>
     <p class="code" id="pairing-code">${escapeText(p.code)}</p>
-    <p>Set it as the Pirlo plugin's <code>pairingCode</code> and restart the gateway. It works once. Expires in <strong data-until="${p.expires}"></strong>.</p>
+    <p>Enter it on the gateway. Works once, for <strong data-until="${p.expires}"></strong>.</p>
     <div class="actions"><button class="primary" data-action="cancel" autofocus>Done</button></div>`
   modal.showModal()
   tick()
@@ -689,15 +856,15 @@ function ruleDialog(agentId, resource, operation) {
   const lengths = [...new Set([30, 60, 120, 300, 600, 1800, 3600].filter(s => s < o.maxSeconds).concat(o.maxSeconds))]
   const current = rule?.seconds ?? Math.min(120, o.maxSeconds)
   const choice = (value, title, detail) => `<label class="choice"><input type="radio" name="rule-mode" value="${value}"
-    ${mode === value ? "checked" : ""}><span><strong>${title}</strong><small>${detail}</small></span></label>`
+    ${mode === value ? "checked" : ""}><span><strong>${title}</strong>${detail ? `<small>${detail}</small>` : ""}</span></label>`
   modal.innerHTML = `<form id="rule-edit" data-agent="${agentId}" data-resource="${escapeText(resource)}"
       data-operation="${escapeText(operation)}" data-revision="${escapeText(rule?.revision ?? "")}">
     <h2 id="dialog-title">${escapeText(agent.name)} · ${escapeText(o.title)}</h2>
     <p>${escapeText(r.title)} · ${escapeText(r.label)}</p>
     <fieldset><legend>Access</legend>
-      ${choice("never", "Never", "Requests are refused.")}
-      ${choice("ask", "Ask every time", "You approve or deny each request.")}
-      ${choice("auto", "Automatic", "Starts without asking, until the time you choose.")}
+      ${choice("never", "Never", "")}
+      ${choice("ask", "Ask every time", "")}
+      ${choice("auto", "Automatic", "No approval, until a time you pick.")}
     </fieldset>
     <label class="field" for="rule-seconds">Longest grant
       <select id="rule-seconds">${lengths.map(s => `<option value="${s}"${s === current ? " selected" : ""}>${duration(s)}</option>`).join("")}</select></label>
@@ -766,9 +933,9 @@ function render() {
   const single = grants.find(g => g.id === id)
   const title = view === "grant" ? (single?.state === "requested" ? "Access request" : "Grant details") : Object.hasOwn(titles, view) ? titles[view] : ""
   const views = {
-    grant: () => single ? grantCard(single) : empty("activity", "Grant unavailable", "Check the request link."),
-    approvals: () => requests.map(grantCard).join("") || empty("approvals", "All caught up", "New access requests will appear here."),
-    active: () => live.map(grantCard).join("") || empty("active", "No open grants", "Approved access will appear here until cleanup is confirmed."),
+    grant: () => single ? grantCard(single) : empty("activity", "Not found", ""),
+    approvals: () => requests.map(grantCard).join("") || empty("approvals", "All caught up", ""),
+    active: () => live.map(grantCard).join("") || empty("active", "Nothing open", ""),
     agents: () => data.agents ? pairedAgents() : agentList(agents),
     vault, activity, catalog,
   }
@@ -808,10 +975,6 @@ modal.addEventListener("change", event => {
 })
 
 main.addEventListener("change", event => {
-  if (event.target.id === "vault-service") {
-    vaultService = event.target.value
-    return render()
-  }
   if (event.target.id === "import-file") return readImport(event.target)
   // A different set of operations can need different fields: show their formats.
   if (event.target.closest("#import-select")) {
@@ -825,7 +988,6 @@ main.addEventListener("change", event => {
 function confirmRevoke(g) {
   modal.innerHTML = `<h2 id="dialog-title">Revoke access?</h2>
     <p>${escapeText(roleName(g.asserted.agent))} · ${escapeText(scopeTitle(g))} · #${g.id.slice(-6)}</p>
-    <p>Pirlo will start cleanup immediately. Access may persist until removal is confirmed.</p>
     <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
     <button class="danger" id="confirm">Revoke</button></div>`
   $("#confirm").onclick = () => decide("revoke", g)
@@ -850,7 +1012,7 @@ async function decide(action, g) {
     if (current === generation) message(revoke ? "Cleanup requested" :
       roleName(g.asserted.agent) + (action === "approve" ? " approved" : " denied"))
   } catch (error) {
-    if (current === generation) message(error.message === "409" ? "Request changed or expired. Check its current state." : "Could not confirm the change. Check its current state.")
+    if (current === generation) message(error.message === "409" ? "It changed or expired." : "Not confirmed. Check its state.")
   } finally {
     // Keep a quick second tap from landing on the next request as the list moves.
     if (!revoke) await new Promise(resolve => setTimeout(resolve, 400))
@@ -862,16 +1024,17 @@ async function decide(action, g) {
 }
 
 const vaultErrors = {
-  "400": "Check the address, fields and key.",
-  "404": "That vault item no longer exists.",
-  "409": "Close active access to this key, and wait for its task to finish, first.",
-  "502": "OpenShell did not confirm the change. Check the vault.",
+  "400": "Check what you entered.",
+  "404": "It no longer exists.",
+  "409": "Busy or in use. Close its access and try again.",
+  "410": "Expired. Try again.",
+  "502": "OpenShell didn't confirm it. Check the vault.",
 }
 
 const policyErrors = {
-  "400": "Check the choices and try again.",
-  "404": "That agent, gateway or resource no longer exists.",
-  "409": "This changed since you opened it. Check it and try again.",
+  "400": "Check your choices.",
+  "404": "It no longer exists.",
+  "409": "It changed. Check it and try again.",
 }
 
 async function vaultCall(path, payload, done, errors = vaultErrors, then) {
@@ -883,7 +1046,7 @@ async function vaultCall(path, payload, done, errors = vaultErrors, then) {
   try {
     result = await api(path, payload)
   } catch (error) {
-    outcome = errors[error.message] ?? "Could not confirm the change. Check its current state."
+    outcome = errors[error.message] ?? "Not confirmed. Check its state."
   } finally {
     // Report only once the view is current and taps work again: a tap while busy is ignored.
     if (current === generation) {
@@ -894,35 +1057,108 @@ async function vaultCall(path, payload, done, errors = vaultErrors, then) {
   }
 }
 
+function wizardTap(action, btn) {
+  const w = wiz
+  if (action === "wiz-cancel") {
+    if (w.step === "drop") api("vault/drop/close", {}).catch(() => {})
+    wiz = undefined
+    return render()
+  }
+  if (action === "wiz-service") {
+    Object.assign(w, { service: btn.dataset.service, step: "device" })
+    findDevices()
+    return render()
+  }
+  if (action === "wiz-device") return chooseDevice(btn.dataset.host, btn.dataset.name)
+  if (action === "wiz-trust") {
+    w.step = "key"
+    return render()
+  }
+  if (action === "wiz-pc") return vaultCall("vault/drop", { service: w.service, host: w.host, port: w.port,
+    ...(w.cert ? { pin: w.cert.sha256 } : {}) }, "", vaultErrors, () => {
+    Object.assign(w, { step: "drop", error: "" })
+    render()
+  })
+  if (action === "wiz-pick") {
+    w.values[w.field] = btn.dataset.value
+    advance()
+    return render()
+  }
+  if (action === "wiz-retry") {
+    w.asked = undefined
+    advance()
+    return render()
+  }
+  if (action === "wiz-retest") {
+    w.tested = undefined
+    advance()
+    return render()
+  }
+  if (action === "wiz-ask") return step("rules/starter", { agent: btn.dataset.agent, resource: w.item }, () => {
+    w.allowed.push(btn.dataset.agent)
+  })
+  if (action === "wiz-done") {
+    wiz = undefined
+    render()
+    message("Added")
+  }
+}
+
+// The console's certificate changed. Show the new one; trusting it opens the relay again.
+async function checkCertificate(item) {
+  if (!item) return
+  let cert
+  try {
+    cert = await api("vault/inspect", { host: item.host, port: item.port })
+  } catch {}
+  if (!cert || cert.unreachable) return message("Can't reach " + item.host + ".")
+  modal.innerHTML = `<h2 id="dialog-title">Trust the new certificate?</h2>
+    <dl><dt>Address</dt><dd>${escapeText(item.host)}</dd><dt>Fingerprint</dt><dd><code>${grouped(cert.sha256)}</code></dd>
+    <dt>Expires</dt><dd>${new Date(cert.notAfter).toLocaleDateString([], { year: "numeric", month: "short" })}</dd></dl>
+    <p>Only if you changed the console's certificate.</p>
+    <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
+    <button class="primary" id="confirm">Trust</button></div>`
+  $("#confirm").onclick = () => vaultCall("vault/" + item.id + "/trust", { pin: cert.sha256 }, "Trusted")
+  modal.showModal()
+}
+
 function rotateDialog(id) {
-  modal.innerHTML = `<form id="vault-rotate" data-item="${id}"><h2 id="dialog-title">Rotate key</h2>
-    <p>Pirlo replaces the key in OpenShell. Pending requests close and need a fresh approval.</p>
+  modal.innerHTML = `<form id="vault-rotate" data-item="${id}"><h2 id="dialog-title">New key</h2>
     <input id="vault-new-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="512" required aria-label="New API key">
     <div class="actions"><button type="button" class="secondary" data-action="cancel">Cancel</button>
-    <button class="primary">Rotate</button></div></form>`
+    <button class="primary">Save</button></div></form>`
   modal.showModal()
 }
 
 function removeDialog(id) {
   modal.innerHTML = `<h2 id="dialog-title">Remove this key?</h2>
-    <p>OpenShell deletes the key. Agents cannot request this service until you add a key again.</p>
+    <p>Agents lose access to it.</p>
     <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
     <button class="danger" id="confirm">Remove</button></div>`
-  $("#confirm").onclick = () => vaultCall("vault/" + id + "/remove", {}, "Key removed from OpenShell")
+  $("#confirm").onclick = () => vaultCall("vault/" + id + "/remove", {}, "Removed")
   modal.showModal()
 }
 
 document.addEventListener("submit", event => {
   event.preventDefault()
   const form = event.target
-  if (form.id === "vault-add") {
-    const host = $("#vault-host").value.trim()
-    const fields = Object.fromEntries([...form.querySelectorAll("[data-field]")].map(i => [i.dataset.field, i.value.trim()]))
-    const payload = { service: form.dataset.service, host, port: Number($("#vault-port").value), fields, key: $("#vault-key").value }
+  if (form.id === "wiz-key" && wiz) {
+    const w = wiz
+    const payload = { service: w.service, host: w.host, port: w.port, key: $("#vault-key").value, ...(w.cert ? { pin: w.cert.sha256 } : {}) }
     // The key leaves the page once, in this request, and is not kept.
     $("#vault-key").value = ""
-    vaultAdding = false
-    return vaultCall("vault", payload, "Saved to OpenShell. Run a test to confirm it works.")
+    w.error = ""
+    return vaultCall("vault", payload, "", vaultErrors, item => {
+      Object.assign(w, { step: "pick", item: item.id })
+      advance()
+      render()
+    })
+  }
+  if (form.id === "wiz-address" && wiz) return chooseDevice($("#wiz-host").value.trim(), "")
+  if (form.id === "wiz-value" && wiz) {
+    wiz.values[wiz.field] = $("#wiz-input").value.trim()
+    advance()
+    return render()
   }
   if (form.id === "rule-edit") {
     const mode = form.querySelector("[name=rule-mode]:checked")?.value
@@ -931,7 +1167,7 @@ document.addEventListener("submit", event => {
     const payload = { agent, resource, operation, mode, revision,
       ...(mode !== "never" ? { seconds: Number($("#rule-seconds").value) } : {}),
       ...(mode === "auto" ? { hours: Number($("#rule-hours").value) } : {}) }
-    const done = mode === "never" ? "Access removed" : mode === "auto" ? "Automatic access saved" : "Saved. Pirlo will ask you each time."
+    const done = mode === "never" ? "Set to Never" : mode === "auto" ? "Set to Automatic" : "Set to Ask"
     return vaultCall("rules", payload, done, policyErrors)
   }
   if (form.id === "import-form") return
@@ -953,16 +1189,22 @@ document.addEventListener("submit", event => {
     return vaultCall("catalog/openapi/register", { selection, revision: review.revision, confirm: true },
       "", catalogErrors, done => {
         importState = undefined
-        vaultService = done.registered
-        vaultAdding = true
+        wiz = { step: "device", service: done.registered, values: {} }
+        findDevices()
         location.hash = "vault"
-        message(done.title + " added. Add its key below.")
+        render()
       })
   }
   if (form.id === "vault-rotate") {
     const payload = { key: $("#vault-new-key").value }
     $("#vault-new-key").value = ""
-    return vaultCall("vault/" + form.dataset.item + "/rotate", payload, "Key rotated in OpenShell")
+    return vaultCall("vault/" + form.dataset.item + "/rotate", payload, "Key saved", vaultErrors, () => {
+      // A new key is a new revision: the flow reads the list or checks again on its own.
+      if (wiz) wiz.error = ""
+      advance()
+      render()
+      message("Key saved")
+    })
   }
   if (serve) {
     key = "serve"
@@ -992,15 +1234,15 @@ document.addEventListener("click", event => {
   if (action === "pair") return vaultCall("pairings", {}, "", policyErrors, pairingDialog)
   if (action === "rule") return ruleDialog(btn.dataset.agent, btn.dataset.resource, btn.dataset.operation)
   if (action === "unpair") return confirmDialog("Unpair this gateway?",
-    "Its token stops working, and every agent behind it loses its rules and open access.", "Unpair",
+    "Its agents lose their rules and access.", "Unpair",
     () => vaultCall("gateways/" + btn.dataset.gateway + "/revoke", {}, "Gateway unpaired", policyErrors))
   if (action === "agent-remove") return confirmDialog("Remove this agent?",
-    "It loses its rules and open access. If the gateway reports it again, it starts with no access.", "Remove",
+    "It loses its rules and access.", "Remove",
     () => vaultCall("agents/" + btn.dataset.agent + "/remove", {}, "Agent removed", policyErrors))
-  if (action === "vault-another") {
-    vaultAdding = true
-    return render()
-  }
+  if (action === "vault-add") return startWizard()
+  if (action === "vault-finish") return startWizard(data.vault.items.find(i => i.id === btn.dataset.item))
+  if (action === "vault-check") return checkCertificate(data.vault.items.find(i => i.id === btn.dataset.item))
+  if (action?.startsWith("wiz-") && wiz) return wizardTap(action, btn)
   if (action === "native-add") {
     const native = data.catalog?.natives.find(n => n.entry === btn.dataset.entry)
     return native && nativeDialog(native)
@@ -1041,4 +1283,5 @@ if (preview || serve) {
 } else lock()
 setInterval(tick,1000)
 setInterval(() => { if (!document.hidden && !busy && data) sync() },5000)
+setInterval(() => { if (!document.hidden && !busy && data && ["drop", "pick", "test"].includes(wiz?.step)) sync() },1500)
 document.addEventListener("visibilitychange", () => { if (!document.hidden && data) sync(true) })

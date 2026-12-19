@@ -10,6 +10,10 @@ on:
         description: Run the paired agents lab (several services, owner rules per agent) instead
         type: boolean
         default: false
+      relay:
+        description: Run the pinned relay lab (a self-signed UniFi-style console) instead
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -48,6 +52,7 @@ jobs:
         env:
           PIRLO_VAULT: ${{ inputs.vault && '1' || '' }}
           PIRLO_AGENTS: ${{ inputs.agents && '1' || '' }}
+          PIRLO_RELAY: ${{ inputs.relay && '1' || '' }}
         run: bash tests/openshell/probe.sh
       - name: Keep the phone Vault screenshot
         if: ${{ always() && inputs.vault }}
