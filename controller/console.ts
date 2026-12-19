@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 
@@ -8,6 +9,12 @@ const assets = new Map([
   ["assets/seal.webp", "image/webp"],
   ["assets/dm-sans.woff2", "font/woff2"],
 ])
+
+// A stamp of the console code this server serves. A page left open across an update sees it change
+// and reloads, so the owner never decides with code older than the controller.
+export const consoleBuild = createHash("sha256")
+  .update(["index.html", "console.js", "console.css"].map(f => readFileSync(new URL("../console/" + f, import.meta.url))).join("\0"))
+  .digest("hex").slice(0, 12)
 
 function send(res: ServerResponse, asset: string, type: string, contents?: Buffer | string) {
   res.setHeader("Content-Type", type)

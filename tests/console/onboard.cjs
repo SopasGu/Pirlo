@@ -177,6 +177,23 @@ async function run() {
     await phone.locator(".agent").first().waitFor()
     await phone.locator(".agent").filter({ hasText: "UniFi Network" }).filter({ hasText: /View network[\s\S]*Ask every time/ }).first().waitFor()
 
+    // A page left open across an update reloads itself, so no decision is made with old code.
+    await phone.goto(PHONE + "/console/#agents")
+    await phone.locator(".agent").first().waitFor()
+    // A request still in flight when the page reloads is cancelled; that is expected here.
+    await phone.route("**/v1/console", async route => {
+      try {
+        const response = await route.fetch()
+        await route.fulfill({ response, json: { ...(await response.json()), build: "updated0000" } })
+      } catch {}
+    })
+    // Reloaded once; it then sees the faked build as its own. Back to the real build, it reloads again.
+    await phone.waitForEvent("load", { timeout: 15000 })
+    await phone.waitForResponse(r => r.url().endsWith("/v1/console"), { timeout: 15000 })
+    await phone.unroute("**/v1/console")
+    await phone.waitForEvent("load", { timeout: 15000 })
+    await phone.locator(".agent").first().waitFor()
+
     for (const key of [PROTECT_KEY, NETWORK_KEY, WRONG_KEY]) {
       assert.ok(!seen.some(body => body.includes(key)), "a key came back in a response")
       for (const page of [phone, desk]) assert.ok(!(await page.content()).includes(key), "a key is on a page")

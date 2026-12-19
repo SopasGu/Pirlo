@@ -4,7 +4,7 @@ import { digest, serviceById, services, type Binding, type Operation } from "./c
 import { Controller, fields } from "./controller.ts"
 import { AUTOMATIC_HOURS, PAIRING_SECONDS, type Agent, type Gateway } from "./agents.ts"
 import { Failure, Store } from "./store.ts"
-import { serveConsole, serveDrop } from "./console.ts"
+import { consoleBuild, serveConsole, serveDrop } from "./console.ts"
 import { dropConfig, ownerConfig, verifyOwner, type OwnerConfig } from "./owner.ts"
 import { Relay, relayConfig } from "./relay.ts"
 import { discover as lanDiscover, inspect as lanInspect } from "./lan.ts"
@@ -182,7 +182,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
     if (req.method === "GET" && url === "/v1/console") {
       if (!isOwner) throw new Failure(403)
       const grants = controller.store.all().map(g => ({ ...controller.status(g.id), step: controller.steps.get(g.id) ?? null }))
-      return { grants, activity: controller.store.history(), operations, service: primary?.title ?? "Pirlo",
+      return { build: consoleBuild, grants, activity: controller.store.history(), operations, service: primary?.title ?? "Pirlo",
         services: services.map(s => ({ id: s.id, title: s.title, vault: !!s.spec.vault, operations: s.operations })),
         roles: [...workers.keys()], vault: controller.vault?.view() ?? null,
         agents: controller.agents ? agentsView() : null, catalog: registry.view(), keyPage: drop?.origin ?? null, now: Date.now() }

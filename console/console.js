@@ -118,12 +118,16 @@ function tick() {
   }
 }
 
+let build
 async function sync(force = false, afterDecision = false) {
   if (!key || (busy && !afterDecision)) return
   const current = ++generation
   try {
     const { now, ...fresh } = await api("console")
     if (current !== generation) return
+    // The controller was updated since this page loaded: reload, unless the owner is in the middle of something.
+    if (build && fresh.build !== build && !modal.open && !wiz && !busy && !importState) return location.reload()
+    build ??= fresh.build
     offset = now - Date.now()
     lastSuccess = Date.now()
     const changed = JSON.stringify(data) !== JSON.stringify(fresh)

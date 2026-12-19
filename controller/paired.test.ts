@@ -48,6 +48,8 @@ test("a gateway pairs with a code, reports its agents and asks only within the o
     await new Promise(resolve => setTimeout(resolve, 100))
   }
 
+  // The console learns which build it should be running, so a page open across an update reloads.
+  assert.match((await call("/v1/console", { token: OWNER })).data.build, /^[0-9a-f]{12}$/)
   // These checks are about rules; first-time asks have their own test. Only the owner can switch them.
   assert.equal((await call("/v1/settings/first-ask", { token: CLIENT, body: { on: false } })).status, 403)
   assert.deepEqual((await call("/v1/settings/first-ask", { token: OWNER, body: { on: false } })).data, { on: false })

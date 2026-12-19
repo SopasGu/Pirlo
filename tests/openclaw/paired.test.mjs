@@ -181,8 +181,9 @@ test("each turn the agent is told what Pirlo offers it, or that nothing is allow
     assert.equal(await h.hooks.before_prompt_build({}, front), undefined, "nothing before pairing")
     // Standing guidance, on one tool, needs no conversation access and names no service.
     assert.equal(h.guidance.length, 1)
-    assert.match(h.guidance[0], /only way you can reach those services: do not look for keys/)
-    assert.match(h.guidance[0], /pirlo_list_access[\s\S]*pirlo_run/)
+    assert.match(h.guidance[0], /only way you can reach those services[\s\S]*Do not look for keys/)
+    assert.match(h.guidance[0], /check Pirlo first, before local files/)
+    assert.match(h.guidance[0], /pirlo_run with { resource, operation, purpose, code }/)
     await h.start()
     const allowed = { ...front, toolAuthority: { allows: name => name === "pirlo_list_access", assertActive() {} } }
     const { appendSystemContext: text } = await h.hooks.before_prompt_build({}, allowed)

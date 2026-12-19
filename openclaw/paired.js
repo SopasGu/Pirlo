@@ -77,10 +77,13 @@ const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 // access to the conversation, so it works for every owner; the per-turn note below adds this agent's
 // services when the owner also grants conversation access.
 export const GUIDANCE = "Pirlo holds the owner's keys for some of their own services, such as home devices and accounts. "
-  + "It is the only way you can reach those services: do not look for keys, log in, or call them directly. When the "
-  + "user asks about one of the owner's own devices, accounts or services, call pirlo_list_access to see what Pirlo "
-  + "can reach for you, then pirlo_run for a one-off task. If Pirlo does not give access, tell the user what its "
-  + "`next` field says; there is nothing to troubleshoot on this machine."
+  + "It is the only way you can reach those services. When the user asks about one of the owner's own devices, "
+  + "accounts or services, check Pirlo first, before local files, notes, memory or the network: call "
+  + "pirlo_list_access. Do not look for keys, log in, or call those services directly. For a one-off task, call "
+  + "pirlo_run with { resource, operation, purpose, code } using the IDs, routes, base URL, header and credential "
+  + "variable from pirlo_list_access (and values for any inputs); it waits for the owner, runs your Python once in "
+  + "a sandbox and closes the grant. If Pirlo does not give access, tell the user what its `next` field says; there "
+  + "is nothing to troubleshoot on this machine."
 
 export const NOTHING = "Pirlo is paired with this gateway, but the owner has not allowed you anything through it. If the "
   + "user asks about their own devices or accounts, tell them they can allow it in the Pirlo console under Agents. "
