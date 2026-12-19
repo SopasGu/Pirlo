@@ -46,6 +46,12 @@ def run(work):
         stop()
         stop = boot()
         assert call("catalog")["registered"][0]["id"] == service
+        # An import grants nothing: the agent can only ask the first time, and the service text it
+        # reads is Pirlo's own, never the uploaded description's.
+        offered = call("access", token=token, headers=gateway.headers("reader", session))
+        assert [(c["operation"], c["mode"]) for c in offered] == [(operation["id"], "first")], offered
+        assert offered[0]["about"] == f"An API at {LAN}, added by the owner from an OpenAPI description.", offered[0]["about"]
+        assert call("settings/first-ask", dict(on=False)) == dict(on=False)
         assert call("access", token=token, headers=gateway.headers("reader", session)) == []
         rule(agent, item["id"], operation["id"], "auto", seconds=120, hours=1)
         grant = gateway.request("reader", session, item["id"], operation["id"])
