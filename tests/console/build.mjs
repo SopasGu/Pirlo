@@ -1,5 +1,10 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs"
-import { catalog, scope, service } from "../../controller/catalog.ts"
+import { loadServices } from "../../controller/catalog.ts"
+
+// The synthetic Protect service with its fixed lab endpoint: no address of anyone's own.
+const [service] = loadServices([new URL("../../services/protect-mock/operations.yaml", import.meta.url)])
+const binding = service.fixed
+const catalog = service.catalogFor(binding), scope = operation => service.scope(operation, binding)
 
 mkdirSync("artifacts", { recursive: true })
 const read = path => readFileSync("console/" + path,"utf8")

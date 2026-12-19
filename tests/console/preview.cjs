@@ -5,9 +5,10 @@ const { execFileSync } = require("node:child_process")
 
 // Build a saved scope for another provider and operation with the controller's own loader.
 const alternate = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e",
-  `const { scope } = await import(${JSON.stringify(pathToFileURL("controller/catalog.ts").href)})
-   process.stdout.write(JSON.stringify(scope("triage")))`],
-  { env: { ...process.env, PIRLO_SERVICE: "tests/console/alternate.yaml" }, encoding: "utf8" }))
+  `const { loadServices } = await import(${JSON.stringify(pathToFileURL("controller/catalog.ts").href)})
+   const [service] = loadServices(["tests/console/alternate.yaml"])
+   process.stdout.write(JSON.stringify(service.scope("triage", service.fixed)))`],
+  { encoding: "utf8" }))
 
 // Show a grant that is not in the sample set, then refresh the console from the sample API.
 async function inject(page, grant) {
@@ -125,7 +126,7 @@ async function run(engine) {
       const id = "00000000-0000-4000-8000-00000000020" + i
       await inject(page, { id, scope, revision: "bad-" + i, asserted: { agent: "triage", task: "bad-" + i, purpose: "x" } })
       const card = page.locator("#grant-" + id)
-      await card.getByText("Pirlo cannot show this scope. Approval is disabled.").waitFor()
+      await card.getByText("Can't show what this asks for. Approval is off.").waitFor()
       assert.equal(await card.locator('[data-action="approve"], details').count(), 0)
       assert.equal(await card.locator('[data-action="deny"]').count(), 1)
     }
