@@ -1,0 +1,85 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Pirlo • Start</title><style>body{max-width:810px;margin:auto;background:#fbfaf6;color:#182635;font:18px/1.58 system-ui;padding:30px 6vw}h1,h2{font:normal 2.5em/1.1 Georgia,serif;letter-spacing:-.025em}h2{font-size:1.8em;margin:1.6em 0 .7em}h3{border-top:1px solid #c5c4bd;padding-top:22px;margin-top:34px;color:#82391f}a{color:#185584}pre,code{font-size:.92em;overflow-wrap:anywhere}pre{white-space:pre-wrap;background:#142335;color:white;padding:18px;border-radius:12px}th,td{padding:9px;border-bottom:1px solid #dbd7cc;text-align:left}td:first-child{min-width:90px}nav{display:flex;flex-wrap:wrap;gap:20px;font-size:15px}nav a{font-weight:bold;text-decoration:none}strong{color:#713118}h2,h3{break-after:avoid}p,pre,li{break-inside:avoid}@media print{nav{display:none}body{padding:0;font-size:12px}}</style><nav><a href="Start.html">Start here</a><a href="Pirlo.html">Walkthrough</a><a href="Pirlo-preview.html">Try approvals</a><a href="Video.html">Shot list</a><a href="Pirlo.pdf">PDF</a></nav><h1>Pirlo • Demo kit</h1>
+<p>This is a walkthrough of <code>feat/onboarding</code> at <a href="https://github.com/SopasGu/Pirlo/tree/5b0119f">5b0119f</a>. The paired integration rehearsal uses <a href="https://github.com/SopasGu/Pirlo/commit/835b167">835b167</a>, which changes only the test harness. These features may be ahead of main.</p>
+<h2>Start here</h2>
+<ol>
+<li>Open <a href="Pirlo.html">Pirlo.html</a> in a browser. Use the arrow keys or the page menu. Tap a screenshot to enlarge it and tap again to close it. <a href="Pirlo.pdf">Pirlo.pdf</a> is the printable version. The numbered explanations and camera directions are editable in <a href="chapters.txt">chapters.txt</a>.</li>
+<li>Open <a href="Pirlo-preview.html">Pirlo-preview.html</a> for an offline, interactive sample. Two fixed lab roles have pending requests. Deny one. Expand See details on the other, shorten the duration and approve. Tap the logo, check Active access, revoke, inspect Activity and choose Reset demo. No login or network is needed. This older fixed-role fixture demonstrates owner decisions only. The current paired onboarding flow is in the guide.</li>
+<li>Read <a href="Video.html">VIDEO.md</a> for the shot list and spoken script. All 44 PNGs in <a href="screens/">screens</a> use synthetic data. The two terminal captures format recorded results for clarity. <a href="verified.txt">verified.txt</a> contains the corresponding CI excerpts, with timestamps and job prefixes removed.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Guide pages</th>
+<th>What to try</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1–7</td>
+<td>Follow a request, identify the trust boundaries, open the console and pair a gateway</td>
+</tr>
+<tr>
+<td>8–16</td>
+<td>Register a service, verify the destination, add and check a key, set agent rules</td>
+</tr>
+<tr>
+<td>17–23</td>
+<td>Decide, shorten, inspect, revoke, audit, rotate and remove</td>
+</tr>
+<tr>
+<td>24–28</td>
+<td>Follow all six OpenClaw tools, understand session cleanup and file delivery, try prompts</td>
+</tr>
+<tr>
+<td>29–33</td>
+<td>Import OpenAPI, review routes, remove a registration, understand MCP constraints</td>
+</tr>
+<tr>
+<td>34–35</td>
+<td>Compare the two workers’ results and plan the edit</td>
+</tr>
+</tbody>
+</table>
+<h2>Rehearse a working installation</h2>
+<p>Only run these steps on a dedicated test system. The portable guide and sample need no installation. Use a private account with Node 24 and a working, dedicated OpenShell gateway and Docker. A gateway administrator can operate outside Pirlo. Do not give its management credentials to the agent.</p>
+<p>From the project root, check the selected gateway and sandbox inventory first. The following starts a fresh loopback lab with an empty catalog. The token file belongs to the owner. Use a private terminal and keep it out of the recording.</p>
+<pre><code class="language-bash">umask 077
+openshell status
+openshell sandbox list
+npm ci --prefix controller --ignore-scripts --no-audit --no-fund
+openshell profile import -f services/protect/profile.yaml
+openshell profile import -f services/network/profile.yaml
+openshell profile import -f services/openapi/profile.yaml
+trial=&quot;$(mktemp -d &quot;$HOME/pirlo-trial.XXXXXXXX&quot;)&quot;
+export PIRLO_DB=&quot;$trial/controller.db&quot;
+unset PIRLO_SERVICE PIRLO_SERVICES PIRLO_LISTEN PIRLO_OWNER_SOCKET PIRLO_OWNER_LOGIN PIRLO_OWNER_ORIGIN
+export PIRLO_PAIRED=1 PIRLO_CATALOG_ONLY=1
+export PIRLO_CLIENT_TOKEN=&quot;$(openssl rand -hex 32)&quot;
+export PIRLO_OWNER_TOKEN=&quot;$(openssl rand -hex 32)&quot;
+printf '%s' &quot;$PIRLO_OWNER_TOKEN&quot; &gt; &quot;$trial/owner.token&quot;
+node controller/server.ts
+</code></pre>
+<p>Open <code>http://127.0.0.1:18767/console/</code> from a trusted local browser or private SSH forward. Unlock privately using the owner file. Register Protect via Vault → More services. To preload both adapters instead, unset <code>PIRLO_CATALOG_ONLY</code> and set <code>PIRLO_SERVICES=services/protect/operations.yaml,services/network/operations.yaml</code> before first launch with a fresh database.</p>
+<p><strong>Phone and remote options.</strong> Loopback does not require Tailscale. For a phone, replace token mode with the authenticated owner socket, exact login and HTTPS origin described in the <a href="https://github.com/SopasGu/Pirlo/blob/5b0119f/controller/README.md">controller guide</a>. Set the same owner origin on the plugin for review links. A separate desktop key page requires its own socket and HTTPS origin. Private-address discovery and a self-signed console may require the optional <a href="https://github.com/SopasGu/Pirlo/blob/5b0119f/controller/relay.ts">pinned relay</a>, a relay certificate and gateway trust configuration. The loopback example does not configure those. Verify a device fingerprint independently. Stop if trust cannot be established.</p>
+<p><strong>Plugin.</strong> Merge the following into an isolated OpenClaw profile, substituting the actual absolute path and preserving preexisting allowlists. Use a dedicated agent whose tool allowlist includes the plugin ID <code>pirlo</code>. Restrict unrelated network, browser, filesystem and shell tools. The optional <code>hooks.allowConversationAccess</code> switch belongs on the Pirlo entry beside <code>config</code>. Enable it only if you want per-turn service summaries.</p>
+<pre><code class="language-json">{
+  &quot;plugins&quot;: {
+    &quot;allow&quot;: [&quot;pirlo&quot;],
+    &quot;load&quot;: {&quot;paths&quot;: [&quot;/absolute/path/to/Pirlo/openclaw&quot;]},
+    &quot;entries&quot;: {
+      &quot;pirlo&quot;: {&quot;enabled&quot;: true, &quot;config&quot;: {&quot;mode&quot;: &quot;paired&quot;, &quot;gatewayName&quot;: &quot;home&quot;}}
+    }
+  }
+}
+</code></pre>
+<p>In Agents, create a code and supply it privately via <code>PIRLO_PAIRING_CODE</code> to the first gateway start. Restart the test gateway, verify the name and enrolled agents, and remove the spent code. Keep the owner token and OpenShell CLI configuration off the agent. The plugin defaults to worker loopback. A remote worker may use <code>PIRLO_API=http://&lt;tailnet-IPv4&gt;:18767</code> with an appropriately restricted controller listener and proxy identity. The remote plugin accepts only the supported tailnet address form.</p>
+<p><strong>First test.</strong> Turn off undecided first requests if you want explicit rules only. Add a test key, verify Working, set View cameras to Ask and Move a camera to Never. Ask “Which cameras are offline? Names only.” Deny the first attempt. Ask explicitly again, approve and confirm closure. For a separate first-request test, enable the switch, leave one operation undecided and observe how Approve saves Ask. For a multi-step task, ask the agent to release access after its final call.</p>
+<p><strong>Shutdown.</strong> Confirm grants have closed. Check dedicated gateway inventory. Remove trial keys, revoke them at their issuer and unpair the test gateway. Review returned files, stop the test process, clear token variables and dispose of the private trial data. Disable temporary listeners and proxy routes. Never treat a pending cleanup alert as success.</p>
+<h2>Evidence and reproduction</h2>
+<ul>
+<li>The real browser console, controller and paired plugin were exercised locally. The OpenClaw host API, gateway runtime for OpenShell, push delivery, device discovery, identity proxy and camera responses were simulated in that phone rehearsal. Pairing was masked at capture. The desktop key field is shown blank. There is no capture of a personal OpenClaw session.</li>
+<li>The <a href="https://github.com/SopasGu/Pirlo/actions/runs/50542183173">paired integration</a> used real OpenClaw and OpenShell with scripted model choices and a synthetic camera. The previous <a href="https://github.com/SopasGu/Pirlo/actions/runs/50541954209">run</a> stopped at an outdated tool-set assertion. The corrected fixture recognizes six tools, disables undecided requests for the explicit-rules scenario, checks the current refusal field and prints verified results. The lab uses distinct roles with narrower operations than the native phone example.</li>
+<li>The <a href="https://github.com/SopasGu/Pirlo/actions/runs/50541691223">OpenShell agents lab</a> verified imported Protect inventory, MCP checks, multiple services and phone registration. The guide uses the small inventory example locally and the real vendor schema in the lab. See <a href="https://github.com/SopasGu/Pirlo/blob/5b0119f/docs/mcp.md">the MCP setup</a> and <a href="https://github.com/SopasGu/Pirlo/blob/5b0119f/openclaw/README.md">the plugin reference</a>. For this build, an undecided MCP operation can be requested if first requests are on.</li>
+<li>Reproduce in GitHub Actions using OpenClaw integration with paired on and isolated off on the demo branch. For OpenShell qualification, enable agents. For an offline preview from a checkout with controller dependencies installed, run <code>node tests/console/build.mjs</code> and open <code>artifacts/Pirlo-preview.html</code>. The phone test <code>node tests/console/onboard.cjs</code> needs Playwright Chromium and free loopback ports 18786–18788. Its server simulates hardware. The additional screenshots use the same UI with extra navigation and the plugin test host.</li>
+<li>To regenerate the walkthrough in the repository, run <code>python3 docs/demo/build.py</code> and open <code>docs/demo/Pirlo.html</code>. Print in Chromium with CSS page size and background graphics enabled for the PDF. The packaged files include both formats and the interactive sample.</li>
+</ul></html>

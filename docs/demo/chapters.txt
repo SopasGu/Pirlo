@@ -1,0 +1,175 @@
+The idea | Can you check the front door? | onboard-14-request-values
+The question belongs in OpenClaw. The decision belongs to the person who owns the camera.
+Imagine asking for a current snapshot. OpenClaw needs a way to do the work. You want to know which agent is asking, what it can do and when access ends.
+Pirlo turns that request into the card on the right. Here, main on the home gateway wants one minute of View cameras with Front Door selected.
+> Start with this card. Let the viewer decide before introducing the software.
+The idea | Who does what? | @map
+OpenClaw understands the request and chooses a tool. Pirlo is ordinary controller code. It checks identity, rules, inputs and time, then asks the owner when required.
+Once allowed, Pirlo creates a separate OpenShell sandbox and checks the policy in effect. For HTTP, agent-written Python runs there. The OpenClaw gateway stays outside.
+OpenShell supplies the real credential on approved traffic. The script sees a placeholder. The service sees an authenticated request. Results flow back through Pirlo to OpenClaw.
+> The owner can approve from a phone. The agent cannot approve its own request.
+The idea | Four things that are easy to confuse | home
+A service describes what an integration can do. UniFi Protect defines View cameras and Move a camera.
+A Vault item connects that service to one destination and credential. You can have more than one console.
+A rule says how one agent may use one operation on one item. A grant is one time-limited instance of that permission.
+The five tiles answer five questions. What needs me? Which keys work? Who can ask? What is running? What happened?
+> A working key does not give an agent an active grant.
+Set up | Prepare the two sides | @setup
+On a dedicated control host, run the controller under its own account with a private SQLite database, Node 24, Docker and a dedicated OpenShell gateway. Keep gateway management credentials here.
+On the agent side, load the Pirlo plugin in an isolated OpenClaw profile. Limit other network, shell, file and browser tools. Pirlo controls the work that goes through it. Other tools can create other paths.
+Use separate test credentials with minimal upstream rights. Before recording, test denial, expiry, and sandbox cleanup with synthetic data.
+> The operator checklist in the kit has the setup commands. Avoid filming any live secrets.
+Set up | Open the owner console | unlock onboard-16-alerts
+For a local lab, visit /console/ on loopback and unlock it with the private owner token. Lock or reload clears it from page memory.
+For a phone, an authenticated HTTPS proxy such as Tailscale Serve can verify the owner through a private socket. Hiding the screen leaves the proxy login intact.
+In Agents, turn on alerts per device. Install on the home screen if required by the browser. An alert opens the request. The decision still takes place in Pirlo.
+> These are two configurations. The phone walkthrough simulates proxy identity and push delivery.
+Set up | Pair a gateway once | pair paired
+In Agents, tap Pair a gateway. Put the one-use code into the plugin’s paired configuration and restart the test gateway within five minutes. Remove the spent code afterward.
+The plugin exchanges it for a gateway token kept in its state directory. It reports configured agent IDs at startup and when the agent configuration changes. Here, home reports main and phone.
+New agents start undecided. Removing an agent from the gateway configuration removes its enrollment, rules and grants. Unpair disconnects the whole gateway.
+> The code is masked. Never paste a pairing code into an agent chat.
+Set up | What the plugin knows | @plugin
+Standing tool guidance tells the agent to check Pirlo for the owner’s services. An optional per-turn note summarizes available operations and whether they need approval. It requires the conversation-access hook permission.
+The plugin derives the agent, session and call from OpenClaw. It sends keyed digests for session and call identity. A retried call reuses the request. A new call starts a new one.
+Pirlo trusts each gateway to identify its own agents. A compromised gateway could impersonate one of them within that gateway’s rules. Keep its token private.
+> No prior list of agent names has to be written into Pirlo.
+Services | Add a service or add a key? | onboard-01-empty-vault catalog-home
+Open Vault. If your integration is already offered under Add a key, go straight there. Use More services to extend the catalog.
+A service definition supplies operation names, permitted methods and paths, input formats and the OpenShell profile. It contains no personal API key.
+These screens come from two clean setups. One preloads both UniFi integrations. The other starts with an empty catalog so you can see how registration works.
+> Protect manages cameras. Network manages sites, clients, devices and switch ports.
+Services | Register a built-in integration | native onboard-02-service
+In More services, expand Operations and routes. Read the permissions, tap Add to Pirlo and confirm. The matching OpenShell profile must be available on the control host.
+Back in Vault, tap Add a key and pick the service. Registration makes the service available for setup. The owner still supplies the destination and credential.
+This walkthrough adds Network from the catalog in one session and uses the preloaded Protect service in another.
+> If you only want camera snapshots, keep the separate movement operation disabled.
+Vault | Find the right console | onboard-03-console onboard-04-trust
+Pick the discovered console or enter its private address. Discovery is a convenience. Verify the address against your own network records.
+A trusted certificate can proceed directly to key entry. With the optional pinned relay, Pirlo can ask you to trust an unfamiliar certificate. Verify its fingerprint independently before tapping Trust.
+The relay checks the full certificate fingerprint before forwarding traffic to the selected device. If it changes, stop and verify the replacement.
+> The Dream Machine and address here are test fixtures. No home network was scanned.
+Vault | Enter the credential once | onboard-05-key onboard-06-paste-on-pc
+Create a restricted API key in the service’s own administration interface. On the phone, enter it in the password field and tap Save.
+If the key is on your computer, choose Paste it on your PC instead. Open the address shown on the phone while the timer is running. This option requires a separately configured key page.
+Pirlo handles the key during onboarding and gives it to OpenShell for storage. Pirlo tracks the binding and provider metadata. The agent receives neither the owner token nor the service key.
+> Never record the paste, the clipboard, a live key page address or a password manager pop-up.
+Vault | Finish on the computer | desktop-entry onboard-desktop-key-page
+Check the displayed service and destination. Paste the key and press Send. Return to the phone after the confirmation.
+The desktop page has a separate origin. It accepts the waiting key and clears its input. Reloading after success returns it to a waiting state.
+This check verified that a second submission was no longer pending and that the synthetic keys did not appear in the controller responses or final page contents.
+> Show the empty field and the success message only.
+Vault | Recover from a rejected key | onboard-09-key-rejected onboard-10-site
+The Network example deliberately starts with a wrong test key. Key rejected means the destination refused it. Choose New key to replace it. Retry repeats the check with the existing key.
+For Network, choose a site from the returned list. Here the owner selects Default. For Protect, the agent can name a camera when asking, so the owner does not have to pick a permanent camera now.
+If a check fails, distinguish credentials from reachability, TLS and policy errors before changing anything.
+> An API key never belongs in a message to OpenClaw.
+Vault | Wait for Working | onboard-11-check-step onboard-12-vault
+Pirlo uses a temporary sandbox to test the credential and read the device lists needed for future choices. The setup screen reports progress.
+Working means the configured check succeeded. It does not prove that every possible operation will work. A least-privileged key may intentionally lack write permissions.
+Use Check again if a device was added or renamed. Finish resumes an incomplete item. Review certificate warnings independently.
+> The phone test simulates these OpenShell steps. The separate enforcement lab uses real sandboxes.
+Agents | Choose who can ask | onboard-07-agents onboard-08-agents-set
+Select main on Who can ask for it? to set Ask for read-only operations, then tap Done. This does not preapprove the operation or authorize camera movement.
+With first requests enabled, Skip leaves choices undecided. Other enrolled agents can still ask for a first decision. If that is too permissive, turn off the first-request switch under Agents.
+For a conservative setup, explicitly allow questions about viewing and set movement, restarts and power changes to Never.
+> Skipping an agent is different from choosing Never.
+Agents | Set the two clocks | onboard-13-rules automatic
+Tap an operation beneath an agent. Decide when it asks leaves it undecided. Never hides and refuses it. Ask every time requires a new decision for each grant.
+Automatic lets the agent start grants without prompting until a chosen time. Set an end time and confirm deliberately. Here the form is open but unsaved.
+Longest grant limits each individual grant. For example, an hour of automatic eligibility can still allow only two minutes per grant. Multiple calls may fit within a grant.
+> Use automatic access sparingly. It can allow repeated starts during that window.
+Approvals | Decide the first request | queue onboard-17-first-request
+Open Approvals, follow the review link in OpenClaw or tap an alert. Check the requester and operation. This example is main asking to view Network.
+Approve grants this request and records Ask every time. Deny refuses this attempt and leaves the choice undecided. Never allow this refuses it and saves Never.
+Only one first request for that agent, item and operation may wait at a time. An unanswered request times out after two minutes.
+> Approving the first request never switches on Automatic.
+Approvals | Read the real scope | onboard-14-request-values details
+“Check the porch” is the agent’s purpose. The service definition determines what can actually run. Tap See details and read the description before approving.
+The Protect View operation includes camera inventory and recorder reads. Naming Front Door also opens its detail and snapshot routes. Other cameras’ snapshot routes and movement stay closed.
+Here the owner previews a reduction from one minute to 30 seconds, then denies the request. A separate request is approved in the next example.
+> Do not claim that this grant exposes only one image. It permits the listed reads during the grant.
+Approvals | Inspect the routes | technical
+Open Technical details for the destination, provider, task, sandbox, grant ID, revision and exact methods and paths. The expanded screenshot can be enlarged.
+Camera names are translated into IDs from the device list. The controller rejected a made-up camera ID in this walkthrough. Omitted optional inputs keep dependent routes closed.
+The owner is granting access to routes, not reviewing every line of Python. Choose Deny if the scope is broader than the task merits.
+> A short purpose is helpful context. It cannot narrow a policy by itself.
+Access | From approval to execution | onboard-15-grant-setup active
+Approve starts the clock immediately. Pirlo provisions a fresh sandbox, attaches the credential provider, applies the routes and verifies the effective policy before allowing execution.
+The worker’s Python sees a reference. OpenShell supplies the real credential for allowed traffic. The trusted relay also handles traffic if certificate pinning is in use.
+Active access shows who is running, the operation and the remaining time. Setup consumes part of that time. Approval alone does not perform the camera action.
+> Keep the progress screen and the Active state separate in the edit.
+Access | Stop work early | revoke empty
+Open Active access, select Revoke access and confirm. Wait for the grant to disappear and check Activity for closure.
+Pirlo blocks further launches and attempts to remove the sandbox. If removal cannot be confirmed, it warns that access may still work and retries. Treat that warning as unresolved.
+A completed remote action cannot be undone. A file already delivered to an agent remains in its workspace. Revocation stops future work under this grant.
+> Closing means cleanup is under way. Closed means removal was confirmed.
+Access | Follow the evidence | activity history
+Activity separates decisions from access events. Open an event to inspect the grant. Follow Requested, Approved, Setting up, Active, Executed, Closing and Closed.
+The Vault’s History records credential operations. Agents has separate policy history. These answer different questions from the grant timeline.
+The controller records lifecycle events and scope. It does not provide a complete log of every upstream HTTP call. Use the lab receiver’s records to prove what reached a service.
+> The screenshots show synthetic events. Filter out unrelated grants when recording.
+Vault | Rotate or retire a key | rotate remove
+Use New key to replace the credential. Pending requests tied to an old credential are denied. If there is active access, close it and wait before trying to rotate or remove the item.
+Remove deletes the provider and the Vault record after verification. Also revoke the upstream key with its issuer. Deleting a stored copy cannot invalidate other copies.
+If Pirlo reports that OpenShell changed outside the Vault, investigate and replace or remove the item. Avoid silently accepting a changed credential.
+> Unpairing an agent, removing a service and revoking a key solve different problems.
+OpenClaw | One request from chat | @chat
+Try “Is the Front Door camera online? Ask me for one minute and don’t move it.” The agent lists the operations it can request, matches the camera’s label to an ID and chooses View cameras.
+For one task, pirlo_run asks, waits for any decision, runs once when authorized and attempts release in a finally block. An owner denial returns guidance to stop.
+The plugin sends a review link to the initiating conversation. For delegated tasks it uses the recorded parent session. The link identifies a request and carries no approval authority.
+> The example prompt is suggested narration. The review text is from the local plugin run.
+OpenClaw | All six tools | @tools
+Use the first two for a one-off task. The other four let the same agent do several related steps before giving access back.
+An active grant belongs to the gateway, agent and session. Another session cannot reuse its ID. A status check reads grant state and never launches the service action.
+If a route appears under notOpened, the request lacked an input. Release and request again with the right device option. Never substitute an invented ID.
+> The plugin exposes all six in paired mode. An OpenClaw tool policy can narrow that set.
+OpenClaw | What actually ran | plugin
+The local rehearsal paired the real plugin with the real controller using a small substitute for the OpenClaw host. Synthetic OpenShell accepted an execution and returned empty output. No camera image was produced.
+We denied a one-shot call, then separately approved a multi-step grant and a one-shot grant. The plugin emitted three review links. The phone flow also rejected an unknown camera ID.
+The state sequence here comes from the tool results. It demonstrates coordination, not live device connectivity.
+> Show the separate OpenShell evidence before claiming a blocked network request.
+OpenClaw | What survives a sandbox? | @files
+The agent can keep its conversation and any result already returned. A later sandbox is fresh. Ending a normal model turn, compacting context or restarting the gateway does not itself end a multi-step grant.
+A subagent ending or a qualifying session end triggers release and cancels pending work. The grant deadline still bounds unattended sessions. Cleanup can lag if the gateway is unavailable.
+For a snapshot or export, save directly in PIRLO_OUT. The plugin writes returned files into the agent workspace. It can hand a path to the channel without putting the bytes in the model prompt.
+> Review the recipient and delete sensitive exports separately. Closing access cannot recall a delivered file.
+Examples | What would you ask at home? | @examples
+Use precise intents. Ask for a status or a count before asking for an image. Require a fresh decision for any action that changes something.
+Network reads may expose site and client data. Restart and power-cycle operations target action endpoints. A method and route alone cannot prove what every request body will do.
+Use a test system for write examples. Check the device, port or saved position independently. Never move a real camera or disrupt a switch merely to demonstrate a denial.
+> The example prompts are a recording script. The walkthrough did not perform these hardware actions.
+More services | Import an OpenAPI file | catalog-choose catalog-review
+Choose More services and upload an OpenAPI 3.0 or 3.1 JSON or YAML file. Set your own title and HTTPS destination. Verify the host separately. The importer ignores descriptive prose and never fetches external references.
+Select just the needed operations, path formats, a safe key-test route and a maximum duration. Review the generated list and warnings. Check the confirmation box, then tap Add to Pirlo.
+Here a synthetic inventory API offers two GETs. The limit query can pass through. HTTP rules constrain method and path, not every query, header or body value.
+> Current imports use X-API-Key. If the service needs unsupported authentication or unsafe semantics, stop.
+More services | Connect the imported service | catalog-vault delete-service
+The registration opens Vault setup for the imported service. Verify the host, enter its credential and supply required fields. A template value can bind the item to a specific resource.
+The owner’s selection is checked again when saved. A changed review must be repeated. Registered services persist across controller restarts.
+To retire a registration, remove its keys first, then remove the service in More services. Its history remains. Operator-loaded definitions are managed through configuration.
+> An imported definition is a permission template. It is not a way to upload executable plugin code.
+More services | Audit the catalog | catalog-history
+Open the history under More services. Compare the added and removed entries against the names you reviewed. The test removes the imported inventory service and the built-in Network registration.
+Removing an item from this list does not erase its history. A new service or revised definition deserves a new review, even if its title looks familiar.
+> Keep secrets and private addresses out of service names. They can appear in history and screenshots.
+More services | Prove one route, end to end | protect-review
+The OpenShell lab uploaded the pinned UniFi Protect specification with 83 operations. It selected only GET /v1/cameras and reserved GET /v1/meta/info for checking the key.
+With the integration prefix applied, inventory returned 200. POST to the same path returned 403. The separate key-test GET also returned 403 inside the worker grant.
+The synthetic receiver recorded exactly one authenticated request. The test also restarted Pirlo and checked that registration survived without giving the agent an active grant.
+> This narrow import is separate from the broader native View cameras operation.
+More services | An MCP tool with limits | @mcp
+An operator exports tools/list and selects a tool with explicit allowed values offline. Generate the service file, import the MCP profile and load the file on the controller. Then add its key and decide agent access as usual.
+The worker supplies structured arguments. Pirlo selects the reviewed tool, validates the required values and uses a fixed client. A changed tool descriptor stops the call. Arbitrary worker Python is refused for this grant.
+The lab allowed one call, refused other arguments and code, and detected schema drift. Connector support covers HTTPS, JSON replies and X-API-Key. OAuth, stdio and SSE are outside this implementation.
+> The phone’s OpenAPI picker is not an MCP importer. MCP setup is operator-assisted.
+Evidence | Which layer said no? | gateway
+Owner denial stops a request before an agent sandbox is opened. A Never rule prevents a request. Neither demonstrates a network block inside an approved grant.
+In the paired lab, OpenClaw delegated to three workers. Status could read inventory but could not move the camera. Front could move to preset 1 and fetch a JPEG. Patrol had no access. The receiver ledger matched the authorized calls.
+For MCP, the tested OpenShell policy distinguished tool names. Pirlo added the argument check. A different preset could pass the tool-name check alone.
+> Show one allowed call and one blocked call in the same grant. Keep the receiver count visible.
+Recording | A short film, a longer reference | @cut
+Lead with the owner’s question and the phone card. Show the real OpenClaw tool choice, one decision and the OpenShell boundary. Close on the useful answer and confirmed removal.
+Use the full walkthrough for rehearsal and judge instructions. Cut the setup montage aggressively. Leave the complete OpenAPI and MCP paths for questions.
+The interactive sample in the kit rehearses decisions offline with fixed lab roles. It does not run OpenClaw, contact OpenShell or manage real keys.
+> The companion shot list includes narration, the evidence to collect and the fallback if live hardware is unavailable.

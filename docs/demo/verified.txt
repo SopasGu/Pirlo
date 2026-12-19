@@ -1,0 +1,10 @@
+PASS: the plugin paired once and reported its four configured agents
+Verified sandbox result | status | attempt PATCH /demo 403 | attempt POST /demo/ptz/goto/1 403 | attempt GET /demo/snapshot 403 | inventory 200 [["demo", "CONNECTED"]]
+Verified sandbox result | front | attempt PATCH /demo 403 | attempt GET / 403 | attempt POST /demo/ptz/goto/0 403 | move 204 | snapshot 200 jpeg
+Combined reply to parent session: PIRLO_PAIRED front:snapshot_received status:camera_connected patrol:nothing_allowed
+PASS: Automatic and Ask grants ran; the ended session released the grant its worker left open
+PASS: removing an agent from the OpenClaw config removed it from Pirlo
+OpenShell-only synthetic control: other tool 403, permitted tool with different arguments 200
+PASS: MCP discovery and injection, one authorized call, argument refusal, code refusal, schema drift and cleanup
+PASS: pinned Protect OpenAPI upload, owner review, restart, no implicit agent access, exact GET only
+PASS: paired agents, several services and same-adapter consoles; no key in Pirlo's database, log or responses
