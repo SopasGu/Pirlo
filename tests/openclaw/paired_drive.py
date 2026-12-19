@@ -1,6 +1,6 @@
 """A real OpenClaw gateway with the Pirlo plugin in paired mode. Only model responses are scripted.
 
-The plugin pairs itself with the owner's code, reports the configured agents and serves the same five
+The plugin pairs itself with the owner's code, reports the configured agents and serves the same six
 tools to each. The owner's rules decide: front is Automatic, status is Ask, patrol has nothing. The
 status worker never releases its grant: ending its session must. Removing patrol from the config must
 reach Pirlo through the plugin's service reload.
@@ -22,8 +22,9 @@ from urllib.request import Request, urlopen
 
 import drive
 from controller_lab import OWNER, api, assert_removed, start
-from drive import CODE, EXPECTED, GATEWAY_TOKEN, HOME, PARENT_DENY, TOOLS, agent_command, agent_file, gateway_command
+from drive import CODE, EXPECTED, GATEWAY_TOKEN, HOME, PARENT_DENY, TOOLS as LEGACY_TOOLS, agent_command, agent_file, gateway_command
 
+TOOLS = [*LEGACY_TOOLS, "pirlo_run"]
 WORKERS = ["front", "status", "patrol"]
 SUMMARY = "PIRLO_PAIRED front:snapshot_received status:camera_connected patrol:nothing_allowed"
 CAMERA = "service:camera"
@@ -36,7 +37,7 @@ def config(code, workers=WORKERS):
     base = drive.config()
     base["plugins"]["entries"]["pirlo"] = {"enabled": True,
                                            "config": {"mode": "paired", "pairingCode": code, "gatewayName": "lab"}}
-    base["agents"]["list"] = [parent, *({"id": w, "tools": {"allow": TOOLS}} for w in workers)]
+    base["agents"]["list"] = [parent, *({"id": w, "tools": {"allow": ["pirlo"]}} for w in workers)]
     return base
 
 
@@ -51,7 +52,7 @@ def respond(request, state):
     print("Model turn", role, calls, str(results[-1])[:300] if results else "", flush=True)
     assert not set(names).intersection(["exec", "process", "write", "read", "bash", "gateway"])
     if role == "main":
-        assert set(names) == {"sessions_spawn", "sessions_yield"}
+        assert set(names) == {"sessions_spawn", "sessions_yield"}, names
         if state["replied"]:
             return "NO_REPLY"
         if all(part in prompt for part in ["RESULT_front snapshot_received", "RESULT_status camera_connected",
@@ -60,14 +61,14 @@ def respond(request, state):
         if "sessions_spawn" not in calls:
             return [("sessions_spawn", {"agentId": w, "task": f"WORKER_{w} job", "mode": "run"}) for w in WORKERS]
         return [("sessions_yield", {})]
-    # Every configured worker gets the same five tools: no role is built into the plugin.
+    # Every configured worker gets the same six tools: no role is built into the plugin.
     assert set(names) == set(TOOLS), names
     if not calls:
         return [(TOOLS[0], {})]
     listed = json.loads(results[0])
     if len(calls) == 1:
         if role == "patrol":
-            assert listed["access"] == [] and "not allowed you anything" in listed["note"], listed
+            assert listed["access"] == [] and "not allowed you anything" in listed["next"], listed
         else:
             [cell] = listed["access"]
             expected = {"front": ("front", "auto"), "status": ("status", "ask")}[role]
@@ -84,6 +85,7 @@ def respond(request, state):
     if len(calls) == 3:
         output = json.loads(results[-1])
         assert output["exit"] == 0 and output["output"].splitlines() == ["key [credential reference]", *EXPECTED[role]], output
+        print("Verified sandbox result", role, *output["output"].splitlines()[1:], sep=" | ", flush=True)
         print("PASS:", role, "ran its own code under the owner's rule", flush=True)
         # The status worker leaves its grant open: the end of its session must release it.
         if role == "status":
@@ -141,6 +143,9 @@ def run(work, server, status, front):
     with ExitStack() as cleanup:
         Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]).chmod(0o700)
         start(work, cleanup, PIRLO_PAIRED="1")
+        # This scenario exercises explicit Ask, Automatic and no access. Undecided
+        # operations are otherwise visible to each agent as first requests.
+        api("settings/first-ask", {"on": False}, OWNER)
         code = api("pairings", {}, OWNER)["code"]
         agent_file("lab.json", json.dumps(config(code)))
         with ThreadingHTTPServer(("127.0.0.1", 18890), Model) as model:
