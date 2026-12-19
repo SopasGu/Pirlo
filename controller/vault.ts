@@ -3,7 +3,7 @@ import { isIPv4 } from "node:net"
 import { digest, services, type Binding, type ServiceDef } from "./catalog.ts"
 import { fieldValue, fill, type FieldSpec } from "./service.ts"
 import { Failure, type Grant, type Store, type VaultItem } from "./store.ts"
-import type { ListRead, Runtime, Step } from "./controller.ts"
+import { stepName, type ListRead, type Runtime, type Step } from "./controller.ts"
 import { RELAY_HOST, type Relay } from "./relay.ts"
 
 // What OpenShell reports about a provider. Never a value: OpenShell returns key names only.
@@ -508,13 +508,11 @@ export class Vault {
   // Record a step for the owner to watch, in OpenShell's and the service's own names.
   private stepper(id: string, lists: ListRead[], request?: string) {
     const service = this.adapter(this.get(id).service)
-    const order = ["start", "attach", "wait", "request", ...lists.map(l => `list:${l.key}`), "remove"]
+    const order = ["start", "attach", "policy", "wait", "request", ...lists.map(l => `list:${l.key}`), "remove"]
     const list = (title = "device") => `Reading the ${service.title} ${title.toLowerCase()} list`
     return (step: Step) => {
-      const text = step === "start" ? "Starting an OpenShell sandbox" : step === "attach" ? "Attaching the key as an OpenShell provider"
-        : step === "wait" ? "Waiting for OpenShell to bind the key"
-        : step === "request" ? request ?? `Testing the key with ${service.title}` : step === "remove" ? "Removing the OpenShell sandbox"
-        : list(service.spec.inputs[step.slice(5)]?.title)
+      const text = step === "request" ? request ?? `Testing the key with ${service.title}`
+        : step.startsWith("list:") ? list(service.spec.inputs[step.slice(5)]?.title) : stepName(step)
       this.steps.set(id, { text, n: order.indexOf(step) + 1, of: order.length })
     }
   }

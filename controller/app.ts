@@ -175,7 +175,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
     const operations = primary?.catalogFor(binding) ?? {}
     if (req.method === "GET" && url === "/v1/console") {
       if (!isOwner) throw new Failure(403)
-      const grants = controller.store.all().map(g => controller.status(g.id))
+      const grants = controller.store.all().map(g => ({ ...controller.status(g.id), step: controller.steps.get(g.id) ?? null }))
       return { grants, activity: controller.store.history(), operations, service: primary?.title ?? "Pirlo",
         services: services.map(s => ({ id: s.id, title: s.title, vault: !!s.spec.vault, operations: s.operations })),
         roles: [...workers.keys()], vault: controller.vault?.view() ?? null,

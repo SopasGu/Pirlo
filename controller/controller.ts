@@ -14,11 +14,11 @@ export interface Execution { exit: number | null, output: string, truncated: boo
 
 export interface Runtime {
   inventory(): Promise<Map<string, string>>
-  provision(grant: Grant, check: () => void): Promise<string>
+  provision(grant: Grant, check: () => void, step?: (step: Step) => void): Promise<string>
   verify(grant: Grant): Promise<void>
   execute(grant: Grant, code: string): Promise<Execution>
   // With a scope, Pirlo first unbinds and detaches that scope's provider before deleting.
-  remove(name: string, scope?: Scope): Promise<void>
+  remove(name: string, scope?: Scope, step?: (step: Step) => void): Promise<void>
   // Vault services only. The key passes through to OpenShell and is never returned.
   credential?(provider: string): Promise<ProviderRecord | undefined>
   storeCredential?(provider: string, key: string, update: boolean, profile: string, variable: string): Promise<void>
@@ -30,8 +30,18 @@ export interface Runtime {
   check?(binding: Binding, name: string, lists: ListRead[], step?: (step: Step) => void): Promise<{ result: string, lists: Record<string, unknown> }>
 }
 
-// What a check sandbox is doing, for the owner to watch.
-export type Step = "start" | "attach" | "wait" | "request" | "remove" | `list:${string}`
+// What a sandbox is doing, for the owner to watch. Checks add their requests; grants add the key
+// check before and the policy verification after; removal has its own two.
+export type Step = "confirm" | "start" | "attach" | "policy" | "wait" | "verify" | "request" | "remove" | "unbind" | "delete"
+  | `list:${string}`
+const stepNames: Record<string, string> = {
+  confirm: "Confirming the key in OpenShell", start: "Starting an OpenShell sandbox",
+  attach: "Attaching the key as an OpenShell provider", policy: "Applying the OpenShell policy",
+  wait: "Waiting for OpenShell to bind the key", verify: "Verifying the OpenShell policy",
+  remove: "Removing the OpenShell sandbox", unbind: "Detaching the key from the sandbox", delete: "Deleting the OpenShell sandbox",
+}
+export const stepName = (step: Step) => stepNames[step] ?? ""
+export interface StepView { text: string, n: number, of: number }
 export interface ListRead { key: string, route: Route, pick: Choices }
 
 export function fields(data: unknown, names: string[]): asserts data is Record<string, unknown> {
@@ -56,6 +66,8 @@ export class Controller {
   runtime: Runtime
   now: () => number
   jobs = new Map<string, Promise<void>>()
+  // What each grant's sandbox is doing now, while it is set up or removed.
+  steps = new Map<string, StepView>()
   executing = new Set<string>()
   vault?: Vault
   // Paired mode only. Legacy lab tokens and paired gateways never share a controller.
@@ -332,7 +344,19 @@ export class Controller {
     this.jobs.set(id, job)
   }
 
+  private stepper(id: string, order: Step[]) {
+    return (step: Step) => this.steps.set(id, { text: stepName(step), n: order.indexOf(step) + 1, of: order.length })
+  }
+
   private async run(id: string) {
+    try {
+      await this.runSteps(id)
+    } finally {
+      this.steps.delete(id)
+    }
+  }
+
+  private async runSteps(id: string) {
     const initial = this.status(id)
     if (initial.state === "approved") {
       const grant = this.store.save({ ...initial, state: "provisioning" }, this.now(), "controller")
@@ -344,15 +368,18 @@ export class Controller {
           throw new Error("Policy changed")
         }
       }
+      const step = this.stepper(id, ["confirm", "start", "attach", "policy", "wait", "verify"])
       try {
+        step("confirm")
         if (!await this.unchanged(grant)) {
           if (this.status(id).state === "provisioning") this.close(id, "credential_changed")
           throw new Error("Credential changed")
         }
         check()
-        const runtimeId = await this.runtime.provision(grant, check)
+        const runtimeId = await this.runtime.provision(grant, check, step)
         check()
         const assigned = { ...grant, runtimeId }
+        step("verify")
         await this.runtime.verify(assigned)
         check()
         this.store.save({ ...assigned, state: "active" }, this.now(), "controller")
@@ -364,7 +391,7 @@ export class Controller {
     const g = this.store.get(id)
     if (g.state !== "closing" && g.state !== "cleanup_unconfirmed") return
     try {
-      await this.runtime.remove(g.sandbox, g.scope)
+      await this.runtime.remove(g.sandbox, g.scope, this.stepper(id, ["unbind", "delete"]))
     } catch {
       if (g.state !== "cleanup_unconfirmed")
         this.store.save({ ...g, state: "cleanup_unconfirmed" }, this.now(), "controller")

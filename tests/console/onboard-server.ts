@@ -37,7 +37,11 @@ const CAMERAS = [["65f1a2b3c4d5e6f708192a3b", "Front Door"], ["65f1a2b3c4d5e6f70
 class Stand implements Runtime {
   keys = new Map<string, { key: string, version: number }>()
   async inventory() { return new Map<string, string>() }
-  async provision() { return "stand-in" }
+  // Paced like a real setup, so the phone can show each OpenShell step.
+  async provision(_g: unknown, _check: () => void, step: (step: Step) => void = () => {}) {
+    for (const s of ["start", "attach", "policy", "wait"] as const) { step(s); await pause(700) }
+    return "stand-in"
+  }
   async verify() {}
   async execute() { return { exit: 0, output: "", truncated: false } }
   async remove() {}
@@ -59,7 +63,7 @@ class Stand implements Runtime {
   }
   // Like the real runtime: one sandbox for the key check and the lists, reporting each step.
   async check(binding: Binding, _name: string, lists: ListRead[], step: (step: Step) => void = () => {}) {
-    for (const s of ["start", "attach", "wait", "request"] as const) { step(s); await pause(600) }
+    for (const s of ["start", "attach", "policy", "wait", "request"] as const) { step(s); await pause(600) }
     const found: Record<string, unknown> = {}
     const result = this.works(binding) ? "ok" : "key_rejected"
     for (const l of result === "ok" ? lists : []) {

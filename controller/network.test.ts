@@ -171,7 +171,7 @@ test("a check runs the key check and every list in one sandbox and names each st
     async check(_b: Binding, name: string, lists: { key: string, route: { path: string } }[], step: (s: string) => void) {
       names.add(name)
       const found: Record<string, unknown> = {}
-      for (const s of ["start", "attach", "wait", "request"]) step(s)
+      for (const s of ["start", "attach", "wait", "request"]) step(s)  // a runtime may skip steps
       for (const l of lists) { step(`list:${l.key}`); found[l.key] = (await runtime.choices(_b, name, l.route)).options }
       step("remove")
       return { result: "ok", lists: found }
@@ -185,9 +185,9 @@ test("a check runs the key check and every list in one sandbox and names each st
   vault.test(network.id, {})
   await vault.job
   assert.equal(names.size, 1)
-  assert.deepEqual(seen, ["1/6 Starting an OpenShell sandbox", "2/6 Attaching the key as an OpenShell provider",
-    "3/6 Waiting for OpenShell to bind the key", "4/6 Testing the key with UniFi Network",
-    "5/6 Reading the UniFi Network device list", "6/6 Removing the OpenShell sandbox"])
+  assert.deepEqual(seen, ["1/7 Starting an OpenShell sandbox", "2/7 Attaching the key as an OpenShell provider",
+    "4/7 Waiting for OpenShell to bind the key", "5/7 Testing the key with UniFi Network",
+    "6/7 Reading the UniFi Network device list", "7/7 Removing the OpenShell sandbox"])
   const item = vault.view().items.find((i: { id: string }) => i.id === network.id)!
   assert.equal(item.step, null)
   assert.deepEqual(item.lists!.device.options, [{ id: DEVICE, label: "Office switch" }])

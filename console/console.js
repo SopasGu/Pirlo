@@ -273,14 +273,15 @@ function grantCard(g) {
   const view = scopeView(g)
   const running = ["approved", "provisioning", "active"].includes(g.state)
   const warning = g.state === "cleanup_unconfirmed" ? "Removal not confirmed. Access may still work. Retrying."
-    : g.state === "closing" ? "Closing…" : ""
+    : g.state === "closing" && !g.step ? "Closing…" : ""
+  const setup = ["approved", "provisioning", "closing"].includes(g.state) && g.step ? progress(g, "") : ""
   return `<article id="grant-${g.id}" class="panel">
     <div class="meta">${pill(g.state)}
     ${running ? `<span>Closes in <strong data-until="${g.deadline}"></strong></span>` : ""}</div>
     <h2>${escapeText(roleName(g.asserted.agent))}</h2>
     <p>${view ? [g.scope.service, g.scope.title, ...requestValues(g).map(([, v]) => v)].map(escapeText).join(" · ") : "Can't show what this is for."}</p>
     <small>${requester(g)} · #${g.id.slice(-6)}${g.policy?.mode === "auto" ? " · automatic" : ""}</small>
-    ${warning ? `<p class="warn">${warning}</p>` : ""}
+    ${warning ? `<p class="warn">${warning}</p>` : ""}${setup}
     ${!running && !warning && g.reason ? `<p>${labels[g.state]} · ${escapeText(g.reason.replaceAll("_", " "))}</p>` : ""}
     ${view ? scopeInfo(g, view) : ""}
     ${running ? `<div class="actions"><button class="danger" data-action="revoke" data-id="${g.id}">Revoke access</button></div>` : ""}
@@ -1304,5 +1305,6 @@ if (preview || serve) {
 setInterval(tick,1000)
 setInterval(() => { if (!document.hidden && !busy && data) sync() },5000)
 setInterval(() => { if (!document.hidden && !busy && data && (["drop", "pick", "test"].includes(wiz?.step)
-  || data.vault?.items.some(i => ["test", "choices"].includes(i.busy)))) sync() },1500)
+  || data.vault?.items.some(i => ["test", "choices"].includes(i.busy))
+  || data.grants?.some(g => ["approved", "provisioning", "closing"].includes(g.state)))) sync() },1500)
 document.addEventListener("visibilitychange", () => { if (!document.hidden && data) sync(true) })

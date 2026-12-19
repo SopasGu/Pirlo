@@ -318,6 +318,7 @@ export class OpenShell implements Runtime {
     await cli("sandbox", "provider", "attach", name, box.provider)
     if (await hasReference(name, box)) throw new Error("Reference available before binding")
     check()
+    step("policy")
     await apply(name, grant.scope.policy)
     step("wait")
     for (let attempt = 0; attempt < 30; attempt++) {
@@ -346,9 +347,10 @@ export class OpenShell implements Runtime {
       throw new RuntimeFailure("Effective policy mismatch")
   }
 
-  async remove(name: string, scope?: Scope) {
+  async remove(name: string, scope?: Scope, step: (step: Step) => void = () => {}) {
     if (!(await this.inventory()).has(name)) return
     if (scope) {
+      step("unbind")
       try {
         await apply(name, unbound(scope.policy))
         await cli("sandbox", "provider", "detach", name, scope.provider, "--wait", "--timeout", "30")
@@ -359,6 +361,7 @@ export class OpenShell implements Runtime {
         console.warn("Falling back to sandbox deletion for", name)
       }
     }
+    step("delete")
     await cli("sandbox", "delete", name)
     for (let attempt = 0; attempt < 30; attempt++) {
       if (!(await this.inventory()).has(name)) return

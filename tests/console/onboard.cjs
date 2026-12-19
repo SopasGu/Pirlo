@@ -110,7 +110,7 @@ async function run() {
     await capture("site")
     await phone.getByRole("button", { name: "Default" }).tap()
     // The check says what its sandbox is doing, step by step.
-    await phone.locator(".wizard .waiting small").filter({ hasText: /^Step \d of 6$/ }).first().waitFor()
+    await phone.locator(".wizard .waiting small").filter({ hasText: /^Step \d of 7$/ }).first().waitFor()
     await capture("check-step")
     await phone.getByText("Who can ask for it?").waitFor()
     await tap("Done")
@@ -145,6 +145,19 @@ async function run() {
     await capture("request-values")
     await card.getByRole("button", { name: "Deny" }).tap()
     await phone.locator("#grant-" + asked.id + ".request").waitFor({ state: "detached" })
+
+    // Approved: the card names each OpenShell step while the agent's sandbox is set up.
+    const again = await call(WORKER, "/v1/grants", { resource: view.resource, operation: "view", purpose: "Check the porch",
+      seconds: 60, values: { camera: camera.options[0].id } }, { ...gateway, "x-pirlo-call": "call-2" })
+    await phone.goto(PHONE + "/console/#grant/" + again.id)
+    await phone.locator("#grant-" + again.id).getByRole("button", { name: "Approve" }).tap()
+    await phone.goto(PHONE + "/console/#grant/" + again.id)
+    const setup = phone.locator("#grant-" + again.id)
+    await setup.locator(".waiting small").filter({ hasText: /^Step \d of 6$/ }).first().waitFor()
+    assert.match(await setup.locator(".waiting").innerText(), /OpenShell/)
+    await capture("grant-setup")
+    await setup.locator(".pill, .state").filter({ hasText: "Active" }).first().waitFor()
+    assert.equal(await setup.locator(".waiting").count(), 0, "no step once the grant is active")
 
     for (const key of [PROTECT_KEY, NETWORK_KEY, WRONG_KEY]) {
       assert.ok(!seen.some(body => body.includes(key)), "a key came back in a response")
