@@ -164,9 +164,11 @@ async function run() {
     assert.equal(await setup.locator(".waiting").count(), 0, "no step once the grant is active")
 
     // Alerts: the Agents page offers them on this device. A registered device is told when a request waits.
-    // Browsers differ on the starting permission (some headless builds report it blocked), so set it.
-    await phone.context().grantPermissions(["notifications"], { origin: PHONE })
+    // A new phone has not been asked about notifications yet. Headless builds differ (some always report
+    // "denied"), so present that starting state, then load the page fresh.
+    await phone.addInitScript(() => Object.defineProperty(Notification, "permission", { get: () => "default" }))
     await phone.goto(PHONE + "/console/#agents")
+    await phone.reload()
     await phone.locator("#alerts").getByText("Get an alert when an agent asks").waitFor()
     await phone.locator("#alerts").getByRole("button", { name: "Turn on alerts" }).waitFor()
     await capture("alerts")
