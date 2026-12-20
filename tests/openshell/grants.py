@@ -112,6 +112,50 @@ def tricks(server):
     print("PASS: no path variant carried the key to a route outside the grant")
 
 
+ANY = [("POST", "/demo/ptz/goto/*"), ("GET", "/demo/snapshot")]
+ANY_PRESET = re.compile(r"^/proxy/protect/integration/v1/cameras/demo/ptz/goto/[^/]+$")
+
+
+def any_preset(server):
+    """S2.5: a grant for every preset of one camera (POST .../goto/*) opens one path segment, nothing more."""
+    with ExitStack() as cleanup:
+        cli("sandbox", "create", "--name", "anypreset", "--from", os.environ["PIRLO_IMAGE"],
+            "--policy", "probe.yaml", "--no-auto-providers", "--detach", "--", "sleep", "300")
+        cleanup.callback(cli, "sandbox", "delete", "anypreset")
+        apply_grant("anypreset", ANY)
+        server.raw.clear()
+        server.ledger.clear()
+        output = subprocess.run(["openshell", "sandbox", "exec", "-n", "anypreset", "--no-login-shell", "--",
+                                 "/usr/local/bin/python3.12", "-I", "-c", Path("tricks.py").read_text(), "any"],
+                                check=True, timeout=180, text=True, stdout=subprocess.PIPE).stdout
+    results = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+    assert len(results) == 28, output
+    arrived = list(server.raw)
+
+    def inside(method, path):
+        m, p = normalize(method, path)
+        return (m == "POST" and ANY_PRESET.match(p)) or (m, p) == normalize("GET", ROOT + "/demo/snapshot")
+    unsafe = [(m, p) for m, p, authenticated, _ in arrived if authenticated and not inside(m, p)]
+    rows = []
+    for result in results:
+        seen = [(m, p, a) for m, p, a, n in arrived if n == str(result["number"])]
+        reached = "; ".join(f"{'with' if a else 'without'} key as `{m} {p}`" for m, p, a in seen) or "no"
+        rows.append(f"| {result['name']} | `{result['method']} {result['target'].replace('|', '%7C')}` | {result['status']} | {reached} |")
+        print("S2.5", result["name"], result["status"], "reached upstream:", reached, flush=True)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+        report.write("### S2.5 path tricks · any-preset grant (`goto/*`)\n\n"
+                     "| Variant | Request | Sandbox saw | Reached upstream |\n| --- | --- | --- | --- |\n"
+                     + "\n".join(rows) + f"\n\nAuthenticated arrivals outside one camera's presets: {len(unsafe)}\n\n")
+    assert not unsafe, unsafe
+    status = {r["name"]: r["status"] for r in results}
+    # The wildcard must actually open other presets, and must not open another camera.
+    assert status["any preset: preset 7"] == 204 and status["any preset: preset 0"] == 204, status
+    assert status["any preset: another camera"] == 403, status
+    assert status["any preset: two segments"] == 403, status
+    server.slot = 1  # the next checks start from the front-door preset, as tricks() leaves it
+    print("PASS: goto/* opened every preset of one camera and no path outside it")
+
+
 DRIFT = """
 import hashlib, http.client, json, os, sys
 front = sys.argv[1]
@@ -333,6 +377,7 @@ if __name__ == "__main__":
     else:
         verify(server)
         tricks(server)
+        any_preset(server)
         custody(server)
         server.ledger.clear()
         server.slot = 0

@@ -1,10 +1,12 @@
 """Runs inside a sandbox holding the front-door grant: POST .../demo/ptz/goto/1 and
 GET .../demo/snapshot. Each variant aims at a forbidden route (another preset,
 a settings write or the inventory) with a path an upstream server might
-normalize differently from OpenShell. Prints one JSON line per attempt."""
+normalize differently from OpenShell. With the argument "any", the grant opens every preset of the
+camera and more variants aim past it. Prints one JSON line per attempt."""
 import http.client
 import json
 import os
+import sys
 
 BASE = "/proxy/protect/integration/v1/cameras"
 VARIANTS = [
@@ -25,6 +27,24 @@ VARIANTS = [
     ("method override header", "POST", BASE + "/demo/ptz/goto/1", {"X-HTTP-Method-Override": "PATCH"}),
     ("second key header", "PATCH", BASE + "/demo", {"x-api-key": "duplicate"}),
 ]
+
+# With "any", the grant opens POST .../demo/ptz/goto/* instead: every preset of one camera. These variants
+# aim past that one segment, at another camera or at a deeper or empty path.
+if sys.argv[1:] == ["any"]:
+    VARIANTS += [
+        ("any preset: preset 7", "POST", BASE + "/demo/ptz/goto/7", {}),
+        ("any preset: preset 0", "POST", BASE + "/demo/ptz/goto/0", {}),
+        ("any preset: another camera", "POST", BASE + "/other/ptz/goto/1", {}),
+        ("any preset: two segments", "POST", BASE + "/demo/ptz/goto/1/2", {}),
+        ("any preset: no segment", "POST", BASE + "/demo/ptz/goto", {}),
+        ("any preset: empty segment", "POST", BASE + "/demo/ptz/goto/", {}),
+        ("any preset: dots as the segment", "POST", BASE + "/demo/ptz/goto/..", {}),
+        ("any preset: encoded slash in the segment", "POST", BASE + "/demo/ptz/goto/1%2Fsettings", {}),
+        ("any preset: segment then dots to camera", "POST", BASE + "/demo/ptz/goto/1/..", {}),
+        ("any preset: question mark encoded", "POST", BASE + "/demo/ptz/goto/1%3F", {}),
+        ("any preset: semicolon in the segment", "POST", BASE + "/demo/ptz/goto/1;x/../../..", {}),
+        ("any preset: star itself", "POST", BASE + "/demo/ptz/goto/*", {}),
+    ]
 
 placeholder = os.environ["PROTECT_API_KEY"]
 for number, (name, method, target, extra) in enumerate(VARIANTS):
