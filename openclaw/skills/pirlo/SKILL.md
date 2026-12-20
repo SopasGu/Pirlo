@@ -31,8 +31,8 @@ A route with `{name}` in its path opens only for the values you put in `values`.
   means every listed option.
 
 Look at the options before asking the user, and ask the user before using `"*"` if a short question
-would settle it. Say why in `purpose`, for example "Find which saved position shows the porch". The
-owner always approves a list or `"*"` themselves, even when they made this operation automatic.
+would settle it. Say why in `purpose`, for example "Find which port the printer is on". The owner
+always approves a list or `"*"` themselves, even when they made this operation automatic.
 
 ## 3. Write the code
 
@@ -73,12 +73,14 @@ with open(os.path.join(os.environ["PIRLO_OUT"], "result.bin"), "wb") as f:
 
 ## Searching for a value
 
-When the task is to find something, such as which preset, device or port is the right one:
+When the task is to find a value, such as which device, port or record is the right one:
 
 1. Check the input's options; their labels may already answer it.
 2. Otherwise request the candidates as a list, or `"*"`, in one `pirlo_run`.
-3. In that run, try each candidate and save the evidence for each (a file per candidate).
-4. Show the evidence and let the user pick. Record the answer only after the user confirms it.
+3. Let the code decide when the data can: compare names, addresses or states and print the match.
+4. When only a person can judge, return a short piece of evidence per candidate (printed lines, or a
+   file when it is an image or document) and ask the user which one is right. Do not present a guess
+   as a finding.
 
 ## Longer work
 
@@ -87,6 +89,5 @@ For several runs on one grant, use `pirlo_request_access`, then `pirlo_execute` 
 
 ## Care with results
 
-Results can be private: camera images, account details, network data. Keep them on this machine. Do
-not pass them to tools that send data elsewhere, such as an online image describer, unless the user
-asks you to.
+Results can be private: account details, network data, images, documents. Keep them on this machine.
+Do not pass them to tools that send data to an online service unless the user asks you to.
