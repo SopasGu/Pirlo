@@ -31,6 +31,12 @@ export const descriptions = {
   pirlo_release_access: "Close one of your grants as soon as you are done with it.",
 }
 const grantId = { type: "string", description: "Pirlo grant ID from pirlo_request_access" }
+// One value, a list of values to try in one grant, or "*" when you must find the value: the owner sees which.
+const values = { type: "object", additionalProperties: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] },
+  description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id. "
+    + "A route that uses an input opens only for the values you name here. To try several, give a list of 2 to 20; "
+    + "if neither the user nor the options tell you the value, give \"*\" for any. The owner always approves a list "
+    + "or \"*\" themselves." }
 export const parameters = {
   pirlo_list_access: { properties: {}, required: [] },
   pirlo_run: {
@@ -39,9 +45,7 @@ export const parameters = {
       operation: { type: "string", description: "Operation ID from pirlo_list_access. Optional when only one fits." },
       purpose: { type: "string", description: "What you will do with it, shown to the owner (up to 160 characters)" },
       seconds: { type: "integer", description: "How long you need it, up to the listed maximum" },
-      values: { type: "object", additionalProperties: { type: "string" },
-        description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id. "
-          + "A route that uses an input opens only when you name its value here." },
+      values,
       arguments: { type: "object", description: "MCP arguments from the operation. Never include code." },
       code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters. Print what you need." },
     },
@@ -53,9 +57,7 @@ export const parameters = {
       operation: { type: "string", description: "Operation ID from pirlo_list_access. Optional when only one fits." },
       purpose: { type: "string", description: "What you will do with it, shown to the owner (up to 160 characters)" },
       seconds: { type: "integer", description: "How long you need it, up to the listed maximum" },
-      values: { type: "object", additionalProperties: { type: "string" },
-        description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id. "
-          + "A route that uses an input opens only when you name its value here." },
+      values,
     },
     required: ["purpose"],
   },
@@ -86,7 +88,14 @@ export const GUIDANCE = "Pirlo holds the owner's keys for some of their own serv
   + "pirlo_run with { resource, operation, purpose, code } using the IDs, routes, base URL, header and credential "
   + "variable from pirlo_list_access (and values for any inputs); it waits for the owner, runs your Python once in "
   + "a sandbox and closes the grant. If Pirlo does not give access, tell the user what its `next` field says; there "
-  + "is nothing to troubleshoot on this machine."
+  + "is nothing to troubleshoot on this machine.\n"
+  + "Each run asks the owner, so get it right the first time:\n"
+  + "- Do the whole task in one pirlo_run: read, act and fetch in the same code.\n"
+  + "- The sandbox has the Python standard library only: use urllib, not requests.\n"
+  + "- Save files to the folder in the PIRLO_OUT environment variable; they come back as paths you can send.\n"
+  + "- Name every input the routes use in values. A grant opens only the values it names: to try several, give a "
+  + "list; to find a value nobody knows, give \"*\". Never loop over values the grant did not name.\n"
+  + "- Before you run, read the pirlo skill if it is available."
 
 export const NOTHING = "Pirlo is paired with this gateway, but the owner has not allowed you anything through it. If the "
   + "user asks about their own devices or accounts, tell them they can allow it in the Pirlo console under Agents. "
@@ -118,6 +127,9 @@ export function brief(cells) {
 // What to tell the user when Pirlo did not give access, by HTTP status or grant state. Each says what
 // happened and what to do next, so the agent does not go looking for the cause on its own machine.
 export const NEXT = {
+  400: "Pirlo refused this request as written. Use IDs and option ids from pirlo_list_access; a list holds 2 to 20 "
+    + "different values, and \"*\" means any value. Fix it and request again.",
+  422: "A value is not on the device's list. Use an option id from pirlo_list_access, or \"*\" for any listed option.",
   403: "The owner has not allowed this. Tell the user; they can change it in Pirlo under Agents. Do not retry.",
   409: "Pirlo cannot use this key right now: it changed, its certificate changed, or the grant ended. Tell the user to "
     + "check the Vault in Pirlo, or request again if the grant ended.",
@@ -273,7 +285,8 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
     const recipient = parents.get(ctx.sessionKey) ?? ctx.sessionKey
     const minutes = Math.max(1, Math.round(grant.requestedSeconds / 60))
     // The request's values as the device names them, such as which camera.
-    const values = Object.entries(grant.scope?.values ?? {}).map(([k, v]) => grant.names?.[k] ?? v)
+    const values = Object.entries(grant.scope?.values ?? {}).map(([k, v]) =>
+      grant.names?.[k] ?? (v === "*" ? "any " + k : [].concat(v).join(", ")))
     const what = [cell?.title ?? grant.scope?.title ?? "access", ...values].join(" · ").replace(/[[\]()\n]/g, " ")
     const message = `${ctx.agentId} asks for "${what}" for ${minutes} min. `
       + `[Review #${grant.id.slice(-6)} in Pirlo](${ownerOrigin}/console/#grant/${grant.id})`
@@ -304,7 +317,8 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
             || ("seconds" in input && !Number.isInteger(input.seconds))
             || ["resource", "operation"].some(k => k in input && typeof input[k] !== "string")
             || ("values" in input && (!input.values || typeof input.values !== "object" || Array.isArray(input.values)
-              || Object.keys(input.values).length > 8 || Object.values(input.values).some(v => typeof v !== "string"))))
+              || Object.keys(input.values).length > 8 || Object.values(input.values).some(v => typeof v !== "string"
+                && !(Array.isArray(v) && v.length <= 20 && v.every(one => typeof one === "string"))))))
           throw new Error("Invalid Pirlo arguments")
         const as = { agent, session, signal }
         const settle = async (grant, seconds) => {

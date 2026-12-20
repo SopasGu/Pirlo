@@ -205,7 +205,7 @@ function scopeView(g) {
     const values = s.values ?? {}
     if (typeof values !== "object" || Array.isArray(values)) return
     const text = [s.service, s.title, s.description, s.output, endpoint.host, provider,
-      ...routes.flatMap(r => [r.method, r.path]), ...Object.entries(values).flat()]
+      ...routes.flatMap(r => [r.method, r.path]), ...Object.entries(values).flat(2)]
     if (!routes.length || !text.every(v => typeof v === "string" && v) || !Number.isInteger(endpoint.port)
         || endpoint.credential_binding?.provider !== provider) return
     return { provider, host: endpoint.host, port: endpoint.port, routes,
@@ -215,8 +215,16 @@ function scopeView(g) {
 const scopeTitle = g => scopeView(g) ? g.scope.title : "Scope unavailable"
 // What the agent named in its request, as the device names it: "Camera: Driveway".
 const inputTitle = (g, k) => data.vault?.adapters.find(a => a.service === g.scope.serviceId)?.inputs?.[k]?.title ?? k
-const requestValues = g => Object.entries(g.scope.values ?? {}).map(([k, v]) => [inputTitle(g, k), g.names?.[k] ?? v])
-const valuesLine = g => requestValues(g).map(([t, v]) => `<span class="value">${escapeText(t)}: <strong>${escapeText(v)}</strong></span>`).join("")
+// A list of values or "*" (any value) opens more than one: shown plainly, so a broad request is never hidden.
+const broadValue = v => v === "*" || Array.isArray(v)
+const requestValues = g => Object.entries(g.scope.values ?? {}).map(([k, v]) => [inputTitle(g, k),
+  g.names?.[k] ?? (v === "*" ? "Any" : Array.isArray(v) ? v.join(", ") : v), broadValue(v) && (v === "*" ? "any" : "list")])
+const valuesLine = g => requestValues(g).map(([t, v, broad]) =>
+  `<span class="value${broad ? " broad" : ""}">${escapeText(t)}: <strong>${escapeText(v)}</strong></span>`).join("")
+const broadNote = g => {
+  const broad = requestValues(g).filter(([, , b]) => b).map(([t, , b]) => "any " + t.toLowerCase() + (b === "list" ? " shown" : ""))
+  return broad.length ? `<p class="broad-note">The agent may use ${escapeText(broad.join(" and "))}, as often as it needs during this grant.</p>` : ""
+}
 const unreadable = "Can't show what this asks for. Approval is off."
 
 function scopeInfo(g, view) {
@@ -262,7 +270,7 @@ function requestCard(g) {
       <small>${requester(g)}${duplicate ? " · #" + g.id.slice(-6) : ""}</small></div>
     </div>
     ${view ? `<p class="operation"><strong>${escapeText(g.scope.title)}</strong> · ${escapeText(g.scope.service)}</p>
-    ${requestValues(g).length ? `<p class="values">${valuesLine(g)}</p>` : ""}
+    ${requestValues(g).length ? `<p class="values">${valuesLine(g)}</p>${broadNote(g)}` : ""}
     <div class="terms">
       <span class="duration">${icon("clock")}<span>${duration(g.requestedSeconds)}</span></span>
       ${scopeInfo(g, view)}

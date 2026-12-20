@@ -259,6 +259,26 @@ test("a grant says which routes stay closed because the request named no value f
   } finally { await fake.close() }
 })
 
+test("a request may name a list of values or any value; other shapes are refused before reaching Pirlo", async () => {
+  const move = { ...cell, operation: "move", title: "Move a camera", routes: [{ method: "POST", path: "/goto/{slot}" }],
+    inputs: [{ name: "slot", title: "Slot", required: true }] }
+  const fake = await pirlo({ access: [move], states: ["active", "active"] })
+  try {
+    const h = host(fake)
+    await h.start()
+    for (const slot of [["1", "3", "6"], "*"]) {
+      const out = await h.tool("pirlo_request_access").execute("call-" + slot, { purpose: "Find the porch view", values: { slot } })
+      assert.equal(out.details.state, "active")
+    }
+    const sent = fake.calls.filter(c => c.method === "POST" && c.url.endsWith("/grants")).map(c => c.body.values)
+    assert.deepEqual(sent, [{ slot: ["1", "3", "6"] }, { slot: "*" }])
+    for (const slot of [7, [1, 2], { a: "1" }, Array.from({ length: 21 }, (_, i) => String(i))])
+      await assert.rejects(h.tool("pirlo_request_access").execute("bad", { purpose: "x", values: { slot } }), /Invalid Pirlo arguments/)
+    // The schema the model sees allows exactly these shapes, and the guidance says when to use them.
+    assert.deepEqual(h.tool("pirlo_run").parameters.properties.values.additionalProperties.anyOf.map(t => t.type), ["string", "array"])
+  } finally { await fake.close() }
+})
+
 test("a run's files are saved in the agent's workspace, and cut-off text and a busy grant say what to do", async () => {
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7])
   const fake = await pirlo({ ran: [

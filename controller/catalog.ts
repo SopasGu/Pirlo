@@ -2,7 +2,7 @@ import { mcpRules, type ToolRule } from "./mcp.ts"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { isIPv4 } from "node:net"
-import { fieldValue, fill, loadService, requestRoutes, usableRoutes, type Route, type Service } from "./service.ts"
+import { ANY, fieldValue, fill, LIST_MAX, loadService, requestRoutes, usableRoutes, type RequestValue, type Route, type Service } from "./service.ts"
 
 export type Operation = string
 
@@ -57,17 +57,29 @@ export class ServiceDef {
 
   // The values one request supplies, checked against each input's format. Unknown names, missing
   // required inputs and values in the wrong format are refused. Pick lists are checked by the caller.
-  values(operation: Operation, raw: unknown): Record<string, string> {
+  // An input may also take a list of 2 to 20 different values, or ANY ("*") for an input with no pick list
+  // (the caller turns ANY into the whole pick list). Lists keep the agent's order.
+  values(operation: Operation, raw: unknown): Record<string, RequestValue> {
     const op = this.operations[operation]
     const given = raw ?? {}
     if (typeof given !== "object" || Array.isArray(given)) throw new Error("Invalid inputs")
     const entries = Object.entries(given as Record<string, unknown>)
     if (entries.some(([k]) => !op.inputs.includes(k))) throw new Error("Invalid inputs")
-    for (const [k, v] of entries) if (!fieldValue(this.spec.inputs[k], v)) throw new Error("Invalid inputs")
+    for (const [k, v] of entries) {
+      const spec = this.spec.inputs[k]
+      const ok = v === ANY || fieldValue(spec, v) || (Array.isArray(v) && v.length >= 2 && v.length <= LIST_MAX
+        && new Set(v).size === v.length && v.every(one => fieldValue(spec, one)))
+      if (!ok) throw new Error("Invalid inputs")
+    }
     if (op.inputs.some(k => !this.spec.inputs[k].optional && !Object.hasOwn(given, k))) throw new Error("Invalid inputs")
-    const values = Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b))) as Record<string, string>
-    usableRoutes(this.spec.operations[operation], values)
+    const values = Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b))) as Record<string, RequestValue>
+    this.granted(operation, undefined, values)
     return values
+  }
+
+  // Whether a request opens more than one value of some input: a list or ANY. The owner always decides those.
+  static broad(values: Record<string, RequestValue> = {}) {
+    return Object.values(values).some(v => v === ANY || Array.isArray(v))
   }
 
   // What a worker's code needs to reach the service. The key itself never leaves OpenShell.
@@ -83,8 +95,10 @@ export class ServiceDef {
   }
 
   // The exact routes a grant opens: fields and this request's values filled in.
-  granted(operation: Operation, binding: Binding, values: Record<string, string> = {}): Route[] {
-    return requestRoutes(this.spec.operations[operation], this.spec.inputs, values, binding.fields)
+  // Without a binding, only checks that the values open a usable, bounded set of routes.
+  granted(operation: Operation, binding: Binding | undefined, values: Record<string, RequestValue> = {}): Route[] {
+    const fields = binding?.fields ?? Object.fromEntries(Object.keys(this.spec.vault?.fields ?? {}).map(k => [k, "x"]))
+    return requestRoutes(this.spec.operations[operation], this.spec.inputs, values, fields)
   }
 
   endpointPolicy(allowed: Route[], binding: Binding, bound = true, tool?: string): Policy {
@@ -101,12 +115,12 @@ export class ServiceDef {
       [binding.provider]: { endpoints: [endpoint], binaries: [{ path: this.spec.binary }] } } }
   }
 
-  policy(operation: Operation, binding: Binding, bound = true, values: Record<string, string> = {}) {
+  policy(operation: Operation, binding: Binding, bound = true, values: Record<string, RequestValue> = {}) {
     return this.endpointPolicy(this.granted(operation, binding, values), binding, bound, this.operations[operation].mcp?.tool)
   }
 
   // Everything the runtime needs for one sandbox: one service, one resource revision, one operation.
-  scope(operation: Operation, binding: Binding, values: Record<string, string> = {}) {
+  scope(operation: Operation, binding: Binding, values: Record<string, RequestValue> = {}) {
     const op = this.operations[operation]
     return {
       // Present only when the request supplied values, so grants without inputs keep their shape.

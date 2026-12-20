@@ -2,6 +2,7 @@
   "id": "pirlo",
   "name": "Pirlo",
   "description": "Request and use scoped Pirlo grants under the owner's rules",
+  "skills": ["skills"],
   "contracts": {
     "tools": ["pirlo_run", "pirlo_list_access", "pirlo_request_access", "pirlo_access_status", "pirlo_execute", "pirlo_release_access"]
   },

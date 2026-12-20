@@ -498,6 +498,11 @@ export class Vault {
     return this.items().find(i => i.id === id)?.lists?.[input]?.options.find(o => o.id === value)?.label
   }
 
+  // Every option on an input's list, as last read from the device.
+  options(id: string, input: string) {
+    return this.items().find(i => i.id === id)?.lists?.[input]?.options ?? []
+  }
+
   // The lists per-request values are checked against: one route per input that has a list.
   private listReads(id: string): ListRead[] {
     const item = this.get(id)

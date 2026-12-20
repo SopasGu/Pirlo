@@ -81,9 +81,13 @@ export function fieldValue(spec: FieldSpec, value: unknown) {
 }
 
 // Placeholders for owner-entered fields stay in the template until a Vault item fills them.
-export function fill(path: string, values: Record<string, string>) {
-  return path.replace(/\{([a-z][a-z0-9_]*)\}/g, (_, key: string) => {
-    if (!Object.hasOwn(values, key)) throw new Error("Unfilled route field")
+// With partial, placeholders not in values stay for a later fill.
+export function fill(path: string, values: Record<string, string>, partial = false) {
+  return path.replace(/\{([a-z][a-z0-9_]*)\}/g, (whole, key: string) => {
+    if (!Object.hasOwn(values, key)) {
+      if (partial) return whole
+      throw new Error("Unfilled route field")
+    }
     return values[key]
   })
 }
@@ -248,15 +252,34 @@ function checkUsed(inputs: Record<string, InputSpec>, operations: Record<string,
   return inputs
 }
 
+// One request's value for an input: one value, a list of values to try, or ANY when the agent must find it.
+export type RequestValue = string | string[]
+export const ANY = "*"
+// Any value fills one path segment of at least one character, never a slash. A bare * also matches an empty
+// segment in OpenShell's glob, so it is never used (lab S2.5). Request values never contain glob characters.
+const ANY_SEGMENT = "?*"
+export const LIST_MAX = 20
+export const ROUTES_MAX = 64
+
 // The routes one request opens: placeholders filled, and routes needing an optional input it left out dropped.
-// Values must already be checked. Throws when no route remains.
-export function requestRoutes(op: OperationSpec, inputs: Record<string, InputSpec>, values: Record<string, string>,
+// A list opens one exact route per value; ANY opens one path segment. Values must already be checked.
+// Throws when no route remains or the list would open too many routes.
+export function requestRoutes(op: OperationSpec, inputs: Record<string, InputSpec>, values: Record<string, RequestValue>,
                               fields: Record<string, string>) {
-  const given = { ...fields, ...values }
-  return usableRoutes(op, values).map(r => ({ method: r.method, path: fill(r.path, given) }))
+  const routes = usableRoutes(op, values).flatMap(r => {
+    let paths = [r.path]
+    for (const [k, v] of Object.entries(values)) {
+      if (!r.path.includes(`{${k}}`)) continue
+      const each = v === ANY ? [ANY_SEGMENT] : Array.isArray(v) ? v : [v]
+      paths = paths.flatMap(p => each.map(one => fill(p, { [k]: one }, true)))
+    }
+    return paths.map(p => ({ method: r.method, path: fill(p, fields) }))
+  })
+  if (routes.length > ROUTES_MAX) throw new Error("Too many routes for these inputs")
+  return routes
 }
 
-export function usableRoutes(op: OperationSpec, values: Record<string, string>) {
+export function usableRoutes(op: OperationSpec, values: Record<string, unknown>) {
   const routes = op.routes.filter(r => op.inputs.every(k => Object.hasOwn(values, k) || !r.path.includes(`{${k}}`)))
   if (!routes.length) throw new Error("No route for these inputs")
   return routes

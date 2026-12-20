@@ -93,6 +93,8 @@ small, .meta, .eyebrow { display: block; color: var(--muted); font-size: 14px }
 .request .operation { color: #353b48; font-size: 16px; margin-top: 16px; line-height: 1.45 }
 .request .values { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 }
 .request .values .value { background: #eef0f6; border-radius: 999px; padding: 4px 10px; font-size: 14px; color: #353b48 }
+.request .values .value.broad { background: #fff1d6; color: #6b4a00 }
+.request .broad-note { margin: 6px 0 0; font-size: 14px; color: #6b4a00 }
 .terms { position: relative; margin: 4px 0 12px }
 .duration { position: absolute; min-height: 44px; gap: 7px; font-size: 15px; font-weight: 580 }
 .duration svg { width: 18px; height: 18px; color: var(--muted) }

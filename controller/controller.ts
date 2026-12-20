@@ -1,11 +1,11 @@
 import { authorize, mcpProgram } from "./mcp.ts"
 import { randomUUID } from "node:crypto"
-import { digest, fixedResource, serviceById, services, type Binding, type Scope } from "./catalog.ts"
+import { digest, fixedResource, serviceById, services, ServiceDef, type Binding, type Scope } from "./catalog.ts"
 import { Failure, Store, type Grant } from "./store.ts"
 import { Vault, type ProviderRecord } from "./vault.ts"
 import { Agents, type Agent } from "./agents.ts"
 import type { Relay } from "./relay.ts"
-import type { Choices, Route } from "./service.ts"
+import { ANY, LIST_MAX, type Choices, type RequestValue, type Route } from "./service.ts"
 import { fileSummary, type RunFile } from "./files.ts"
 
 // Worker code limit in UTF-16 code units (JavaScript string length), matching the plugin.
@@ -187,7 +187,7 @@ export class Controller {
   // Returns the display names the owner sees. Unknown values are refused, never guessed.
   private checkValues(resource: string, operation: string, raw: unknown) {
     const service = serviceById(this.binding(resource).service)
-    let values: Record<string, string>
+    let values: Record<string, RequestValue>
     try {
       values = service.values(operation, raw)
     } catch {
@@ -196,9 +196,22 @@ export class Controller {
     const names: Record<string, string> = {}
     for (const [k, v] of Object.entries(values)) {
       if (!service.inputs[k].choices) continue
-      const label = this.vault?.listed(resource, k, v)
-      if (label === undefined) throw new Failure(422)
-      names[k] = label
+      // Any value of a listed input means every option on the device's list, each opened exactly.
+      if (v === ANY) {
+        const all = this.vault?.options(resource, k) ?? []
+        if (!all.length) throw new Failure(422)
+        if (all.length > LIST_MAX) throw new Failure(400)
+        values[k] = all.length === 1 ? all[0].id : all.map(o => o.id)
+      }
+      const each = ([] as string[]).concat(values[k])
+      const labels = each.map(one => this.vault?.listed(resource, k, one))
+      if (labels.some(l => l === undefined)) throw new Failure(422)
+      names[k] = labels.join(", ")
+    }
+    try {
+      service.granted(operation, undefined, values)
+    } catch {
+      throw new Failure(400)
     }
     return { values, names }
   }
@@ -236,8 +249,10 @@ export class Controller {
     })) throw new Failure(429)
     const { values, names } = this.checkValues(resource, operation, data.values)
     const limit = Math.min(service.operations[operation].maxSeconds, rule?.seconds ?? Infinity)
-    // An Automatic rule about to end asks instead, so no automatic grant is cut to almost nothing.
-    const mode = first ? "first" as const : rule?.mode === "auto" && rule.expires! > this.now() + 5000 ? "auto" as const : "ask" as const
+    // An Automatic rule about to end asks instead, so no automatic grant is cut to almost nothing. A request for
+    // a list of values or any value always asks: an Automatic rule covers one value at a time.
+    const mode = first ? "first" as const : rule?.mode === "auto" && rule.expires! > this.now() + 5000
+      && !ServiceDef.broad(values) ? "auto" as const : "ask" as const
     const request = { client, asserted, requestedSeconds: seconds(data.seconds, limit),
       scope: service.scope(operation, binding, values), ...(agent ? { policy: { agent: agent.id, mode } } : {}),
       ...(Object.keys(names).length ? { names } : {}) }

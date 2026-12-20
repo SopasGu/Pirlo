@@ -135,6 +135,62 @@ test("a request names its values: checked, on the device's list, shown by name, 
   assert.throws(() => c.request({ ...again, values: { camera: CAMERA, position: "3" } }), rejected(409))
 })
 
+test("a request may name a list of values or any value: one exact route per value, or one non-empty segment", async () => {
+  const c = new Controller(new Store(":memory:"), new Lab(), () => 1000)
+  const vault = c.vault!
+  const protect = await vault.add({ service: "camera", host: "192.168.1.1", port: 443, key: KEYS.protect })
+  vault.test(protect.id, {})
+  await vault.job
+  let task = 0
+  const ask = (values: unknown) => c.request({ resource: protect.id, operation: "move",
+    task: "t" + ++task, agent: "a", purpose: "Find the front door", seconds: 60, values })
+  // A list: each value its own exact route, in the agent's order.
+  const list = ask({ camera: CAMERA, position: ["1", "3", "6"] })
+  assert.deepEqual(rules(list), [`POST ${P}/cameras/${CAMERA}/ptz/goto/1`, `POST ${P}/cameras/${CAMERA}/ptz/goto/3`,
+    `POST ${P}/cameras/${CAMERA}/ptz/goto/6`, `GET ${P}/cameras/${CAMERA}/snapshot`])
+  assert.deepEqual(list.scope.values, { camera: CAMERA, position: ["1", "3", "6"] })
+  // Any value of an unlisted input: one path segment of at least one character (?*, never a bare *).
+  const any = ask({ camera: CAMERA, position: "*" })
+  assert.deepEqual(rules(any), [`POST ${P}/cameras/${CAMERA}/ptz/goto/?*`, `GET ${P}/cameras/${CAMERA}/snapshot`])
+  assert.equal(any.scope.values?.position, "*")
+  // Any value of a listed input is the device's whole list, each opened exactly and shown by name.
+  const camera = ask({ camera: "*", position: "2" })
+  assert.equal(camera.scope.values?.camera, CAMERA)
+  assert.deepEqual(camera.names, { camera: "Driveway" })
+  assert.deepEqual(rules(camera), [`POST ${P}/cameras/${CAMERA}/ptz/goto/2`, `GET ${P}/cameras/${CAMERA}/snapshot`])
+  // The owner approves the list as asked.
+  assert.equal(c.decide(list.id, { revision: list.revision, decision: "approve" }).state, "approved")
+  // Lists of one, repeats, more than 20, wrong formats and glob characters are refused.
+  const many = Array.from({ length: 21 }, (_, i) => String(i))
+  for (const position of [[], ["1"], ["1", "1"], many, ["1", "x"], "**", "?*", "1*", ["*", "2"], [["1"], "2"]])
+    assert.throws(() => ask({ camera: CAMERA, position }), rejected(400), JSON.stringify(position))
+  // Every value in a list must be on the device's list.
+  assert.throws(() => ask({ camera: [CAMERA, "fedcba9876543210fedcba98"], position: "2" }), rejected(422))
+})
+
+test("an Automatic rule covers one value at a time: a list or any value always waits for the owner", async () => {
+  const c = new Controller(new Store(":memory:"), new Lab(), () => 1000, true)
+  const agents = c.agents!
+  const { token } = agents.pair({ code: agents.pairing().code, name: "home" })
+  const gateway = agents.gateway(token)!
+  const [main] = agents.sync(gateway, { agents: ["main"] }).map(a => agents.agent(a.enrollment)!)
+  const protect = await c.vault!.add({ service: "camera", host: "192.168.1.1", port: 443, key: KEYS.protect })
+  c.vault!.test(protect.id, {})
+  await c.vault!.job
+  c.setRule({ agent: main.id, resource: protect.id, operation: "move", mode: "auto", seconds: 60, hours: 1, revision: "" })
+  const ask = (task: string, position: unknown) => c.request({ resource: protect.id, operation: "move", task,
+    agent: "main", purpose: "Find the front door", seconds: 60, values: { camera: CAMERA, position } },
+    "gw/" + gateway.id + "/" + main.id + "/" + "a".repeat(64), main)
+  const one = ask("t1", "2")
+  assert.equal(one.state, "approved")
+  assert.equal(one.policy?.mode, "auto")
+  for (const [task, position] of [["t2", ["1", "2"]], ["t3", "*"]] as const) {
+    const broad = ask(task, position)
+    assert.equal(broad.state, "requested", task)
+    assert.equal(broad.policy?.mode, "ask", task)
+  }
+})
+
 test("starter rules on the UniFi services allow asking for the views only; moves and restarts stay Never", async () => {
   const c = new Controller(new Store(":memory:"), new Lab(), () => 1000, true)
   const agents = c.agents!

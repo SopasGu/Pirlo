@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
-import { digest, serviceById, services, type Binding, type Operation } from "./catalog.ts"
+import { digest, serviceById, services, ServiceDef, type Binding, type Operation } from "./catalog.ts"
 import { Controller, fields } from "./controller.ts"
 import { AUTOMATIC_HOURS, PAIRING_SECONDS, type Agent, type Gateway } from "./agents.ts"
 import { Failure, Store } from "./store.ts"
@@ -54,7 +54,8 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
   controller.requested = g => {
     const agent = g.asserted.agent ?? "An agent"
     const first = g.policy?.mode === "first" ? "First request: " : ""
-    void push.send({ title: `${agent} is asking`, body: `${first}${g.scope.title} · ${g.scope.service}`,
+    const several = ServiceDef.broad(g.scope.values) ? " · several values" : ""
+    void push.send({ title: `${agent} is asking`, body: `${first}${g.scope.title} · ${g.scope.service}${several}`,
       url: "/console/#grant/" + g.id, tag: g.id })
   }
   const hash = (s: string) => createHash("sha256").update(s).digest()
