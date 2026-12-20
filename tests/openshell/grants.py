@@ -112,12 +112,14 @@ def tricks(server):
     print("PASS: no path variant carried the key to a route outside the grant")
 
 
-ANY = [("POST", "/demo/ptz/goto/*"), ("GET", "/demo/snapshot")]
+# A bare * also matches an empty segment (goto/ and goto/1/.. reached the service with the key in the first run),
+# so "any value" is written ?*: one character, then any more, never a slash.
+ANY = [("POST", "/demo/ptz/goto/?*"), ("GET", "/demo/snapshot")]
 ANY_PRESET = re.compile(r"^/proxy/protect/integration/v1/cameras/demo/ptz/goto/[^/]+$")
 
 
 def any_preset(server):
-    """S2.5: a grant for every preset of one camera (POST .../goto/*) opens one path segment, nothing more."""
+    """S2.5: a grant for every preset of one camera (POST .../goto/?*) opens one non-empty segment, nothing more."""
     with ExitStack() as cleanup:
         cli("sandbox", "create", "--name", "anypreset", "--from", os.environ["PIRLO_IMAGE"],
             "--policy", "probe.yaml", "--no-auto-providers", "--detach", "--", "sleep", "300")
@@ -143,7 +145,7 @@ def any_preset(server):
         rows.append(f"| {result['name']} | `{result['method']} {result['target'].replace('|', '%7C')}` | {result['status']} | {reached} |")
         print("S2.5", result["name"], result["status"], "reached upstream:", reached, flush=True)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
-        report.write("### S2.5 path tricks · any-preset grant (`goto/*`)\n\n"
+        report.write("### S2.5 path tricks · any-preset grant (`goto/?*`)\n\n"
                      "| Variant | Request | Sandbox saw | Reached upstream |\n| --- | --- | --- | --- |\n"
                      + "\n".join(rows) + f"\n\nAuthenticated arrivals outside one camera's presets: {len(unsafe)}\n\n")
     assert not unsafe, unsafe
@@ -152,8 +154,9 @@ def any_preset(server):
     assert status["any preset: preset 7"] == 204 and status["any preset: preset 0"] == 204, status
     assert status["any preset: another camera"] == 403, status
     assert status["any preset: two segments"] == 403, status
+    assert status["any preset: empty segment"] == 403 and status["any preset: segment then dots to camera"] == 403, status
     server.slot = 1  # the next checks start from the front-door preset, as tricks() leaves it
-    print("PASS: goto/* opened every preset of one camera and no path outside it")
+    print("PASS: goto/?* opened every preset of one camera and no path outside it")
 
 
 DRIFT = """
