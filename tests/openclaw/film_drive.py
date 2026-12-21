@@ -15,11 +15,18 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import drive
-from controller_lab import OWNER, api, assert_removed, start
+from controller_lab import OWNER, CLIENT, api, assert_removed, stop
+from vault_lab import lan_receiver, LAN, LAN_CAMERA
+from urllib.error import URLError
 from drive import CODE, EXPECTED, GATEWAY_TOKEN, HOME, PARENT_DENY, TOOLS as LEGACY_TOOLS, agent_command, agent_file, gateway_command
 
 TOOLS = [*LEGACY_TOOLS, "pirlo_run"]
-CAMERA = "service:camera"
+PROGRAM = drive.PRELUDE.replace('"host.openshell.internal", 18766', f'"{LAN}", 443') + f"""
+camera = "{LAN_CAMERA}"
+print("move", call("POST", "/" + camera + "/ptz/goto/1")[0])
+status, body = call("GET", "/" + camera)
+print("status", status, json.loads(body)["name"], json.loads(body)["state"])
+"""
 
 
 QUESTION = "Is the front door camera online? Please don't move it."
@@ -42,11 +49,14 @@ def respond(request, state):
         return [("pirlo_list_access", {})]
     if len(results) == 1:
         [cell] = json.loads(results[0])["access"]
-        assert (cell["operation"], cell["mode"]) == ("status", "ask")
-        return [("pirlo_run", {"resource": CAMERA, "operation": "status", "purpose": "Check whether the front door camera is online", "seconds": 60, "code": CODE["status"]})]
+        assert (cell["operation"], cell["mode"]) == ("view", "ask")
+        field = next(f for f in cell["inputs"] if f["name"] == "camera")
+        selected = next(o["id"] for o in field["options"] if o["label"] == "Front Door")
+        assert selected == LAN_CAMERA
+        return [("pirlo_run", {"resource": cell["resource"], "operation": "view", "values": {"camera": selected}, "purpose": "Check whether the front door camera is online", "seconds": 60, "code": PROGRAM})]
     output = json.loads(results[-1])
     assert output["state"] == "done" and output["exit"] == 0, output
-    assert output["output"].splitlines() == ["key [credential reference]", *EXPECTED["status"]]
+    assert output["output"].splitlines() == ["key [credential reference]", "move 403", "status 200 Front Door CONNECTED"]
     print("OPENSHELL RESULT", output["output"], flush=True)
     return SUMMARY
 
@@ -98,11 +108,29 @@ def run(work, server, status, front):
         print("::add-mask::" + secret)
     with ExitStack() as cleanup:
         Path(os.environ["OPENSHELL_LOCAL_TLS_DIR"]).chmod(0o700)
-        start(work, cleanup, PIRLO_PAIRED="1")
-        # This scenario exercises explicit Ask, Automatic and no access. Undecided
-        # operations are otherwise visible to each agent as first requests.
-        api("settings/first-ask", {"on": False}, OWNER)
-        code = api("pairings", {}, OWNER)["code"]
+        key = secrets.token_hex(24)
+        print("::add-mask::" + key)
+        camera = lan_receiver(work, key)
+        cleanup.callback(camera.shutdown)
+        subprocess.run(["openshell", "profile", "import", "-f", "../../services/protect/profile.yaml"], check=True)
+        env = {k:v for k,v in os.environ.items() if not k.startswith("PIRLO_")}
+        env.update(PIRLO_DB=str(work / "first.db"), PIRLO_OWNER_TOKEN=OWNER, PIRLO_CLIENT_TOKEN=CLIENT,
+                   PIRLO_CATALOG_ONLY="1", PIRLO_PAIRED="1", NODE_EXTRA_CA_CERTS=str(work / "ca.pem"))
+        app = subprocess.Popen(["node", "../../controller/server.ts"], env=env)
+        cleanup.callback(stop, app)
+        for _ in range(120):
+            assert app.poll() is None
+            try:
+                api("agents", token=OWNER)
+                break
+            except URLError:
+                time.sleep(.25)
+        def setup(phase):
+            return subprocess.run(["node", str(Path(__file__).with_name("film_setup.cjs"))],
+                                  input=json.dumps({"phase": phase, "owner": OWNER, "key": key, "host": LAN}),
+                                  text=True, stdout=subprocess.PIPE, check=True, timeout=200).stdout.strip()
+        code = setup("pair")
+        assert code
         agent_file("lab.json", json.dumps(config(code)))
         with ThreadingHTTPServer(("127.0.0.1", 18890), Model) as model:
             model.errors, model.lock, model.combined = [], threading.Lock(), threading.Event()
@@ -122,8 +150,11 @@ def run(work, server, status, front):
                 assert [g["name"] for g in view["gateways"]] == ["home"]
                 ids = {a["name"]: a["id"] for a in view["agents"]}
                 assert set(ids) == {"main"}
-                api("rules", {"agent": ids["main"], "resource": CAMERA, "operation": "status", "seconds": 120,
-                              "mode": "ask", "revision": ""}, OWNER)
+                setup("vault")
+                assert not api("agents", token=OWNER)["firstAsk"]
+                assert all(auth for _,auth in camera.ledger) and camera.ledger
+                print("SETUP", camera.ledger, flush=True)
+                camera.ledger.clear()
                 owner = threading.Thread(target=approve_status, args=(ids["main"], model), daemon=True)
                 owner.start()
                 result = subprocess.run(gateway_command("agent", "--agent", "main", "--message", QUESTION, "--timeout", "180"),
@@ -136,8 +167,8 @@ def run(work, server, status, front):
                 [grant] = api("grants", token=OWNER)
                 assert grant["state"] == "closed" and grant["reason"] == "released"
                 assert_removed(grant)
-                assert Counter(server.ledger) == Counter((route, True) for route in status)
-                print("RECEIVER", server.ledger, flush=True)
+                assert camera.ledger == [(("GET", "/" + LAN_CAMERA), True)] and camera.slot == 0, camera.ledger
+                print("RECEIVER", camera.ledger, flush=True)
                 print("CLEANUP", grant["id"][-6:], "closed / sandbox absent", flush=True)
             finally:
                 gateway.terminate()

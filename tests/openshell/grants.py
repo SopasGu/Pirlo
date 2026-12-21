@@ -310,7 +310,8 @@ if __name__ == "__main__":
         vault(WORK, server, KEY, FRONT)
         server.shutdown()
         sys.exit(0)
-    prepare(server)
+    if not (os.getenv("PIRLO_OPENCLAW") == "1" and os.getenv("PIRLO_PAIRED") == "1"):
+        prepare(server)
     if os.getenv("PIRLO_TRIALS"):
         from trials import run as trials
         trials(WORK, server, KEY)
