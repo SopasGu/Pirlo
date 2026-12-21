@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" width="1000" height="560" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Pirlo architecture: an OpenClaw agent on its own machine asks Pirlo for access; you approve on your phone; Pirlo has OpenShell create a sandbox for that grant only; the agent's code runs there with a placeholder; OpenShell's proxy adds the real key on the allowed route and refuses every other route.">
+<defs>
+<marker id="a-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f2328"/></marker>
+<marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4e7d00"/></marker>
+<marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c4321a"/></marker>
+<marker id="a-soft" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#59636e"/></marker>
+</defs>
+<rect x="0" y="0" width="1000" height="560" rx="16" fill="#ffffff"/>
+<rect x="450" y="24" width="200" height="60" rx="10" fill="#ffffff" stroke="#8c959f" stroke-width="1.5"/>
+<text x="550.0" y="50.0" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">You, on your phone</text>
+<text x="550.0" y="69.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">Pirlo console</text>
+<rect x="24" y="128" width="200" height="404" rx="14" fill="none" stroke="#59636e" stroke-width="1.25" stroke-dasharray="6 5"/>
+<text x="40" y="150" font-size="12" font-weight="700" fill="#59636e" text-anchor="start">AGENT MACHINE</text>
+<rect x="256" y="128" width="524" height="404" rx="14" fill="none" stroke="#59636e" stroke-width="1.25" stroke-dasharray="6 5"/>
+<text x="272" y="150" font-size="12" font-weight="700" fill="#59636e" text-anchor="start">CONTROL MACHINE</text>
+<rect x="276" y="264" width="484" height="248" rx="14" fill="#f1f8e4" stroke="#4e7d00" stroke-width="1.25" stroke-dasharray="0"/>
+<text x="292" y="286" font-size="12" font-weight="700" fill="#4e7d00" text-anchor="start">NVIDIA OPENSHELL</text>
+<rect x="44" y="166" width="160" height="64" rx="10" fill="#ffffff" stroke="#8c959f" stroke-width="1.5"/>
+<text x="124.0" y="194.0" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">OpenClaw agent</text>
+<text x="124.0" y="213.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">Pirlo plugin</text>
+<text x="124" y="268" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">No keys.</text>
+<text x="124" y="286" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">No access to</text>
+<text x="124" y="304" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">OpenShell management.</text>
+<rect x="420" y="166" width="260" height="64" rx="10" fill="#1f4fd1" stroke="#1f4fd1" stroke-width="1.5"/>
+<text x="550.0" y="194.0" font-size="15" font-weight="600" fill="#ffffff" text-anchor="middle">Pirlo controller</text>
+<text x="550.0" y="213.0" font-size="12.5" font-weight="400" fill="#dbe4ff" text-anchor="middle">rules · grants · history</text>
+<rect x="296" y="380" width="196" height="72" rx="10" fill="#ffffff" stroke="#4e7d00" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="394.0" y="412.0" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">Sandbox for this grant</text>
+<text x="394.0" y="431.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">agent's code · placeholder</text>
+<rect x="572" y="290" width="168" height="54" rx="10" fill="#ffffff" stroke="#4e7d00" stroke-width="1.5"/>
+<text x="656.0" y="313.0" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">Credential store</text>
+<text x="656.0" y="332.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">your keys, encrypted</text>
+<rect x="572" y="380" width="168" height="72" rx="10" fill="#4e7d00" stroke="#4e7d00" stroke-width="1.5"/>
+<text x="656.0" y="412.0" font-size="15" font-weight="600" fill="#ffffff" text-anchor="middle">Proxy</text>
+<text x="656.0" y="431.0" font-size="12.5" font-weight="400" fill="#eef7dc" text-anchor="middle">exact routes · adds key</text>
+<rect x="812" y="380" width="164" height="72" rx="10" fill="#ffffff" stroke="#8c959f" stroke-width="1.5"/>
+<text x="894.0" y="412.0" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">Your service</text>
+<text x="894.0" y="431.0" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="middle">API · MCP · device</text>
+<polyline points="550,84 550,162" fill="none" stroke="#1f2328" stroke-width="1.75" marker-end="url(#a-ink)"/>
+<circle cx="568" cy="112" r="9.5" fill="#1f2328"/>
+<text x="568" y="116.2" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+<text x="584" y="116" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">approve</text>
+<circle cx="568" cy="140" r="9.5" fill="#1f2328"/>
+<text x="568" y="144.2" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+<text x="584" y="144" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">your key, once</text>
+<polyline points="204,198 416,198" fill="none" stroke="#1f2328" stroke-width="1.75" marker-end="url(#a-ink)"/>
+<circle cx="240" cy="186" r="9.5" fill="#1f2328"/>
+<text x="240" y="190.2" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+<text x="256" y="190" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">request · code</text>
+<polyline points="470,230 470,376" fill="none" stroke="#1f2328" stroke-width="1.75" marker-end="url(#a-ink)"/>
+<circle cx="452" cy="310" r="9.5" fill="#4e7d00"/>
+<text x="452" y="314.2" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">5</text>
+<text x="440" y="314" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">exact policy,</text>
+<text x="440" y="332" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">then runs the code</text>
+<polyline points="656,230 656,286" fill="none" stroke="#59636e" stroke-width="1.75" marker-end="url(#a-soft)"/>
+<text x="666" y="262" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">key</text>
+<polyline points="656,344 656,376" fill="none" stroke="#4e7d00" stroke-width="1.75" marker-end="url(#a-green)"/>
+<polyline points="492,416 568,416" fill="none" stroke="#1f2328" stroke-width="1.75" marker-end="url(#a-ink)"/>
+<text x="530" y="406" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">placeholder</text>
+<polyline points="740,410 808,410" fill="none" stroke="#4e7d00" stroke-width="2.5" marker-end="url(#a-green)"/>
+<text x="776" y="400" font-size="12" font-weight="700" fill="#4e7d00" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">real key</text>
+<polyline points="656,452 656,496" fill="none" stroke="#c4321a" stroke-width="1.75" marker-end="url(#a-red)"/>
+<text x="644" y="486" font-size="12.5" font-weight="600" fill="#c4321a" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">any other route: 403,</text>
+<text x="644" y="502" font-size="12" font-weight="400" fill="#c4321a" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">nothing reaches the service</text>
+</svg>
