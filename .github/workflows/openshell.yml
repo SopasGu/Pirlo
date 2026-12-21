@@ -47,7 +47,7 @@ jobs:
           "$RUNNER_TEMP/fidelity/bin/python" fidelity.py "$spec" ../../services/protect-mock/operations.yaml | tee -a "$GITHUB_STEP_SUMMARY"
           "$RUNNER_TEMP/fidelity/bin/python" fidelity.py "$spec" ../../services/protect/operations.yaml | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Prepare the mobile owner browser for the Vault
-        if: ${{ inputs.vault || inputs.agents || inputs.mcp_film }}
+        if: ${{ inputs.vault || inputs.agents }}
         run: |
           npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.0
           "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install chromium --only-shell
