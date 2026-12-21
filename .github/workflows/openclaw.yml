@@ -107,3 +107,11 @@ jobs:
           path: ${{ runner.temp }}/trials
           if-no-files-found: ignore
           retention-days: 14
+      - name: Save the synthetic phone rehearsal
+        if: ${{ always() && inputs.paired }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: phone
+          path: ${{ runner.temp }}/film/*.png
+          retention-days: 2
+          if-no-files-found: warn

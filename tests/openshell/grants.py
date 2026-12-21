@@ -315,7 +315,7 @@ if __name__ == "__main__":
         from trials import run as trials
         trials(WORK, server, KEY)
     elif os.getenv("PIRLO_OPENCLAW") == "1" and os.getenv("PIRLO_PAIRED") == "1":
-        from paired_drive import run
+        from film_drive import run
         run(WORK, server, STATUS, FRONT)
     elif os.getenv("PIRLO_OPENCLAW") == "1":
         from drive import run
