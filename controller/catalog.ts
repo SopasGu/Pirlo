@@ -2,7 +2,10 @@ import { mcpRules, type ToolRule } from "./mcp.ts"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { isIPv4 } from "node:net"
-import { ANY, fieldValue, fill, LIST_MAX, loadService, requestRoutes, usableRoutes, type RequestValue, type Route, type Service } from "./service.ts"
+import { ANY, fieldValue, fill, LIST_MAX, loadService, requestRoutes, ROUTES_MAX, usableRoutes, type RequestValue, type Route, type Service } from "./service.ts"
+
+// A request Pirlo will not take as written, with a reason the agent can act on.
+export class Refused extends Error {}
 
 export type Operation = string
 
@@ -56,25 +59,46 @@ export class ServiceDef {
   }
 
   // The values one request supplies, checked against each input's format. Unknown names, missing
-  // required inputs and values in the wrong format are refused. Pick lists are checked by the caller.
-  // An input may also take a list of 2 to 20 different values, or ANY ("*") for an input with no pick list
-  // (the caller turns ANY into the whole pick list). Lists keep the agent's order.
+  // required inputs and values in the wrong format are refused with a reason the agent can act on: it names
+  // the input and the rule, never echoes what was sent. Pick lists are checked by the caller.
+  // An input may also take a list of up to 20 values, or ANY ("*") (for an input with a pick list the caller
+  // turns ANY into the whole list). Repeats are dropped and a list of one is that one value. Lists keep the agent's order.
   values(operation: Operation, raw: unknown): Record<string, RequestValue> {
     const op = this.operations[operation]
     const given = raw ?? {}
-    if (typeof given !== "object" || Array.isArray(given)) throw new Error("Invalid inputs")
+    const inputs = op.inputs.length ? op.inputs.join(", ") : "none"
+    if (typeof given !== "object" || Array.isArray(given)) throw new Refused(`values must map input names to values; this operation's inputs: ${inputs}.`)
     const entries = Object.entries(given as Record<string, unknown>)
-    if (entries.some(([k]) => !op.inputs.includes(k))) throw new Error("Invalid inputs")
-    for (const [k, v] of entries) {
+    if (entries.some(([k]) => !op.inputs.includes(k))) throw new Refused(`values names an input this operation does not have; its inputs: ${inputs}.`)
+    const out: [string, RequestValue][] = []
+    for (const [k, raw] of entries) {
       const spec = this.spec.inputs[k]
-      const ok = v === ANY || fieldValue(spec, v) || (Array.isArray(v) && v.length >= 2 && v.length <= LIST_MAX
-        && new Set(v).size === v.length && v.every(one => fieldValue(spec, one)))
-      if (!ok) throw new Error("Invalid inputs")
+      const rule = `${k} takes ${spec.choices ? "an option id from pirlo_list_access" : `${spec.format} text of ${spec.min} to ${spec.max} characters`}`
+        + `, a list of up to ${LIST_MAX}, or "*" for any value.`
+      let v = raw
+      if (Array.isArray(v)) {
+        const each = [...new Set(v)]
+        if (!each.length) throw new Refused(`${k} is an empty list. ${rule}`)
+        if (each.length > LIST_MAX) throw new Refused(`${k} lists more than ${LIST_MAX} values: give "*" to find any value instead.`)
+        if (!each.every(one => fieldValue(spec, one))) throw new Refused(`A value in ${k} does not fit: ${rule}`)
+        v = each.length === 1 ? each[0] : each
+      } else if (v !== ANY && !fieldValue(spec, v)) throw new Refused(`${k} does not fit: ${rule}`)
+      out.push([k, v as RequestValue])
     }
-    if (op.inputs.some(k => !this.spec.inputs[k].optional && !Object.hasOwn(given, k))) throw new Error("Invalid inputs")
-    const values = Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b))) as Record<string, RequestValue>
-    this.granted(operation, undefined, values)
+    const missing = op.inputs.filter(k => !this.spec.inputs[k].optional && !Object.hasOwn(given, k))
+    if (missing.length) throw new Refused(`values must name ${missing.join(", ")}.`)
+    const values = Object.fromEntries(out.sort(([a], [b]) => a.localeCompare(b))) as Record<string, RequestValue>
+    this.bounded(operation, values)
     return values
+  }
+
+  // Whether these values open a usable, bounded set of routes.
+  bounded(operation: Operation, values: Record<string, RequestValue>) {
+    try {
+      this.granted(operation, undefined, values)
+    } catch {
+      throw new Refused(`These values open more than ${ROUTES_MAX} routes or none: name fewer values, or the input the routes need.`)
+    }
   }
 
   // Whether a request opens more than one value of some input: a list or ANY. The owner always decides those.

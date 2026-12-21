@@ -298,7 +298,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
         res.end(JSON.stringify(await route(req, !!trusted)))
       } catch (error) {
         res.statusCode = error instanceof Failure ? error.status : 500
-        res.end(JSON.stringify({ error: res.statusCode }))
+        res.end(JSON.stringify({ error: res.statusCode, ...(error instanceof Failure && error.reason ? { reason: error.reason } : {}) }))
       }
     })
   }

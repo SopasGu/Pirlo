@@ -34,7 +34,7 @@ const grantId = { type: "string", description: "Pirlo grant ID from pirlo_reques
 // One value, a list of values to try in one grant, or "*" when you must find the value: the owner sees which.
 const values = { type: "object", additionalProperties: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] },
   description: "Input name to value, from the operation's inputs in pirlo_list_access. Use an option's id. "
-    + "A route that uses an input opens only for the values you name here. To try several, give a list of 2 to 20; "
+    + "A route that uses an input opens only for the values you name here. To try several, give a list of up to 20; "
     + "if neither the user nor the options tell you the value, give \"*\" for any. The owner always approves a list "
     + "or \"*\" themselves." }
 export const parameters = {
@@ -127,8 +127,8 @@ export function brief(cells) {
 // What to tell the user when Pirlo did not give access, by HTTP status or grant state. Each says what
 // happened and what to do next, so the agent does not go looking for the cause on its own machine.
 export const NEXT = {
-  400: "Pirlo refused this request as written. Use IDs and option ids from pirlo_list_access; a list holds 2 to 20 "
-    + "different values, and \"*\" means any value. Fix it and request again.",
+  400: "Pirlo refused this request as written. Use IDs and option ids from pirlo_list_access; a list holds up to 20 "
+    + "values, and \"*\" means any value. Fix it and request again.",
   422: "A value is not on the device's list. Use an option id from pirlo_list_access, or \"*\" for any listed option.",
   403: "The owner has not allowed this. Tell the user; they can change it in Pirlo under Agents. Do not retry.",
   409: "Pirlo cannot use this key right now: it changed, its certificate changed, or the grant ended. Tell the user to "
@@ -210,7 +210,11 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
       method: data ? "POST" : "GET", redirect: "error", headers, body: data && JSON.stringify(data),
       signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
     })
-    if (!response.ok) throw Object.assign(new Error("Pirlo rejected request: " + response.status), { status: response.status })
+    if (!response.ok) {
+      // Pirlo may say why it refused, in fixed words about the request. Pass that on so the agent can fix it.
+      const reason = await response.json().then(b => typeof b?.reason === "string" ? b.reason.slice(0, 400) : undefined, () => undefined)
+      throw Object.assign(new Error("Pirlo rejected request: " + response.status), { status: response.status, ...(reason ? { reason } : {}) })
+    }
     return response.json()
   }
 
@@ -346,10 +350,10 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
             grant = await call("grants", { ...as, callId, data: { resource: cell.resource, operation: cell.operation,
               purpose: input.purpose, seconds: Math.min(input.seconds ?? 120, cell.seconds), ...(input.values ? { values: input.values } : {}) } })
           } catch (error) {
-            if (error.status === 422) return { details: { error: "A value is not on the device's list.",
+            if (error.status === 422) return { details: { error: error.reason ?? "A value is not on the device's list.",
               next: "Use an option id from pirlo_list_access. If the one the user means is missing, tell them to tap Check on that key in Pirlo to refresh the list." } }
-            if (error.status === 400) return { details: { error: "Pirlo refused the request's inputs.",
-              next: "Check the operation's inputs in pirlo_list_access: names, required ones and formats." } }
+            if (error.status === 400) return { details: { error: error.reason ?? "Pirlo refused the request's inputs.",
+              next: "Fix the values and request again. Each input takes one value, a list of up to 20, or \"*\" for any value." } }
             throw error
           }
           await notify(ctx, grant, cell)

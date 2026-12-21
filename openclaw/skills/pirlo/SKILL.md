@@ -17,6 +17,8 @@ Call `pirlo_list_access`. Each entry gives:
 - `routes`: the only method and path pairs your code may call. Anything else is refused with 403.
 - `baseUrl`, `header`, `credentialVariable`: how your code reaches the service.
 - `inputs`: values you name, such as which device. An input with `options` takes an option's `id`.
+  The options are everything the device reported when the owner last checked its key: no need to list
+  the devices again yourself.
 - `mode`: `ask` (the owner approves each run), `auto` (starts at once), `first` (never asked before).
 
 Pick the one operation that covers the whole task. If several fit, prefer the narrowest.
@@ -26,13 +28,15 @@ Pick the one operation that covers the whole task. If several fit, prefer the na
 A route with `{name}` in its path opens only for the values you put in `values`.
 
 - One value: `{"device": "<option id>"}`.
-- Several to try: a list of 2 to 20, `{"slot": ["1", "2", "3"]}`. One approval covers the list.
+- Several to try: a list of up to 20, `{"slot": ["1", "2", "3"]}`. One approval covers the list.
 - Unknown, and the user cannot tell you: `{"slot": "*"}` for any value. For an input with options, `"*"`
   means every listed option.
 
 Look at the options before asking the user, and ask the user before using `"*"` if a short question
 would settle it. Say why in `purpose`, for example "Find which port the printer is on". The owner
 always approves a list or `"*"` themselves, even when they made this operation automatic.
+
+If Pirlo refuses a request, its `error` says which input and why. Fix that and request again.
 
 ## 3. Write the code
 

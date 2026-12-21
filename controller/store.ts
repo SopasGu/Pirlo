@@ -153,8 +153,11 @@ export class Store {
 
 export class Failure extends Error {
   status: number
-  constructor(status: number) {
+  // Why, in words the caller can act on. Only ever fixed text and names the caller already knows.
+  reason?: string
+  constructor(status: number, reason?: string) {
     super("Request rejected")
     this.status = status
+    if (reason) this.reason = reason
   }
 }

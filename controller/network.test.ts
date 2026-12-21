@@ -160,12 +160,40 @@ test("a request may name a list of values or any value: one exact route per valu
   assert.deepEqual(rules(camera), [`POST ${P}/cameras/${CAMERA}/ptz/goto/2`, `GET ${P}/cameras/${CAMERA}/snapshot`])
   // The owner approves the list as asked.
   assert.equal(c.decide(list.id, { revision: list.revision, decision: "approve" }).state, "approved")
-  // Lists of one, repeats, more than 20, wrong formats and glob characters are refused.
+  // A list of one is that value, and repeats are dropped: the shape of the request does not matter.
+  for (const position of [["4"], ["4", "4"]]) {
+    const one = ask({ camera: [CAMERA], position })
+    assert.deepEqual(one.scope.values, { camera: CAMERA, position: "4" }, JSON.stringify(position))
+    assert.deepEqual(rules(one), [`POST ${P}/cameras/${CAMERA}/ptz/goto/4`, `GET ${P}/cameras/${CAMERA}/snapshot`])
+  }
+  assert.deepEqual(ask({ camera: CAMERA, position: ["5", "6", "5"] }).scope.values?.position, ["5", "6"])
+  // Empty lists, more than 20, wrong formats and glob characters are refused, with a reason that names the
+  // input and its rule and never repeats what was sent.
   const many = Array.from({ length: 21 }, (_, i) => String(i))
-  for (const position of [[], ["1"], ["1", "1"], many, ["1", "x"], "**", "?*", "1*", ["*", "2"], [["1"], "2"]])
-    assert.throws(() => ask({ camera: CAMERA, position }), rejected(400), JSON.stringify(position))
+  const refusal = (values: unknown) => {
+    try {
+      ask(values)
+    } catch (error) {
+      assert.ok(error instanceof Failure)
+      return error
+    }
+    assert.fail("accepted " + JSON.stringify(values))
+  }
+  for (const position of [[], many, ["1", "x"], "**", "?*", "1*", ["*", "2"], [["1"], "2"], "x9q"]) {
+    const error = refusal({ camera: CAMERA, position })
+    assert.equal(error.status, 400, JSON.stringify(position))
+    assert.match(error.reason ?? "", /\bposition\b/, JSON.stringify(position))
+    assert.doesNotMatch(error.reason ?? "", /x9q|\?\*|1\*/, JSON.stringify(position))
+  }
+  assert.match(refusal({ camera: CAMERA, position: "x9q" }).reason!, /position takes digits text of \d+ to \d+ characters, a list of up to 20, or "\*" for any value/)
+  assert.match(refusal({ camera: CAMERA, position: many }).reason!, /more than 20 values: give "\*"/)
+  assert.match(refusal({ camera: CAMERA }).reason!, /values must name position/)
+  assert.match(refusal({ camera: CAMERA, position: "1", nope: "1" }).reason!, /does not have; its inputs: camera, position/)
   // Every value in a list must be on the device's list.
-  assert.throws(() => ask({ camera: [CAMERA, "fedcba9876543210fedcba98"], position: "2" }), rejected(422))
+  const unlisted = refusal({ camera: [CAMERA, "fedcba9876543210fedcba98"], position: "2" })
+  assert.equal(unlisted.status, 422)
+  assert.match(unlisted.reason!, /A value in camera is not on the device's list/)
+  assert.doesNotMatch(unlisted.reason!, /fedcba/)
 })
 
 test("an Automatic rule covers one value at a time: a list or any value always waits for the owner", async () => {
@@ -181,9 +209,12 @@ test("an Automatic rule covers one value at a time: a list or any value always w
   const ask = (task: string, position: unknown) => c.request({ resource: protect.id, operation: "move", task,
     agent: "main", purpose: "Find the front door", seconds: 60, values: { camera: CAMERA, position } },
     "gw/" + gateway.id + "/" + main.id + "/" + "a".repeat(64), main)
-  const one = ask("t1", "2")
-  assert.equal(one.state, "approved")
-  assert.equal(one.policy?.mode, "auto")
+  // One value, also when sent as a list of one, runs at once.
+  for (const [task, position] of [["t1", "2"], ["t1b", ["2"]]] as const) {
+    const one = ask(task, position)
+    assert.equal(one.state, "approved", task)
+    assert.equal(one.policy?.mode, "auto", task)
+  }
   for (const [task, position] of [["t2", ["1", "2"]], ["t3", "*"]] as const) {
     const broad = ask(task, position)
     assert.equal(broad.state, "requested", task)

@@ -14,7 +14,7 @@ const cell = { resource: "service:camera", service: "Camera", operation: "front"
   credentialVariable: "PROTECT_API_KEY", routes: [{ method: "GET", path: "/snapshot" }] }
 
 // A fake Pirlo that records each call with its identity headers.
-async function pirlo({ access = [cell], states = [], ran } = {}) {
+async function pirlo({ access = [cell], states = [], ran, refuse = [] } = {}) {
   const calls = []
   const server = createServer(async (req, res) => {
     const chunks = []
@@ -32,6 +32,11 @@ async function pirlo({ access = [cell], states = [], ran } = {}) {
       const next = ran.shift()
       if (next.status) { res.statusCode = next.status; return res.end("{}") }
       return res.end(JSON.stringify(next))
+    }
+    if (req.method === "POST" && req.url === "/v1/grants" && refuse.length) {
+      const next = refuse.shift()
+      res.statusCode = next.status
+      return res.end(JSON.stringify({ error: next.status, ...(next.reason ? { reason: next.reason } : {}) }))
     }
     const state = req.method === "POST" && req.url === "/v1/grants" ? "requested" : states.shift() ?? "active"
     res.end(JSON.stringify({ id: GRANT, state, deadline: 5, requestedSeconds: 120 }))
@@ -274,8 +279,30 @@ test("a request may name a list of values or any value; other shapes are refused
     assert.deepEqual(sent, [{ slot: ["1", "3", "6"] }, { slot: "*" }])
     for (const slot of [7, [1, 2], { a: "1" }, Array.from({ length: 21 }, (_, i) => String(i))])
       await assert.rejects(h.tool("pirlo_request_access").execute("bad", { purpose: "x", values: { slot } }), /Invalid Pirlo arguments/)
+    // A one-value list reaches Pirlo as sent: Pirlo treats it as that value.
+    await h.tool("pirlo_request_access").execute("call-one", { purpose: "Find the porch view", values: { slot: ["1"] } })
+    assert.deepEqual(fake.calls.at(-2).body.values, { slot: ["1"] })
     // The schema the model sees allows exactly these shapes, and the guidance says when to use them.
     assert.deepEqual(h.tool("pirlo_run").parameters.properties.values.additionalProperties.anyOf.map(t => t.type), ["string", "array"])
+  } finally { await fake.close() }
+})
+
+test("Pirlo's reason for refusing a request reaches the agent as the error", async () => {
+  const fake = await pirlo({ refuse: [
+    { status: 400, reason: "slot does not fit: slot takes digits text of 1 to 3 characters, a list of up to 20, or \"*\" for any value." },
+    { status: 422, reason: "A value in camera is not on the device's list: use an option id from pirlo_list_access." },
+    { status: 400 },
+  ] })
+  try {
+    const h = host(fake)
+    await h.start()
+    const ask = id => h.tool("pirlo_request_access").execute(id, { purpose: "Look", values: { slot: "x" } })
+    const bad = await ask("r1")
+    assert.match(bad.details.error, /^slot does not fit: slot takes digits/)
+    assert.match(bad.details.next, /one value, a list of up to 20, or "\*"/)
+    assert.match((await ask("r2")).details.error, /^A value in camera is not on the device's list/)
+    // An older Pirlo that gives no reason still gets the general message.
+    assert.equal((await ask("r3")).details.error, "Pirlo refused the request's inputs.")
   } finally { await fake.close() }
 })
 

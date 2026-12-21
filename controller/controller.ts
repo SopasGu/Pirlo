@@ -1,6 +1,6 @@
 import { authorize, mcpProgram } from "./mcp.ts"
 import { randomUUID } from "node:crypto"
-import { digest, fixedResource, serviceById, services, ServiceDef, type Binding, type Scope } from "./catalog.ts"
+import { digest, fixedResource, serviceById, services, ServiceDef, Refused, type Binding, type Scope } from "./catalog.ts"
 import { Failure, Store, type Grant } from "./store.ts"
 import { Vault, type ProviderRecord } from "./vault.ts"
 import { Agents, type Agent } from "./agents.ts"
@@ -190,8 +190,8 @@ export class Controller {
     let values: Record<string, RequestValue>
     try {
       values = service.values(operation, raw)
-    } catch {
-      throw new Failure(400)
+    } catch (error) {
+      throw new Failure(400, error instanceof Refused ? error.message : undefined)
     }
     const names: Record<string, string> = {}
     for (const [k, v] of Object.entries(values)) {
@@ -199,19 +199,20 @@ export class Controller {
       // Any value of a listed input means every option on the device's list, each opened exactly.
       if (v === ANY) {
         const all = this.vault?.options(resource, k) ?? []
-        if (!all.length) throw new Failure(422)
-        if (all.length > LIST_MAX) throw new Failure(400)
+        if (!all.length) throw new Failure(422, `The device's list for ${k} is empty. Ask the owner to tap Check on that key in Pirlo.`)
+        if (all.length > LIST_MAX) throw new Failure(400, `${k} has more than ${LIST_MAX} options, so "*" cannot cover them: name up to ${LIST_MAX} option ids.`)
         values[k] = all.length === 1 ? all[0].id : all.map(o => o.id)
       }
       const each = ([] as string[]).concat(values[k])
       const labels = each.map(one => this.vault?.listed(resource, k, one))
-      if (labels.some(l => l === undefined)) throw new Failure(422)
+      if (labels.some(l => l === undefined)) throw new Failure(422, `A value in ${k} is not on the device's list: use an option id `
+        + `from pirlo_list_access. If the one the user means is missing, ask them to tap Check on that key in Pirlo.`)
       names[k] = labels.join(", ")
     }
     try {
-      service.granted(operation, undefined, values)
-    } catch {
-      throw new Failure(400)
+      service.bounded(operation, values)
+    } catch (error) {
+      throw new Failure(400, error instanceof Refused ? error.message : undefined)
     }
     return { values, names }
   }
