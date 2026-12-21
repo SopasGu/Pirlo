@@ -17,6 +17,63 @@ Pirlo is a general credential broker built on OpenShell. Any HTTP API that can b
 
 <img src="docs/request.png" width="300" alt="An access request on the phone: View cameras, UniFi Protect, Camera: Front Door"> <img src="docs/rules.png" width="300" alt="An agent's rules: View network, Restart a device, Power-cycle a port, View cameras, Move a camera">
 
+## Architecture
+
+Pirlo runs on two machines, connected over your tailnet.
+
+- **The agent machine** runs OpenClaw and Pirlo's plugin. It can ask Pirlo for access and send code to run. It holds no keys and has no access to OpenShell's management API.
+- **The control machine** runs the Pirlo controller and its own OpenShell gateway. OpenShell holds the keys, runs one sandbox per grant, and adds the key at its proxy, only on the routes that grant allows.
+- **You** decide on your phone, through the console that Tailscale Serve publishes. You paste keys on the phone or on your computer's key page.
+
+```mermaid
+flowchart TB
+    subgraph You["You"]
+        Phone["Phone<br/>Pirlo console"]
+        PC["Computer<br/>key page"]
+    end
+
+    subgraph AgentBox["Agent machine"]
+        OC["OpenClaw gateway<br/>your agents"]
+        Plugin["Pirlo plugin<br/>list · request · run · release"]
+        OC --> Plugin
+    end
+
+    subgraph Control["Control machine"]
+        Broker["Pirlo controller<br/>rules · grants<br/>Vault · activity"]
+        Gateway["OpenShell gateway"]
+        Store["OpenShell<br/>credential store"]
+        subgraph Sandboxes["One sandbox per grant"]
+            Code["Agent's code,<br/>or Pirlo's MCP client"]
+        end
+        Proxy["OpenShell proxy<br/>exact routes · inserts key"]
+        Relay["Pirlo relay<br/>pinned certificate"]
+    end
+
+    Services["Your services<br/>HTTPS APIs · MCP servers"]
+    Devices["Home devices<br/>self-signed certificates"]
+
+    Plugin -->|"request · run code<br/>no keys"| Broker
+    Broker -.->|alert| Phone
+    Phone -->|"approve · shorten · deny"| Broker
+    PC -->|paste a key| Broker
+    Broker -->|"key, not kept by Pirlo"| Store
+    Broker -->|"create, verify policy,<br/>destroy"| Gateway
+    Gateway --> Sandboxes
+    Code -->|placeholder only| Proxy
+    Store -.-> Proxy
+    Proxy -->|allowed routes + key| Services
+    Proxy -->|allowed routes + key| Relay
+    Relay --> Devices
+
+    style Proxy fill:#76b900,color:#000
+    style Store fill:#76b900,color:#000
+    style Gateway fill:#76b900,color:#000
+    style Broker fill:#1e40af,color:#fff
+    style Relay fill:#1e40af,color:#fff
+```
+
+The model's text never chooses the destination or the policy. Pirlo turns an approved request into exact routes, and OpenShell enforces them. For an MCP server, Pirlo also checks the tool's arguments. [Set up Pirlo](docs/setup.md) installs this layout.
+
 ## Concepts
 
 | Term | Meaning |
