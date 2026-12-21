@@ -10,6 +10,15 @@ const alternate = JSON.parse(execFileSync(process.execPath, ["--input-type=modul
    process.stdout.write(JSON.stringify(service.scope("triage", service.fixed)))`],
   { encoding: "utf8" }))
 
+// An MCP grant's saved scope, built the same way from the MCP lab's service file.
+const mcpScope = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e",
+  `const { loadServices } = await import(${JSON.stringify(pathToFileURL("controller/catalog.ts").href)})
+   const [service] = loadServices(["tests/mcp/service.json"])
+   const [op] = Object.keys(service.operations)
+   process.stdout.write(JSON.stringify(service.scope(op, { service: service.id, provider: "camera-mcp-test",
+     host: "host.openshell.internal", port: 18773, fields: {}, item: "00000000-0000-4000-8000-0000000000aa", revision: "r1" })))`],
+  { encoding: "utf8" }))
+
 // Show a grant that is not in the sample set, then refresh the console from the sample API.
 async function inject(page, grant) {
   await page.evaluate(g => {
@@ -118,6 +127,46 @@ async function run(engine) {
     await page.getByText("triage approved").waitFor()
     await page.getByText("Issue Tracker <test> · Label one issue").waitFor()
 
+    // An MCP request: the tool and the values the agent may pass, then approval.
+    const mcpId = "00000000-0000-4000-8000-000000000301"
+    await inject(page, { id: mcpId, scope: mcpScope, revision: "mcp-revision",
+      asserted: { agent: "porch", task: "mcp", purpose: "Point the front door camera at its saved position." } })
+    const tool = page.locator("#grant-" + mcpId)
+    await tool.waitFor()
+    assert.equal(await tool.locator(".operation").innerText(), "move_camera · MCP camera lab")
+    assert.equal((await tool.locator(".values").innerText()).replace(/\s+/g, " "), "camera: front_door preset: 1")
+    assert.equal(await tool.locator(".glyph svg.write").count(), 1)
+    await tool.getByText("See details").tap()
+    await tool.getByText("Technical details").tap()
+    const mcpDetails = await tool.locator("#scope-" + mcpId).innerText()
+    for (const text of ["tools/call move_camera", "host.openshell.internal:18773", "camera-mcp-test", "Pirlo calls the approved MCP tool"])
+      assert.ok(mcpDetails.includes(text), text)
+    await tool.locator('[data-action="approve"]').tap()
+    await page.getByText("porch approved").waitFor()
+    await page.getByText("MCP camera lab · move_camera · camera: front_door · preset: 1").waitFor()
+
+    // MCP scopes that open more than the grant's one tool, or that the console cannot match, fail closed.
+    const mcpBad = change => { const s = structuredClone(mcpScope); change(s, s.policy.network_policies["camera-mcp-test"].endpoints[0]); return s }
+    const mcpBroken = [
+      mcpBad((s, e) => { e.rules.at(-1).allow.tool.any.push("delete_camera") }),
+      mcpBad((s, e) => { e.rules.at(-1).allow.tool.any = ["delete_camera"] }),
+      mcpBad((s, e) => { e.rules.push({ allow: { method: "resources/read" } }) }),
+      mcpBad((s, e) => { e.rules.at(-1).allow.path = "/mcp" }),
+      mcpBad((s, e) => { e.protocol = "rest" }),
+      mcpBad((s, e) => { e.port = 18774 }),
+      mcpBad(s => { s.mcp.rule.arguments.preset = 1 }),
+      mcpBad(s => { delete s.mcp }),
+    ]
+    for (const [i, scope] of mcpBroken.entries()) {
+      const id = "00000000-0000-4000-8000-00000000040" + i
+      await inject(page, { id, scope, revision: "mcp-bad-" + i, asserted: { agent: "porch", task: "mcp-bad-" + i, purpose: "x" } })
+      const card = page.locator("#grant-" + id)
+      await card.getByText("Can't show what this asks for. Approval is off.").waitFor()
+      assert.equal(await card.locator('[data-action="approve"], details').count(), 0, "MCP case " + i)
+      await card.locator('[data-action="deny"]').tap()
+      await page.getByText("porch denied").first().waitFor()
+    }
+
     // A scope the console cannot read fails closed: no approval, no details, deny still works.
     const broken = structuredClone(alternate)
     broken.policy.network_policies.other = broken.policy.network_policies.tracker
@@ -134,7 +183,7 @@ async function run(engine) {
     await page.locator('[data-action="deny"]').tap()
     await page.getByText("triage denied").waitFor()
     assert.deepEqual(errors,[])
-    console.log("PASS:", engine.name(), "five views, preview offline, mobile actions, 320–1280 px, scope-driven cards")
+    console.log("PASS:", engine.name(), "five views, preview offline, mobile actions, 320–1280 px, scope-driven cards, MCP requests")
   } finally { await browser.close() }
 }
 run(chromium).then(() => run(webkit)).catch(error => { console.error(error); process.exitCode = 1 })

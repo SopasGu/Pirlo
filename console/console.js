@@ -193,6 +193,25 @@ function requester(g) {
 
 // Read what the owner is approving from the grant's saved scope, never from the role
 // or provider name. Anything unexpected hides the scope and disables approval.
+// An MCP grant opens the protocol's handshake and one tool call. The console shows it only when the
+// policy opens exactly that: the fixed methods once each, and tools/call for the grant's own tool.
+const mcpMethods = ["initialize", "notifications/initialized", "tools/list", "tools/call"]
+function mcpView(s, endpoint) {
+  const m = s.mcp, rule = m?.rule
+  if (!rule || typeof rule.tool !== "string" || !rule.tool || m.host !== endpoint.host || m.port !== endpoint.port) return
+  const allows = endpoint.rules.map(r => r.allow)
+  if (allows.length !== mcpMethods.length || mcpMethods.some(method => allows.filter(a => a?.method === method).length !== 1)) return
+  for (const a of allows) {
+    const keys = Object.keys(a).sort().join()
+    if (a.method === "tools/call" ? keys !== "method,tool" || Object.keys(a.tool).join() !== "any" : keys !== "method") return
+  }
+  const tools = allows.find(a => a.method === "tools/call").tool.any
+  if (!Array.isArray(tools) || tools.length !== 1 || tools[0] !== rule.tool) return
+  const args = Object.entries(rule.arguments ?? {})
+  if (!args.every(([k, v]) => k && Array.isArray(v) && v.length && v.every(x => ["string", "number", "boolean"].includes(typeof x) && String(x)))) return
+  return { tool: rule.tool, args: args.map(([k, v]) => [k, v.map(String)]) }
+}
+
 function scopeView(g) {
   try {
     const s = g.scope
@@ -201,17 +220,26 @@ function scopeView(g) {
     const [provider, rules] = policies[0]
     if (!Array.isArray(rules.endpoints) || rules.endpoints.length !== 1) return
     const [endpoint] = rules.endpoints
-    const routes = endpoint.rules.map(r => r.allow)
+    const mcp = endpoint.protocol === "mcp" || s.mcp ? mcpView(s, endpoint) : undefined
+    if ((endpoint.protocol === "mcp" || s.mcp) && !(mcp && endpoint.protocol === "mcp")) return
+    const routes = mcp ? [] : endpoint.rules.map(r => r.allow)
     const values = s.values ?? {}
     if (typeof values !== "object" || Array.isArray(values)) return
     const text = [s.service, s.title, s.description, s.output, endpoint.host, provider,
       ...routes.flatMap(r => [r.method, r.path]), ...Object.entries(values).flat(2)]
-    if (!routes.length || !text.every(v => typeof v === "string" && v) || !Number.isInteger(endpoint.port)
+    if (!(mcp || routes.length) || !text.every(v => typeof v === "string" && v) || !Number.isInteger(endpoint.port)
         || endpoint.credential_binding?.provider !== provider) return
-    return { provider, host: endpoint.host, port: endpoint.port, routes,
-      writes: routes.some(r => r.method !== "GET" && r.method !== "HEAD") }
+    // A tool call can change things on the other side, so MCP grants count as writes.
+    return { provider, host: endpoint.host, port: endpoint.port, routes, mcp,
+      writes: !!mcp || routes.some(r => r.method !== "GET" && r.method !== "HEAD") }
   } catch {}
 }
+// The values an MCP grant lets the agent pass, by argument: "camera: front_door".
+const mcpValues = view => view?.mcp ? view.mcp.args.map(([k, v]) => [k, v.join(", "), v.length > 1]) : []
+const mcpLine = view => mcpValues(view).map(([k, v, broad]) =>
+  `<span class="value${broad ? " broad" : ""}">${escapeText(k)}: <strong>${escapeText(v)}</strong></span>`).join("")
+const mcpNote = view => mcpValues(view).some(([, , broad]) => broad)
+  ? `<p class="broad-note">The agent may use any listed value on each call during this grant.</p>` : ""
 const scopeTitle = g => scopeView(g) ? g.scope.title : "Scope unavailable"
 // What the agent named in its request, as the device names it: "Camera: Driveway".
 const inputTitle = (g, k) => data.vault?.adapters.find(a => a.service === g.scope.serviceId)?.inputs?.[k]?.title ?? k
@@ -241,6 +269,7 @@ function scopeInfo(g, view) {
     <dl>
     <dt>Service</dt><dd>${escapeText(g.scope.service)}</dd>
     ${requestValues(g).map(([t, v]) => `<dt>${escapeText(t)}</dt><dd>${escapeText(v)}</dd>`).join("")}
+    ${mcpValues(view).map(([k, v]) => `<dt>${escapeText(k)}</dt><dd>${escapeText(v)}</dd>`).join("")}
     <dt>Purpose</dt><dd>${escapeText(g.asserted.purpose)}</dd>
     <dt>How it runs</dt><dd>${escapeText(output)}</dd>
     <dt>Requested</dt><dd>${duration(g.requestedSeconds)}</dd>
@@ -253,7 +282,8 @@ function scopeInfo(g, view) {
     <dt>Sandbox</dt><dd>${escapeText(g.sandbox)}</dd>
     <dt>Destination</dt><dd>${escapeText(view.host)}:${view.port}</dd>
     <dt>Provider</dt><dd>${escapeText(view.provider)}</dd>
-    <dt>Routes</dt><dd>${view.routes.map(r => `<code>${escapeText(r.method)} ${escapeText(r.path)}</code>`).join("<br>")}</dd>
+    ${view.mcp ? `<dt>MCP tool</dt><dd><code>tools/call ${escapeText(view.mcp.tool)}</code></dd>`
+      : `<dt>Routes</dt><dd>${view.routes.map(r => `<code>${escapeText(r.method)} ${escapeText(r.path)}</code>`).join("<br>")}</dd>`}
     <dt>Grant</dt><dd>${g.id}</dd><dt>Revision</dt><dd>${escapeText(g.revision)}</dd>
     </dl></details></details>`
 }
@@ -271,6 +301,7 @@ function requestCard(g) {
     </div>
     ${view ? `<p class="operation"><strong>${escapeText(g.scope.title)}</strong> · ${escapeText(g.scope.service)}</p>
     ${requestValues(g).length ? `<p class="values">${valuesLine(g)}</p>${broadNote(g)}` : ""}
+    ${view.mcp && view.mcp.args.length ? `<p class="values">${mcpLine(view)}</p>${mcpNote(view)}` : ""}
     <div class="terms">
       <span class="duration">${icon("clock")}<span>${duration(g.requestedSeconds)}</span></span>
       ${scopeInfo(g, view)}
@@ -295,7 +326,7 @@ function grantCard(g) {
     <div class="meta">${pill(g.state)}
     ${running ? `<span>Closes in <strong data-until="${g.deadline}"></strong></span>` : ""}</div>
     <h2>${escapeText(roleName(g.asserted.agent))}</h2>
-    <p>${view ? [g.scope.service, g.scope.title, ...requestValues(g).map(([, v]) => v)].map(escapeText).join(" · ") : "Can't show what this is for."}</p>
+    <p>${view ? [g.scope.service, g.scope.title, ...requestValues(g).map(([, v]) => v), ...mcpValues(view).map(([k, v]) => k + ": " + v)].map(escapeText).join(" · ") : "Can't show what this is for."}</p>
     <small>${requester(g)} · #${g.id.slice(-6)}${g.policy?.mode === "auto" ? " · automatic" : ""}</small>
     ${warning ? `<p class="warn">${warning}</p>` : ""}${setup}
     ${!running && !warning && g.reason ? `<p>${labels[g.state]} · ${escapeText(g.reason.replaceAll("_", " "))}</p>` : ""}
