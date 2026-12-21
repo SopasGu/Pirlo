@@ -4,7 +4,7 @@
 
 Pirlo is a general credential broker built on OpenShell. Any HTTP API that can be described as exact routes can be added: from a short service file, an OpenAPI import, or an MCP server. **OpenClaw is the first client**; other agent runtimes can use the same protocol.
 
-[Controller](controller/README.md) · [Console](console/README.md) · [OpenClaw plugin](openclaw/README.md) · [MCP tools](docs/mcp.md) · [Decisions](docs/decisions.md) · [Roadmap](docs/roadmap.md)
+[Set up](docs/setup.md) · [Controller](controller/README.md) · [Console](console/README.md) · [OpenClaw plugin](openclaw/README.md) · [MCP tools](docs/mcp.md) · [Decisions](docs/decisions.md) · [Roadmap](docs/roadmap.md)
 
 ## How it works
 
@@ -114,7 +114,9 @@ Typing a long API key on a phone is error-prone. When the phone is waiting for a
 
 ## Setting it up
 
-Pirlo runs on a **control machine** (a VM or LXD instance) with Docker, a dedicated OpenShell gateway, and the controller as its own user. The agent runtime runs elsewhere and reaches only the controller's worker API. See the [controller README](controller/README.md) for its settings.
+**[Set up Pirlo](docs/setup.md)** walks through both paths: trying the labs in your own fork on GitHub Actions, with nothing installed, and a full home install.
+
+In short: Pirlo runs on a **control machine** (a VM or LXD instance) with Docker, a dedicated OpenShell gateway, and the controller as its own user. The agent runtime runs elsewhere and reaches only the controller's worker API. See the [controller README](controller/README.md) for its settings.
 
 - **Owner console:** published with Tailscale Serve; the controller trusts Serve's identity headers for one login and one HTTPS origin.
 - **Pairing a gateway:** the owner creates a one-use, five-minute code in **Agents** and enters it on the gateway's machine. The plugin trades it for a gateway token. See [paired mode](openclaw/README.md#paired-mode).
@@ -122,7 +124,7 @@ Pirlo runs on a **control machine** (a VM or LXD instance) with Docker, a dedica
 
 ## Testing it in GitHub Actions
 
-Every workflow runs on fresh GitHub-hosted runners with synthetic keys and stand-in services; none needs repository secrets or a home network.
+Every workflow runs on fresh GitHub-hosted runners with synthetic keys and stand-in services; none needs repository secrets or a home network, so they also run in a fork ([how](docs/setup.md#try-it-on-github-actions)). The two-runner lab is the exception: it needs the maintainer's Tailscale credentials.
 
 | Workflow | What it proves |
 | --- | --- |
@@ -199,4 +201,4 @@ Pirlo's history shows **who was allowed what, and when it ended**. Evidence that
 
 ## License
 
-Apache-2.0, added when the repository becomes public.
+[Apache License 2.0](LICENSE).
