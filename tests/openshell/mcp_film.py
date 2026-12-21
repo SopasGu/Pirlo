@@ -44,7 +44,7 @@ for name, args in [("delete_camera", {"camera": "backyard"}),
               "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25",
               "X-API-Key": os.environ["PIRLO_MCP_KEY"]})
     r = c.getresponse()
-    print(name, json.dumps(args), r.status, r.read().decode()[:60], flush=True)
+    print(name, json.dumps(args), r.status, r.read().decode()[:400], flush=True)
 """
 
 
