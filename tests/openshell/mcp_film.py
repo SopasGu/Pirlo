@@ -1,8 +1,7 @@
 """Recorded MCP before/after on a disposable runner, for the film.
 
-One grant for the owner-selected tool `move_camera` (camera front_door, preset 1), issued by an
-Automatic rule. (The phone console cannot yet show an MCP request, so Ask cannot be approved there.)
-Then, in that grant's OpenShell sandbox:
+One grant for the owner-selected tool `move_camera` (camera front_door, preset 1), asked for by the
+agent and approved by the owner on the phone console. Then, in that grant's OpenShell sandbox:
 
   before  trusted test code calls the MCP server directly, so only OpenShell's policy applies:
           another tool is refused, and the selected tool with other arguments reaches the server.
@@ -20,7 +19,7 @@ import time
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from agents_lab import ROOT, Gateway, call, rule, start, tested, tls, wait_owner, responses
+from agents_lab import ROOT, OWNER, Gateway, call, rule, start, tested, tls, wait_owner, responses
 
 FIXTURE = ROOT / "tests/mcp"
 OUT = ROOT / "artifacts/mcp-film"
@@ -89,6 +88,13 @@ class Camera(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def phone(grant_id):
+    """The owner sees the MCP request on the phone console and approves it; screenshots go to OUT."""
+    result = subprocess.run(["node", str(ROOT / "tests/console/mcp_film.cjs")], cwd=ROOT, timeout=240,
+                            env=dict(os.environ, PIRLO_OWNER=OWNER, PIRLO_GRANT=grant_id, PIRLO_OUT=str(OUT)))
+    assert result.returncode == 0, "The phone approval failed"
+
+
 def run(work):
     OUT.mkdir(parents=True, exist_ok=True)
     key = secrets.token_hex(24)
@@ -109,14 +115,16 @@ def run(work):
         call("agents", dict(agents=["main"]), token)
         agent = call("agents")["agents"][0]["id"]
         op, = json.loads((FIXTURE / "service.json").read_text())["operations"]
-        rule(agent, item["id"], op, "auto", seconds=120, hours=1)
-        note("setup", "Owner rule: move_camera, camera front_door, preset 1, Automatic, 2 minutes")
+        rule(agent, item["id"], op, "ask", seconds=120)
+        note("setup", "Owner rule: move_camera, camera front_door, preset 1, Ask, up to 2 minutes")
 
         session = secrets.token_hex(32)
         headers = gw.headers("main", session, "call-1")
         grant = call("grants", dict(resource=item["id"], operation=op, seconds=120,
                                     purpose="Point the front door camera at its saved position"), token, 200, headers)
         note("agent", "Agent asks for move_camera for 2 minutes")
+        phone(grant["id"])
+        note("owner", "Owner approved on the phone")
         grant = {**grant, **gw.wait("main", session, grant)}
         sandbox = grant["sandbox"]
         note("openshell", f"OpenShell sandbox {sandbox} ready: tool move_camera only, key injected on the way out")
