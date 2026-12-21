@@ -19,8 +19,6 @@ from controller_lab import OWNER, api, assert_removed, start
 from drive import CODE, EXPECTED, GATEWAY_TOKEN, HOME, PARENT_DENY, TOOLS as LEGACY_TOOLS, agent_command, agent_file, gateway_command
 
 TOOLS = [*LEGACY_TOOLS, "pirlo_run"]
-WORKERS = ["front", "status", "patrol"]
-SUMMARY = "PIRLO_PAIRED front:snapshot_received status:camera_connected patrol:nothing_allowed"
 CAMERA = "service:camera"
 
 
@@ -38,7 +36,7 @@ def config(code):
 def respond(request, state):
     messages = request["messages"]
     results = [m["content"] for m in messages if m["role"] == "tool"]
-    assert set(t["function"]["name"] for t in request["tools"]) == set(TOOLS)
+    assert set(t["function"]["name"] for t in request["tools"]) == set(TOOLS), [t["function"]["name"] for t in request["tools"]]
     assert all(s not in json.dumps(request) for s in [OWNER, GATEWAY_TOKEN])
     if not results:
         return [("pirlo_list_access", {})]
@@ -121,7 +119,7 @@ def run(work, server, status, front):
                         time.sleep(0.5)
                 # The plugin's service paired with the code and reported the configured agents.
                 view = wait_for(lambda: (v := owner_view()) and len(v["agents"]) == 1 and v, "agents reported")
-                assert [g["name"] for g in view["gateways"]] == ["lab"]
+                assert [g["name"] for g in view["gateways"]] == ["home"]
                 ids = {a["name"]: a["id"] for a in view["agents"]}
                 assert set(ids) == {"main"}
                 api("rules", {"agent": ids["main"], "resource": CAMERA, "operation": "status", "seconds": 120,
