@@ -93,6 +93,15 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
   **Pass:** The approval explicitly permits repeated operations in any order and any current view of that camera. A request for exactly one image or a guaranteed view is unavailable without independent enforcement.
   *Result:* Passed with the mock ([OpenShell lab](https://github.com/SopasGu/Pirlo/actions/runs/50148919729)). Under one front-door grant, code read a snapshot before moving (another view), moved, read twice (front door), read after the mock camera turned away on its own (another view), moved again and read (front door). Every call succeeded. The operation's description, which the owner sees when approving, says the calls can repeat in any order and that the view can change. Staged hardware repeats this in S5.2.
 
+- [x] **S2.9 Bearer tokens.** Import a profile with `auth_style: bearer` and send a synthetic token to a stand-in service that takes `Authorization: Bearer <token>`.
+  **Pass:** The profile passes lint. An approved route gets exactly one correct header. The sandbox holds only a placeholder. Other routes, hosts and headers never deliver the token, no reply or log contains it, and after revocation the same process cannot use it.
+  *Result:* Passed on 2026-12-22 with OpenShell 0.1.12 ([bearer lab](https://github.com/SopasGu/Pirlo/actions/runs/51143940714), [`bearer_lab.py`](../tests/openshell/bearer_lab.py)). Whole grants through Pirlo with the same profile, for an OpenAPI import and an MCP server, [passed the same day](https://github.com/SopasGu/Pirlo/actions/runs/51146604973).
+  - **Placement:** `Authorization: Bearer <placeholder>` arrived as exactly one header with the token, for GET, POST and a lower-case header name, and with a 4,096-character token. OpenShell only swaps the placeholder. It does not add the word `Bearer`, and a request without the header arrives without one.
+  - **Refused:** another path, method, deeper path or segment got 403 `policy_denied`. The placeholder in `X-API-Key`, another header, `Proxy-Authorization` or the query string got 403 `credential_placement_mismatch`, and in a cookie 500. An unbound port and another host got 403 `credential_endpoint_mismatch`. None of them arrived. In a body the placeholder was forwarded as text.
+  - **Custody:** the sandbox's files and processes held no token, with a control that shows the scan can find one. Neither did any reply, OpenShell's logs or its files.
+  - **Revocation:** took 17.9 seconds. The same process then got 500 `credential_unavailable` and nothing arrived.
+  - **Limit:** OpenShell does not enforce the scheme. In `Authorization`, the bare placeholder and a Basic form also carried the token, and two `Authorization` headers were both forwarded. This happened only on the approved routes of the bound service, which already receives the token.
+
 ## 3. Only Pirlo can grant
 
 - [ ] **S3.1 Scoped execution.** Pirlo creates two empty scratch sandboxes. Give the agent only short-lived execution authority for one sandbox. Test the OpenClaw backend without gateway management credentials.

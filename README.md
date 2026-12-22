@@ -104,12 +104,13 @@ operations:
       - POST /proxy/network/integration/v1/sites/{site}/devices/{device}/actions
 ```
 
+- **The credential** names the variable and the header, never a value. For a service that takes `Authorization: Bearer <token>`, use the shared profile: `profile: pirlo-bearer` and `credential: { variable: PIRLO_BEARER_TOKEN, header: Authorization, scheme: bearer }`. The owner pastes the token alone; Pirlo's own checks and the agent's code write `Bearer ` in front of OpenShell's placeholder ([D58](docs/decisions.md)).
 - **The description** is the one sentence every paired agent reads each turn to know when this service is the one to use (10 to 200 characters). Say what it reaches, in the user's words ("cameras", "devices", "issues"), not how to call it: the operations, inputs and routes already say that. It is the only service text agents see before they ask, so keep it plain and true for any owner.
 - **Setup fields** are chosen once by the owner, from the device's own list when it has one. They are part of the Vault item.
 - **Inputs** are chosen per request by the agent. A route that uses an optional input is opened only when the request names it; an operation whose every route uses an input requires it. With `choices`, Pirlo reads the device's list with the item's key on each **Check**, and refuses a value that is not on it.
 - **Routes are exact.** Every segment is literal or one whole placeholder; no wildcards, encodings, empty or dot segments. The path the owner approves is the path OpenShell matches.
 
-**Other ways to add a service.** In the console, **More services** imports operations from an OpenAPI description after the owner reviews every route, and [MCP servers](docs/mcp.md) can be added with per-tool argument rules.
+**Other ways to add a service.** In the console, **More services** imports operations from an OpenAPI description after the owner reviews every route, and [MCP servers](docs/mcp.md) can be added with per-tool argument rules. Both take an API key in `X-API-Key` or a bearer token. The owner chooses which and sees it before saving; the description only suggests. Basic auth, keys in the address and OAuth sign-in are [not built yet](docs/roadmap.md#kinds-of-credentials).
 
 **Know what a route can do.** OpenShell matches method and path; it does not restrict query strings, bodies or other headers. In [S2.4](docs/spike.md) two of sixteen crafted requests reached approved paths with an extra query string or an `X-HTTP-Method-Override` header. Describe a service with an operations file only when the body and query cannot turn an allowed route into a different action, and say in the description what the body can choose (as *Restart a device* does). A service that honours method overrides needs a trusted adapter instead.
 
@@ -162,8 +163,8 @@ Every workflow runs on fresh GitHub-hosted runners with synthetic keys and stand
 | Workflow | What it proves |
 | --- | --- |
 | [Controller checks](.github/workflows/controller.yml) | Strict TypeScript and the lifecycle, Vault, rules, inputs and pairing tests. |
-| [Mobile console](.github/workflows/console.yml) | A phone browser adds keys (one through the desktop key page) and a website login, sees a request's values by name, and the real controller and OpenShell run a grant end to end. Its artifact includes an offline preview. |
-| [OpenShell qualification](.github/workflows/openshell.yml) | OpenShell's own behaviour, then Pirlo's grants against live sandboxes. With **web** on: Pirlo signs in to a synthetic website, and an agent reads it, cannot change it without a second approval, and never has the password. With **relay** on: a self-signed device reached only through the pinned relay, a certificate swap refused before any byte is sent, and recovery after the owner trusts the new one. |
+| [Mobile console](.github/workflows/console.yml) | A phone browser adds keys (one through the desktop key page), a website login and an imported service that takes a bearer token, sees a request's values by name, and the real controller and OpenShell run a grant end to end. Its artifact includes an offline preview. |
+| [OpenShell qualification](.github/workflows/openshell.yml) | OpenShell's own behaviour, then Pirlo's grants against live sandboxes. With **web** on: Pirlo signs in to a synthetic website, and an agent reads it, cannot change it without a second approval, and never has the password. With **bearer** on: where OpenShell puts a bearer token and where it never goes, then a whole grant for an OpenAPI import and an MCP server. With **relay** on: a self-signed device reached only through the pinned relay, a certificate swap refused before any byte is sent, and recovery after the owner trusts the new one. |
 | [OpenClaw integration](.github/workflows/openclaw.yml) | A real OpenClaw gateway in a restricted VM, with the [lab fixture](openclaw/README.md#lab-mode-test-fixture): delegated workers request access, the owner approves, shortens, denies and lets one time out on a phone browser, and each worker's out-of-scope calls are refused by OpenShell. |
 
 The labs use a simulated camera service that follows the published Protect API. They measure which routes reach the service, not what an image shows.
@@ -220,7 +221,7 @@ Pirlo's history shows **who was allowed what, and when it ended**. Evidence that
 
 ## Status and limits
 
-- **Built and tested:** Vault with pinned devices, rules, per-request inputs, approvals and narrowing, revocation, startup reconciliation, paired OpenClaw gateways, OpenAPI and MCP services, the desktop key page, [website logins](#website-logins) (against a synthetic website, not yet a real one).
+- **Built and tested:** Vault with pinned devices, rules, per-request inputs, approvals and narrowing, revocation, startup reconciliation, paired OpenClaw gateways, OpenAPI and MCP services with an API key or a bearer token (against synthetic services), the desktop key page, [website logins](#website-logins) (against a synthetic website, not yet a real one).
 - **Running at home:** a control VM with its own OpenShell gateway, the owner's OpenClaw gateway paired, and UniFi Network and Protect keys added through the phone and the relay.
 - **Not yet:** signing out at a website when access ends, hard deadlines during a controller outage (closure is a controller timer), usage limits per grant, multiple owners, and OpenShell logs collected into Pirlo's history.
 

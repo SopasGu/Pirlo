@@ -102,7 +102,7 @@ When the service file has a `vault` section (see `services/protect/operations.ya
 
 A login's check signs in and reports `ok`, `password_rejected`, `needs_code`, `no_form`, `unsupported_form`, `password_elsewhere` (with the `host`), `elsewhere`, `not_signed_in`, `tls`, `unreachable`, `upstream_error` or `setup_failed`, and in `refused` the hosts its pages asked for beyond the login's own. A grant that cannot sign in closes with `signin_` and that result as its reason. After `password_rejected`, new grants get 409 until the owner checks or changes the login. A password is 1 to 256 characters, any but control characters. [`browser.mjs`](browser.mjs) is the program that signs in and then runs the agent's JavaScript; [`web.ts`](web.ts) holds the policies for both ([D57](../docs/decisions.md)).
 
-A key is 8 to 512 printable ASCII characters. It is never stored, logged or returned. A self-signed destination needs its certificate authority in the OpenShell gateway's `additional_ca_bundle` before the test can pass (decision D45).
+A key is 8 to 512 printable ASCII characters with no spaces. A bearer token may be up to 4,096, because signed tokens are longer; it is entered alone, and a pasted `Bearer …` is refused. Neither is ever stored, logged or returned. For a bearer service, the adapter in `GET /v1/vault` and the cell in `GET /v1/access` carry `"scheme": "bearer"`, and the caller writes `Bearer ` before the credential variable's value. A self-signed destination needs its certificate authority in the OpenShell gateway's `additional_ca_bundle` before the test can pass (decision D45).
 
 ## Lifecycle and limits
 
