@@ -218,6 +218,9 @@ console.log("other program", await fetch(page.url().startsWith("https") ? page.u
     # A second run in the same grant is still signed in, without another sign-in.
     again = gw.run("shopper", session, grant, "return await page.title()")
     assert again["output"].startswith("Your orders") and not with_password(shop, since), again
+    cpu, memory, _, peak = agents_lab.caps(sandbox)
+    assert (cpu, memory) == (1, 2048), (cpu, memory)
+    print(f"Caps: 1 processor and 2 GiB; the browser's peak was {peak} MiB")
     # The login cannot change under a live grant.
     call(f"vault/{main['id']}/rotate", dict(key=WRONG), expected=409)
     gw.release("shopper", session, grant)

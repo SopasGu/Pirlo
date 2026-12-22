@@ -49,6 +49,7 @@ If Pirlo refuses a request, its `error` says which input and why. Fix that and r
 - Send that header only. The placeholder in another header, the query, a cookie or the body never becomes
   the key: OpenShell refuses the request or sends the placeholder as plain text.
 - Do everything in one run: read what you need, act, then fetch the result.
+- The sandbox has one processor and 512 MB of memory. Read large replies in pieces instead of all at once.
 - Print only what you need. Up to 4,000 characters come back; longer output is cut in the middle.
 - To return a file (an image, a report, a large JSON), write it to `os.environ["PIRLO_OUT"]`. Up to 5
   files, 3 MB in all. Files saved anywhere else are lost when the sandbox closes.

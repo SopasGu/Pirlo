@@ -19,6 +19,17 @@ const runner = readFileSync(new URL("./runner.py", import.meta.url), "utf8")
 const browser = readFileSync(new URL("./browser.mjs", import.meta.url), "utf8")
 const node = ["/usr/local/bin/node", "--input-type=module", "-e"]
 
+// What one sandbox may use of the control machine, so agent code cannot starve Pirlo, OpenShell or another
+// grant. Docker and Podman enforce both. One processor, because Docker refuses a limit above what the machine has.
+export const caps = (web: boolean) => ({ cpu: "1", memory: web ? "2Gi" : "512Mi" })
+
+// Only a trusted idle process runs until the grant is verified, and it ends by itself.
+export function createArgs(name: string, box: { image: string, web?: unknown }, policy: string) {
+  const { cpu, memory } = caps(!!box.web)
+  return ["sandbox", "create", "--name", name, "--from", box.image, "--policy", policy, "--cpu", cpu, "--memory", memory,
+    "--no-auto-providers", "--detach", "--", "sleep", box.web ? "1200" : "600"]
+}
+
 // The CLI gets only what it needs to find its gateway: OpenShell resolves its config, state and
 // gateway registry from these (openshell-core and openshell-bootstrap paths.rs, 0.1.12).
 function openshellEnv() {
@@ -126,7 +137,7 @@ async function exec(name: string, box: Box, code: string) {
       return { exit: result.exit as number, output: clip(result.output), truncated: result.truncated, ...(files.length ? { files } : {}) }
     }
   } catch {}
-  return { exit: null, output: "No result: the code timed out, exited abruptly or the sandbox was unreachable.",
+  return { exit: null, output: "No result: the code timed out, used more memory than its sandbox has, exited abruptly or the sandbox was unreachable.",
     truncated: false }
 }
 
@@ -372,10 +383,8 @@ export class OpenShell implements Runtime {
   // A sandbox with its provider attached and bound under `policy`.
   private async bound(name: string, box: Scope, policy: Policy, check: () => void, step: (step: Step) => void) {
     step("start")
-    // Only a trusted idle process runs before the grant is verified. The browser image is large, so its
-    // first download can take minutes.
-    await withPolicy(unbound(policy), path => run(["sandbox", "create", "--name", name, "--from", box.image, "--policy", path,
-      "--no-auto-providers", "--detach", "--", "sleep", box.web ? "1200" : "600"], {}, box.web ? 600_000 : 60_000))
+    // The browser image is large, so its first download can take minutes.
+    await withPolicy(unbound(policy), path => run(createArgs(name, box, path), {}, box.web ? 600_000 : 60_000))
     check()
     const id = (await this.inventory()).get(name)
     if (!id || await hasReference(name, box)) throw new Error("Unexpected baseline")

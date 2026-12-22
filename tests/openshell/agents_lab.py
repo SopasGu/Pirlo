@@ -111,6 +111,45 @@ def statuses(result):
     return [line.split(" ", 1)[1] for line in result["output"].strip().splitlines()]
 
 
+# Each part runs in child processes, so the program outlives the one the kernel stops and can report it.
+GREEDY = """
+import os, time
+read, write = os.pipe()
+if not (child := os.fork()):
+    held = []
+    for step in range(1, 65):
+        held.append(bytearray(b"x") * (64 << 20))
+        os.write(write, bytes([step]))
+    os._exit(0)
+os.close(write)
+_, status = os.waitpid(child, 0)
+print("memory", os.WTERMSIG(status), len(os.read(read, 64)) * 64)
+start = time.monotonic()
+children = []
+for _ in range(4):
+    if not (child := os.fork()):
+        while time.monotonic() - start < 5:
+            pass
+        os._exit(0)
+    children.append(child)
+for child in children:
+    os.waitpid(child, 0)
+used = os.times()
+print("processors", round((used.children_user + used.children_system) / (time.monotonic() - start), 2))
+"""
+
+
+def caps(sandbox):
+    """The processors, memory (MiB) and process limit Docker enforces on a sandbox's container, and its peak memory."""
+    found = subprocess.run(["docker", "ps", "-q", "--no-trunc", "--filter", "label=openshell.ai/isolation-role=sandbox",
+                            "--filter", "label=openshell.ai/sandbox-name=" + sandbox],
+                           capture_output=True, text=True, check=True).stdout.split()
+    assert len(found) == 1, (sandbox, found)
+    host = json.loads(subprocess.run(["docker", "inspect", found[0]], capture_output=True, text=True, check=True).stdout)[0]["HostConfig"]
+    peak = next(Path("/sys/fs/cgroup").glob(f"**/docker-{found[0]}.scope/memory.peak"), None)
+    return host["NanoCpus"] / 1e9, host["Memory"] >> 20, host["PidsLimit"], int(peak.read_text()) >> 20 if peak else None
+
+
 def refused(outcomes):
     return all(o == "403" or o.startswith("blocked:") for o in outcomes)
 
@@ -339,7 +378,23 @@ def run(work, server, key, front):
         C = secrets.token_hex(32)
         again = gw.request("front", C, south_item["id"], "front")
         call(f"grants/{again['id']}/decision", dict(revision=again["revision"], decision="approve"))
-        gw.wait("front", C, again)
+        greedy = gw.wait("front", C, again)
+        # A greedy program is held to its sandbox's share, and its grant still works afterwards.
+        cpu, memory, processes, _ = caps(greedy["sandbox"])
+        assert (cpu, memory) == (1, 512) and processes and processes > 0, (cpu, memory, processes)
+        ran = gw.run("front", C, again, GREEDY)
+        assert ran["exit"] == 0, ran
+        report = dict(line.split(" ", 1) for line in ran["output"].strip().splitlines())
+        signal, reached = map(int, report["memory"].split())
+        # Docker lets a container swap as much again, where the machine has swap.
+        assert signal == 9 and reached <= 1024, report
+        assert float(report["processors"]) < 1.3, report
+        ran = gw.run("front", C, again, 'held = [bytearray(b"x") * (64 << 20) for _ in range(64)]')
+        assert ran["exit"] is None and "memory" in ran["output"], ran
+        after = statuses(gw.run("front", C, again, program("X-API-Key", "PROTECT_API_KEY", [(18772, "GET", snapshot)])))
+        assert after == ["200"], after
+        print(f"Caps: 1 processor, 512 MiB, {processes} processes. A program was stopped after {reached} MiB, four busy "
+              f"processes got {report['processors']} processors, and the grant still worked")
         gw.release("front", C, again)
         assert wait_owner(again)["reason"] == "released"
         print("Ending a session released only its grants; the agent reacquired and released in a new session")

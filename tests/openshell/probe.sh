@@ -98,6 +98,7 @@ if [[ ${PIRLO_WEB:-} == 1 ]]; then
 | After sign-in | No password, placeholder or provider left in the sandbox before the agent's code ran |
 | View only | The site never got the agent's POST; other hosts and other programs in the sandbox were refused |
 | Use | A second approval let the agent cancel one order; revoking deleted the browser |
+| Caps | One processor and 2 GiB were enough for the signed-in browser |
 | OpenClaw plugin | The real plugin listed the login, asked, waited for the owner and ran the code |
 | Custody | No password in Pirlo's database, controller log, gateway log or any API response |
 EOF
@@ -117,6 +118,7 @@ if [[ ${PIRLO_AGENTS:-} == 1 ]]; then
 | Rules | Automatic issued at once, Ask waited for the owner, Never refused |
 | Enforcement | A downgrade closed the automatic grant and denied a stale request; unpairing closed the rest |
 | Sessions | One session held two grants; ending it released only its own; a new session reacquired |
+| Caps | One processor and 512 MiB per sandbox: a greedy program was stopped and its grant still worked |
 | Phone | Pairing, Automatic with confirmation, Ask with a denial, Never and unpair in the Agents view |
 | Custody | No key in Pirlo's database, controller log, gateway log or any API response |
 EOF
