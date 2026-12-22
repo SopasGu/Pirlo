@@ -81,6 +81,24 @@ if [[ ${PIRLO_MCP_FILM:-} == 1 ]]; then
     python3 -u mcp_film.py "$work"
     exit 0
 fi
+if [[ ${PIRLO_WEB:-} == 1 ]]; then
+    python3 -u web_lab.py "$work"
+    cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+### OpenShell 0.1.12 · Website logins
+
+| Check | Verified result |
+| --- | --- |
+| Sign-in | Form, JSON and two-step pages: the site got the real password, the sandbox held a placeholder |
+| Problems | Wrong password, a code step and a page that posts the password elsewhere each reported, nothing sent elsewhere |
+| Approved grant | A paired agent's JavaScript read the account in a signed-in browser, and its screenshot came back |
+| After sign-in | No password, placeholder or provider left in the sandbox before the agent's code ran |
+| View only | The site never got the agent's POST; other hosts and other programs in the sandbox were refused |
+| Use | A second approval let the agent cancel one order; revoking deleted the browser |
+| OpenClaw plugin | The real plugin listed the login, asked, waited for the owner and ran the code |
+| Custody | No password in Pirlo's database, controller log, gateway log or any API response |
+EOF
+    exit 0
+fi
 if [[ ${PIRLO_AGENTS:-} == 1 ]]; then
     python3 -u grants.py "$work"
     cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'

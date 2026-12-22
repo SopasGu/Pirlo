@@ -1,0 +1,33 @@
+# Website logins. One Vault item per login: a website, a user name and its password.
+#
+# `protocol: web` means Pirlo signs in itself, in a fresh OpenShell sandbox, before the agent gets it:
+# its own program types a placeholder and OpenShell puts the real password into the form on the way out.
+# Pirlo then detaches the password and applies the access policy below, and only then does the agent's
+# code run, in a browser that is already signed in. The agent never has the password, or a placeholder.
+#
+# Routes are per method over the whole site, because a browser needs its pages, scripts and images.
+protocol: web
+service:
+  title: Website logins
+  description: The owner's accounts on websites, used through a browser that is already signed in.
+  profile: pirlo-web-login
+  provider: web
+  credential:
+    variable: PIRLO_WEB_PASSWORD
+    # The same password escaped for JSON, because OpenShell puts it into a JSON body as it is.
+    json_variable: PIRLO_WEB_JSON_PASSWORD
+  sandbox:
+    # Microsoft's Playwright image: Chromium, Node and Playwright, no root.
+    image: mcr.microsoft.com/playwright/mcp@sha256:e2b408bd18452f9fcdbdda0d00c8377c430aaa6525cdc647e06557e4ec240fd3
+    binary: /ms-playwright/chromium-1259/chrome-linux64/chrome
+operations:
+  view:
+    title: View pages
+    description: Open pages and read them while signed in. Requests that send or change something are refused, so forms do not submit. Some sites also need them just to show a page.
+    allow: ["GET /**", "HEAD /**", "OPTIONS /**"]
+    max_seconds: 600
+  use:
+    title: Use the account
+    description: Do anything this account can do on the website, including sending forms, buying, posting, changing settings and deleting.
+    allow: ["GET /**", "HEAD /**", "OPTIONS /**", "POST /**", "PUT /**", "PATCH /**", "DELETE /**"]
+    max_seconds: 600

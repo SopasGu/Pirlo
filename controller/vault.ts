@@ -5,6 +5,7 @@ import { fieldValue, fill, type FieldSpec } from "./service.ts"
 import { Failure, type Grant, type Store, type VaultItem } from "./store.ts"
 import { stepName, type ListRead, type Runtime, type Step } from "./controller.ts"
 import { RELAY_HOST, type Relay } from "./relay.ts"
+import { hostPort, jsonCopy, webLogin, webPassword, type SigninResult, type WebLogin } from "./web.ts"
 
 // What OpenShell reports about a provider. Never a value: OpenShell returns key names only.
 export interface ProviderRecord { id: string, type: string, keys: string[], version: number }
@@ -12,7 +13,7 @@ export interface ProviderRecord { id: string, type: string, keys: string[], vers
 // Grants that may still hold, or be about to hold, the credential.
 const live = ["approved", "provisioning", "active", "closing", "cleanup_unconfirmed"]
 
-type Kind = "add" | "rotate" | "remove" | "test" | "cleanup" | "fields" | "trust" | "choices"
+type Kind = "add" | "rotate" | "remove" | "test" | "cleanup" | "fields" | "trust" | "choices" | "login"
 
 export function privateIPv4(host: string) {
   if (!isIPv4(host)) return false
@@ -128,7 +129,7 @@ export class Vault {
       adapters: this.adapters.map(s => {
         const spec = s.spec.vault!
         return { service: s.id, title: s.title, hosts: spec.hosts, ports: spec.ports, fields: spec.fields, test: spec.test,
-          inputs: s.spec.inputs }
+          inputs: s.spec.inputs, ...(s.spec.web ? { web: true } : {}) }
       }),
       items: this.items().map(item => ({ ...this.public(item), busy: this.busy.get(item.id) ?? null,
         step: this.busy.has(item.id) ? this.steps.get(item.id) ?? null : null, missing: this.missing(item), picked: this.picked.get(item.id) ?? null })),
@@ -146,16 +147,23 @@ export class Vault {
 
   // The destination for new grants on an item. Refused while it changes or OpenShell disagrees.
   // `partial` admits an item whose fields are not all chosen yet: only Pirlo's own pick-list read uses it.
-  binding(id: string, partial = false): Binding {
+  // `checking` is the owner's own check.
+  binding(id: string, partial = false, checking = false): Binding {
     const item = this.get(id)
-    if (item.mismatch || item.pinFailed || ["add", "rotate", "remove", "fields", "trust"].includes(this.busy.get(id) ?? ""))
+    if (item.mismatch || item.pinFailed || ["add", "rotate", "remove", "fields", "trust", "login"].includes(this.busy.get(id) ?? ""))
       throw new Failure(409)
+    // Websites lock an account after a few wrong passwords. Once one is refused, only the owner tries again.
+    if (item.web && !checking && item.test?.result === "password_rejected") throw new Failure(409)
     // The saved destination must still satisfy the adapter this controller runs with.
     try {
       const service = this.adapter(item.service)
       if (item.adapter !== service.spec.profile || item.provider !== providerName(service.id, item.id))
         throw new Error("Adapter changed")
-      this.destination(service, { host: item.host, port: item.port, fields: item.fields }, partial)
+      if (!!item.web !== !!service.spec.web) throw new Error("Adapter changed")
+      if (item.web) {
+        if (digest(webLogin(item.web)) !== digest(item.web) || digest(hostPort(new URL(item.web.start).host)) !== digest({ host: item.host, port: item.port }))
+          throw new Error("Login changed")
+      } else this.destination(service, { host: item.host, port: item.port, fields: item.fields }, partial)
       // A pinned device is reached only through its relay, which checks the pin on every connection.
       if (item.pin && (!this.relay?.inRange(item.relay!) || this.relay.servers.get(item.id)?.target.pin !== item.pin))
         throw new Error("Relay not ready")
@@ -163,7 +171,8 @@ export class Vault {
       throw new Failure(409)
     }
     const to = item.pin ? { host: RELAY_HOST, port: item.relay! } : { host: item.host, port: item.port }
-    return { service: item.service, provider: item.provider, ...to, fields: item.fields, item: item.id, revision: item.revision }
+    return { service: item.service, provider: item.provider, ...to, fields: item.fields, item: item.id, revision: item.revision,
+      ...(item.web ? { web: item.web } : {}) }
   }
 
   private async observed(item: { provider: string }) {
@@ -247,21 +256,37 @@ export class Vault {
 
   private async recorded(service: ServiceDef, item: { provider: string }) {
     const record = await this.observed(item)
-    if (!record || record.type !== service.spec.profile || record.keys.length !== 1
-        || record.keys[0] !== service.spec.variable)
+    const keys = [service.spec.variable, ...(service.spec.web ? [service.spec.web.jsonVariable] : [])].sort()
+    if (!record || record.type !== service.spec.profile || digest([...record.keys].sort()) !== digest(keys))
       throw new Error("Unexpected provider")
     return { openshell: fingerprint(record), providerId: record.id }
   }
 
+  // The secret as the service's rules allow it, and any copies its provider needs.
+  private secret(service: ServiceDef, value: unknown): [string, Record<string, string>?] {
+    const { web } = service.spec
+    if (!web) return [secret(value)]
+    const password = webPassword(value)
+    return [password, { [web.jsonVariable]: jsonCopy(password) }]
+  }
+
+  // Two logins to one account would be two passwords for it.
+  private sameLogin(web: WebLogin, except?: string) {
+    return this.items().some(i => i.id !== except && i.web?.signin === web.signin && i.web.user === web.user)
+  }
+
   async add(data: unknown) {
-    only(data, ["service", "host", "port", "fields", "key", "pin"])
+    only(data, ["service", "host", "port", "fields", "key", "pin", "web"])
     // With one adapter the service may be omitted.
     const service = data.service === undefined && this.adapters.length === 1 ? this.adapters[0]
       : this.adapter(typeof data.service === "string" ? data.service : "")
-    const destination = this.destination(service, data, true)
-    const key = secret(data.key)
+    if (!!data.web !== !!service.spec.web) throw new Failure(400)
+    const web = data.web ? webLogin(data.web) : undefined
+    const destination = web ? { ...hostPort(new URL(web.start).host), fields: {}, web } : this.destination(service, data, true)
+    const [key, copies] = this.secret(service, data.key)
+    if (web && this.sameLogin(web)) throw new Failure(409)
     // One item per destination and field set: a duplicate would be a second key for one console.
-    if (this.items().some(i => i.service === service.id && i.host === destination.host
+    if (!web && this.items().some(i => i.service === service.id && i.host === destination.host
         && i.port === destination.port && digest(i.fields) === digest(destination.fields))) throw new Failure(409)
     const busy = "add:" + service.id
     this.claim(busy, "add")
@@ -278,7 +303,7 @@ export class Vault {
       let created = false
       try {
         await this.openRelay(pending)
-        await this.runtime.storeCredential!(provider, key, false, service.spec.profile, service.spec.variable)
+        await this.runtime.storeCredential!(provider, key, false, service.spec.profile, service.spec.variable, copies)
         created = true
         const item = { ...pending, ...await this.recorded(service, pending), mismatch: undefined, updated: this.now() }
         this.store.vault(id, item, this.now(), "added", "ok")
@@ -304,9 +329,9 @@ export class Vault {
 
   async rotate(id: string, data: unknown) {
     only(data, ["key"])
-    const key = secret(data.key)
     const item = this.get(id)
     const service = this.adapter(item.service)
+    const [key, copies] = this.secret(service, data.key)
     this.claim(id, "rotate", item)
     try {
       this.invalidate(item)
@@ -317,7 +342,7 @@ export class Vault {
         throw new Failure(409)
       }
       try {
-        await this.runtime.storeCredential!(item.provider, key, true, service.spec.profile, service.spec.variable)
+        await this.runtime.storeCredential!(item.provider, key, true, service.spec.profile, service.spec.variable, copies)
         const after = await this.recorded(service, item)
         if (after.providerId !== item.providerId) throw new Error("Provider replaced")
         const next = { ...item, ...after, revision: randomUUID(), updated: this.now(), mismatch: undefined, test: undefined }
@@ -382,6 +407,33 @@ export class Vault {
     } finally {
       this.busy.delete(id)
     }
+  }
+
+  // The owner changes a website login: its name, addresses, user name, or the websites it may use. All but
+  // the password. Like new fields, it starts a new revision, so requests made before it cannot pass.
+  async setLogin(id: string, data: unknown) {
+    only(data, ["web"])
+    const item = this.get(id)
+    if (!item.web) throw new Failure(400)
+    const web = webLogin(data.web)
+    if (this.sameLogin(web, id)) throw new Failure(409)
+    this.claim(id, "login", item)
+    try {
+      this.invalidate(item)
+      const next = { ...item, ...hostPort(new URL(web.start).host), web, revision: randomUUID(), updated: this.now(), test: undefined }
+      this.store.vault(id, next, this.now(), "login_changed", "ok")
+      this.changed(id)
+      return this.public(next)
+    } finally {
+      this.busy.delete(id)
+    }
+  }
+
+  // A grant's own sign-in says as much about the login as a check does. A success is noted only when it is news.
+  signedIn(id: string, revision: string, outcome: SigninResult) {
+    const item = this.items().find(i => i.id === id)
+    if (!item?.web || item.revision !== revision || (outcome.result === "ok" && item.test?.result === "ok")) return
+    this.store.vault(id, { ...item, test: { at: this.now(), ...outcome } }, this.now(), "tested", outcome.result)
   }
 
   // The owner checked the device's current certificate and trusts it. Open grants close.
@@ -456,6 +508,7 @@ export class Vault {
   openDrop(data: unknown) {
     only(data, ["service", "host", "port", "fields", "pin"])
     const service = this.adapter(typeof data.service === "string" ? data.service : "")
+    if (service.spec.web) throw new Failure(400)
     const { host, port } = this.destination(service, data, true)
     if (data.pin !== undefined && (!this.relay || service.spec.vault!.hosts !== "private-ip")) throw new Failure(400)
     this.draft = { service: service.id, host, port, ...(data.pin !== undefined ? { pin: pinValue(data.pin) } : {}),
@@ -513,11 +566,12 @@ export class Vault {
   // Record a step for the owner to watch, in OpenShell's and the service's own names.
   private stepper(id: string, lists: ListRead[], request?: string) {
     const service = this.adapter(this.get(id).service)
-    const order = ["start", "attach", "policy", "wait", "request", ...lists.map(l => `list:${l.key}`), "remove"]
+    const web = !!service.spec.web
+    const order = ["start", "attach", "policy", "wait", web ? "signin" : "request", ...lists.map(l => `list:${l.key}`), "remove"]
     const list = (title = "device") => `Reading the ${service.title} ${title.toLowerCase()} list`
     return (step: Step) => {
       const text = step === "request" ? request ?? `Testing the key with ${service.title}`
-        : step.startsWith("list:") ? list(service.spec.inputs[step.slice(5)]?.title) : stepName(step)
+        : step.startsWith("list:") ? list(service.spec.inputs[step.slice(5)]?.title) : stepName(step, web)
       this.steps.set(id, { text, n: order.indexOf(step) + 1, of: order.length })
     }
   }
@@ -531,8 +585,17 @@ export class Vault {
   }
 
   // The key check, then every list. One sandbox when the runtime offers it, otherwise one per read.
-  private async checkAndList(id: string, pending: string[]) {
-    const binding = this.binding(id)
+  private async checkAndList(id: string, pending: string[]): Promise<{ result: string, refused?: string[], host?: string }> {
+    const binding = this.binding(id, false, true)
+    if (binding.web) {
+      const outcome = await this.runtime.signin!(binding, pending[0], this.stepper(id, []))
+      pending.pop()
+      return outcome
+    }
+    return { result: await this.readLists(id, binding, pending) }
+  }
+
+  private async readLists(id: string, binding: Binding, pending: string[]) {
     const lists = this.listReads(id)
     const step = this.stepper(id, lists)
     if (this.runtime.check) {
@@ -567,10 +630,11 @@ export class Vault {
     const pending = [name]
     this.job = (async () => {
       let result = "setup_failed"
+      let found: { refused?: string[], host?: string } = {}
       try {
         try {
           await this.check(undefined, id)
-          result = await this.checkAndList(id, pending)
+          ;({ result, ...found } = await this.checkAndList(id, pending))
         } catch (error) {
           const message = error instanceof Error ? error.message : ""
           result = ["Credential changed", "Credential unavailable"].includes(message) ? "changed_outside_pirlo"
@@ -578,7 +642,7 @@ export class Vault {
         }
         const current = this.items().find(i => i.id === id)
         if (current)
-          this.store.vault(id, { ...current, test: { at: this.now(), result } }, this.now(), "tested", result)
+          this.store.vault(id, { ...current, test: { at: this.now(), result, ...found } }, this.now(), "tested", result)
       } catch {
         // A failed history write must not crash the controller. The busy state still clears below.
       } finally {

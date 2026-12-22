@@ -1,0 +1,12 @@
+id: pirlo-web-login
+display_name: "Pirlo: website password"
+description: One website password, for the sign-in Pirlo does itself. Destinations are bound in the sandbox policy.
+category: other
+credentials:
+  # The same password twice: as it is, for forms, and escaped for use inside a JSON string.
+  - name: password
+    env_vars: [PIRLO_WEB_PASSWORD]
+    required: true
+  - name: json_password
+    env_vars: [PIRLO_WEB_JSON_PASSWORD]
+    required: true

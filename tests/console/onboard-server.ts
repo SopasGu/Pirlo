@@ -9,6 +9,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Binding } from "../../controller/catalog.ts"
 import type { ListRead, Runtime, Step } from "../../controller/controller.ts"
+import type { Grant } from "../../controller/store.ts"
+import type { SigninResult } from "../../controller/web.ts"
 
 const work = mkdtempSync(join(tmpdir(), "pirlo-onboard-"))
 process.on("exit", () => rmSync(work, { recursive: true, force: true }))
@@ -38,8 +40,8 @@ class Stand implements Runtime {
   keys = new Map<string, { key: string, version: number }>()
   async inventory() { return new Map<string, string>() }
   // Paced like a real setup, so the phone can show each OpenShell step.
-  async provision(_g: unknown, _check: () => void, step: (step: Step) => void = () => {}) {
-    for (const s of ["start", "attach", "policy", "wait"] as const) { step(s); await pause(700) }
+  async provision(g: Grant, _check: () => void, step: (step: Step) => void = () => {}) {
+    for (const s of ["start", "attach", "policy", "wait", ...(g.scope.web ? ["signin", "detach"] as const : [])] as const) { step(s); await pause(g.scope.web ? 1700 : 700) }
     return "stand-in"
   }
   async verify() {}
@@ -47,6 +49,8 @@ class Stand implements Runtime {
   async remove() {}
   async credential(provider: string) {
     const p = this.keys.get(provider)
+    if (provider.startsWith("web-")) return p && { id: "id-" + provider, type: "pirlo-web-login",
+      keys: ["PIRLO_WEB_PASSWORD", "PIRLO_WEB_JSON_PASSWORD"], version: p.version }
     const variable = provider.startsWith("network") ? "NETWORK_API_KEY" : "PROTECT_API_KEY"
     return p && { id: "id-" + provider, type: provider.startsWith("network") ? "pirlo-network" : "pirlo-protect",
       keys: [variable], version: p.version }
@@ -74,6 +78,16 @@ class Stand implements Runtime {
     step("remove")
     await pause(300)
     return { result, lists: found }
+  }
+  // A website whose sign-in page posts the password to another address, and whose pages use two more.
+  // As in reality, each problem only shows once the one before it is solved.
+  async signin(binding: Binding, _name: string, step: (step: Step) => void = () => {}): Promise<SigninResult> {
+    for (const s of ["start", "attach", "policy", "wait", "signin", "remove"] as const) { step(s); await pause(s === "attach" || s === "signin" ? 1700 : 400) }
+    const web = binding.web!
+    const refused = ["static.example.test", "ads.example.test"].filter(h => !web.hosts.includes(h))
+    if (!this.works(binding)) return { result: "password_rejected", refused }
+    if (!web.passwordHosts.includes("id.example.test")) return { result: "password_elsewhere", refused, host: "id.example.test" }
+    return { result: "ok", refused }
   }
   async choices(binding: Binding, _name: string, route: { path: string }) {
     await pause(1500)

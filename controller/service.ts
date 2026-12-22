@@ -16,8 +16,9 @@ export interface FieldSpec { title: string, format: FieldFormat, min: number, ma
 // the device's own list is accepted. `optional`: routes that use it are left out when it is not given.
 export interface InputSpec extends FieldSpec { optional?: boolean }
 export interface VaultSpec {
-  // "private-ip": the owner enters one RFC 1918 IPv4 address. Otherwise an exact list of host names.
-  hosts: "private-ip" | string[], ports: number[], fields: Record<string, FieldSpec>, test: Route, expect: number,
+  // "private-ip": the owner enters one RFC 1918 IPv4 address. "website": a login names its own websites
+  // (see web.ts). Otherwise an exact list of host names.
+  hosts: "private-ip" | "website" | string[], ports: number[], fields: Record<string, FieldSpec>, test: Route, expect: number,
 }
 export interface Service {
   title: string, profile: string, provider: string, variable: string, header: string,
@@ -27,6 +28,9 @@ export interface Service {
   // A fixed destination (a lab-managed key), or none when the owner adds the key in the Vault.
   endpoint?: { host: string, port: number }, vault?: VaultSpec, image: string, binary: string,
   inputs: Record<string, InputSpec>, operations: Record<string, OperationSpec>,
+  // Website logins: Pirlo signs in and the agent gets a browser. `jsonVariable` holds the password
+  // escaped for JSON.
+  web?: { jsonVariable: string },
 }
 
 // Errors name the field, never the value: a rejected value may be a secret.
@@ -37,6 +41,8 @@ class Invalid extends Error {
 }
 
 const name = /^[a-z][a-z0-9_-]{0,62}$/
+// A website grant spends up to a minute signing in, and browser work is slower than an API call.
+const WEB_SECONDS = 600
 const prefixes = /^(sk-|sk_live_|rk_live_|ghp_|gho_|ghu_|ghs_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|eyJ)/
 const segment = /^[A-Za-z0-9._~-]+$/
 
@@ -177,6 +183,7 @@ export function loadService(source: string): Service {
   } catch {
     throw new Invalid("file", "is not valid YAML")
   }
+  if ((data as Record<string, unknown> | null)?.protocol === "web") return loadWeb(data)
   const root = object(data, "root", ["service", "operations"], ["params", "vault", "inputs", "protocol"])
   const s = object(root.service, "service", ["title", "description", "profile", "provider", "credential", "sandbox"], ["endpoint"])
   const credential = object(s.credential, "service.credential", ["variable", "header"])
@@ -206,9 +213,7 @@ export function loadService(source: string): Service {
     if (inputs[key].choices && !vault) throw new Invalid("inputs." + key + ".choices", "needs a vault section")
   }
   const placeholders = [...fieldNames, ...Object.keys(inputs)]
-  const image = sandbox.image
-  if (typeof image !== "string" || !/^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/.test(image))
-    throw new Invalid("service.sandbox.image", "must be pinned by sha256 digest")
+  const image = pinnedImage(sandbox.image)
   const rawOperations = object(root.operations, "operations", [], Object.keys(root.operations ?? {}))
   const ids = Object.keys(rawOperations)
   if (ids.length < 1 || ids.length > 32) throw new Invalid("operations", "must define 1 to 32 operations")
@@ -238,11 +243,59 @@ export function loadService(source: string): Service {
     description: text(s.description, "service.description", /^[^\p{C}]{10,200}$/u),
     profile: text(s.profile, "service.profile", name),
     provider: text(s.provider, "service.provider", name),
-    variable: text(credential.variable, "service.credential.variable", /^[A-Z][A-Z0-9_]{0,63}$/),
+    variable: text(credential.variable, "service.credential.variable", variable),
     header: text(credential.header, "service.credential.header", /^[A-Za-z0-9-]{1,64}$/),
     ...(s.endpoint === undefined ? { vault } : { endpoint: fixedEndpoint(s.endpoint) }),
     image, binary: text(sandbox.binary, "service.sandbox.binary", /^(\/[A-Za-z0-9._-]+)+$/),
     inputs: checkUsed(inputs, operations), operations,
+  }
+}
+
+function pinnedImage(image: unknown) {
+  if (typeof image !== "string" || !/^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/.test(image))
+    throw new Invalid("service.sandbox.image", "must be pinned by sha256 digest")
+  return image
+}
+
+const variable = /^[A-Z][A-Z0-9_]{0,63}$/
+
+// `protocol: web`: website logins. Each login names its own websites, so the file has no destination,
+// and a route is one method over the whole site: a browser cannot be held to a list of exact paths.
+function loadWeb(data: unknown): Service {
+  const root = object(data, "root", ["protocol", "service", "operations"])
+  const s = object(root.service, "service", ["title", "description", "profile", "provider", "credential", "sandbox"])
+  const credential = object(s.credential, "service.credential", ["variable", "json_variable"])
+  const sandbox = object(s.sandbox, "service.sandbox", ["image", "binary"])
+  if (s.profile !== "pirlo-web-login" || credential.variable === credential.json_variable)
+    throw new Invalid("protocol", "requires the website login profile")
+  const raw = object(root.operations, "operations", [], Object.keys(root.operations ?? {}))
+  const ids = Object.keys(raw)
+  if (ids.length < 1 || ids.length > 8) throw new Invalid("operations", "must define 1 to 8 operations")
+  const operations: Record<string, OperationSpec> = Object.create(null)
+  for (const id of ids) {
+    const field = "operations." + id
+    text(id, field, /^[a-z][a-z0-9_]{0,31}$/)
+    const op = object(raw[id], field, ["title", "description", "allow", "max_seconds"])
+    if (!Array.isArray(op.allow) || op.allow.length < 1 || new Set(op.allow).size !== op.allow.length)
+      throw new Invalid(field + ".allow", "must list each method once")
+    const routes = op.allow.map((r, i) => {
+      const method = /^(GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE) \/\*\*$/.exec(String(r))?.[1]
+      if (!method) throw new Invalid(`${field}.allow[${i}]`, "must be METHOD /**")
+      return { method, path: "/**" }
+    })
+    operations[id] = { title: text(op.title, field + ".title", /^[^\p{C}]{1,60}$/u),
+      description: text(op.description, field + ".description", /^[^\p{C}]{1,300}$/u), routes, inputs: [],
+      maxSeconds: integer(op.max_seconds, field + ".max_seconds", 1, WEB_SECONDS) }
+  }
+  return {
+    title: text(s.title, "service.title", /^[^\p{C}]{1,60}$/u),
+    description: text(s.description, "service.description", /^[^\p{C}]{10,200}$/u),
+    profile: text(s.profile, "service.profile", name), provider: text(s.provider, "service.provider", name),
+    variable: text(credential.variable, "service.credential.variable", variable), header: "",
+    web: { jsonVariable: text(credential.json_variable, "service.credential.json_variable", variable) },
+    vault: { hosts: "website", ports: [], fields: {}, test: { method: "GET", path: "/" }, expect: 200 },
+    image: pinnedImage(sandbox.image), binary: text(sandbox.binary, "service.sandbox.binary", /^(\/[A-Za-z0-9._-]+)+$/),
+    inputs: Object.create(null), operations,
   }
 }
 

@@ -4,6 +4,8 @@ import { Failure } from "./store.ts"
 
 // Most routes carry a few short fields.
 export const BODY_LIMIT = 4096
+// A website login: two addresses and a list of host names.
+export const LOGIN_BODY_LIMIT = 16384
 // The execute route carries up to CODE_LIMIT UTF-16 code units of code. JSON.stringify
 // writes each one as at most 6 bytes (a control character or lone surrogate becomes
 // \uXXXX; non-ASCII text is at most 3 bytes per unit), plus {"code":""}.

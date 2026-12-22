@@ -11,9 +11,13 @@ import type { ListRead, Runtime, Step } from "./controller.ts"
 import type { Grant } from "./store.ts"
 import type { Choices, Route } from "./service.ts"
 import { clip, runFiles } from "./files.ts"
+import { RUN_SECONDS, SigninFailed, signinPolicy, signinResult } from "./web.ts"
 
 const execute = promisify(execFile)
 const runner = readFileSync(new URL("./runner.py", import.meta.url), "utf8")
+// Website logins run in a browser image: Node drives Chromium, and only Chromium may reach the network.
+const browser = readFileSync(new URL("./browser.mjs", import.meta.url), "utf8")
+const node = ["/usr/local/bin/node", "--input-type=module", "-e"]
 
 // The CLI gets only what it needs to find its gateway: OpenShell resolves its config, state and
 // gateway registry from these (openshell-core and openshell-bootstrap paths.rs, 0.1.12).
@@ -33,10 +37,10 @@ async function cli(...args: string[]) {
   return run(args)
 }
 
-async function run(args: string[], extra: Record<string, string> = {}) {
+async function run(args: string[], extra: Record<string, string> = {}, timeout = 60_000) {
   try {
     const { stdout } = await execute("openshell", args, {
-      env: { ...openshellEnv(), ...extra }, timeout: 60_000, killSignal: "SIGKILL",
+      env: { ...openshellEnv(), ...extra }, timeout, killSignal: "SIGKILL",
     })
     return stdout
   } catch {
@@ -73,11 +77,13 @@ async function apply(name: string, content: Policy) {
 }
 
 // What one sandbox runs with: its interpreter and the variable that holds its provider's placeholder.
-type Box = Pick<Scope, "binary" | "variable">
+type Box = Pick<Scope, "binary" | "variable" | "web">
 
 async function hasReference(name: string, box: Box) {
-  const answer = await cli("sandbox", "exec", "-n", name, "--no-login-shell", "--", box.binary, "-c",
-    `import os; print('present' if os.environ.get('${box.variable}') else 'absent')`)
+  const look = box.web
+    ? [...node, `console.log(process.env.${box.variable} || process.env.${box.web.jsonVariable} ? "present" : "absent")`]
+    : [box.binary, "-c", `import os; print('present' if os.environ.get('${box.variable}') else 'absent')`]
+  const answer = await cli("sandbox", "exec", "-n", name, "--no-login-shell", "--", ...look)
   if (!["present", "absent"].includes(answer.trim())) throw new Error("Unknown reference state")
   return answer.trim() === "present"
 }
@@ -91,8 +97,10 @@ export function providerRule(provider: string) {
 export function matchesPolicy(expected: Policy, applied: unknown) {
   const [provider] = Object.keys(expected.network_policies)
   const layer = providerRule(provider)
-  return isDeepStrictEqual(applied, { version: 1, network_policies: {
-    [layer]: { name: layer },
+  // OpenShell adds the layer while the provider is attached. A policy that binds nothing has no provider.
+  const attached = expected.network_policies[provider].endpoints.some(e => e.credential_binding)
+  return isDeepStrictEqual(applied, { ...expected, network_policies: {
+    ...(attached ? { [layer]: { name: layer } } : {}),
     [provider]: { ...expected.network_policies[provider], name: provider },
   } })
 }
@@ -101,10 +109,13 @@ const marker = "PIRLO-RESULT "
 
 // Run the worker's code without treating its exit status as an OpenShell failure.
 async function exec(name: string, box: Box, code: string) {
-  const args = ["sandbox", "exec", "-n", name, "--no-login-shell", "--", box.binary, "-I", "-c", runner, code, box.variable]
+  const { web } = box
+  const args = ["sandbox", "exec", "-n", name, "--no-login-shell", "--", ...(web
+    ? [...node, browser, "--", "run", JSON.stringify({ start: web.start, hosts: web.hosts, seconds: RUN_SECONDS }), code]
+    : [box.binary, "-I", "-c", runner, code, box.variable])]
   const stdout = await new Promise<string>(resolve => execFile("openshell", args, {
     // Room for the files a run returns: up to 3 MB, base64-encoded, plus the text.
-    env: openshellEnv(), timeout: 45_000, killSignal: "SIGKILL", maxBuffer: 8 << 20,
+    env: openshellEnv(), timeout: web ? (RUN_SECONDS + 35) * 1000 : 45_000, killSignal: "SIGKILL", maxBuffer: 8 << 20,
   }, (_error, out) => resolve(String(out ?? ""))))
   // The worker can write to stdout directly. Even the exit status saved in activity is self-reported.
   const line = stdout.split("\n").reverse().find(line => line.trimStart().startsWith(marker))
@@ -203,14 +214,47 @@ export class OpenShell implements Runtime {
       version: Number(found.resource_version ?? 0) }
   }
 
-  async storeCredential(provider: string, key: string, update: boolean, profile: string, variable: string) {
-    const args = update ? ["provider", "update", provider, "--credential", variable]
-      : ["provider", "create", "--name", provider, "--type", profile, "--credential", variable]
-    await run(args, { [variable]: key })
+  // `copies`: more variables of the same provider, such as a password escaped for JSON.
+  async storeCredential(provider: string, key: string, update: boolean, profile: string, variable: string,
+                        copies: Record<string, string> = {}) {
+    const values = { [variable]: key, ...copies }
+    const args = update ? ["provider", "update", provider] : ["provider", "create", "--name", provider, "--type", profile]
+    await run([...args, ...Object.keys(values).flatMap(name => ["--credential", name])], values)
   }
 
   async deleteCredential(provider: string) {
     await cli("provider", "delete", provider)
+  }
+
+  // Pirlo's own sign-in program, in a sandbox where the password is bound and no agent code has run.
+  private async signInto(name: string, scope: Pick<Scope, "variable" | "web">) {
+    const web = scope.web!
+    const settings = { signin: web.signin, start: web.start, user: web.user, hosts: web.hosts, passwordHosts: web.passwordHosts,
+      variable: scope.variable, escaped: web.jsonVariable }
+    const stdout = await new Promise<string>(resolve => execFile("openshell", ["sandbox", "exec", "-n", name, "--no-login-shell",
+      "--", ...node, browser, "--", "signin", JSON.stringify(settings)], { env: openshellEnv(), timeout: 110_000,
+      killSignal: "SIGKILL", maxBuffer: 1 << 20 }, (_error, out) => resolve(String(out ?? ""))))
+    return signinResult(stdout, web)
+  }
+
+  // The owner's check of a website login: one sign-in in a throwaway sandbox. Nothing of it is kept.
+  async signin(binding: Binding, name: string, step: (step: Step) => void = () => {}) {
+    const spec = serviceById(binding.service).spec
+    const policy = signinPolicy(binding.provider, spec.binary, binding.web!)
+    const scope = { policy, web: { ...binding.web!, policy, jsonVariable: spec.web!.jsonVariable }, provider: binding.provider,
+      image: spec.image, binary: spec.binary, variable: spec.variable, profile: spec.profile } as Scope
+    try {
+      await this.bound(name, scope, policy, () => {}, step)
+      step("signin")
+      return await this.signInto(name, scope)
+    } finally {
+      step("remove")
+      try {
+        await this.remove(name, scope)
+      } catch {
+        throw new CleanupUnconfirmed("Test sandbox removal unconfirmed")
+      }
+    }
   }
 
   // Fixed reads with the item's key in a throwaway sandbox, allowed exactly these routes.
@@ -307,13 +351,30 @@ export class OpenShell implements Runtime {
   }
 
   async provision(grant: Grant, check: () => void, step: (step: Step) => void = () => {}) {
-    const name = grant.sandbox
-    const box = grant.scope
+    const { sandbox: name, scope } = grant
+    if (!scope.web) return this.bound(name, scope, scope.policy, check, step)
+    // A website login: Pirlo signs in while the password is bound, then takes the password away. The
+    // agent's code can only run once this returns and the grant is verified without it.
+    const id = await this.bound(name, scope, scope.web.policy, check, step)
+    check()
+    step("signin")
+    const outcome = await this.signInto(name, scope)
+    if (outcome.result !== "ok") throw new SigninFailed(outcome)
+    check()
+    step("detach")
+    await apply(name, scope.policy)
+    await cli("sandbox", "provider", "detach", name, scope.provider, "--wait", "--timeout", "30")
+    if (await hasReference(name, scope)) throw new Error("Password reference still present")
+    return id
+  }
+
+  // A sandbox with its provider attached and bound under `policy`.
+  private async bound(name: string, box: Scope, policy: Policy, check: () => void, step: (step: Step) => void) {
     step("start")
-    // Only a trusted idle process runs before the grant is verified.
-    await withPolicy(unbound(grant.scope.policy), path =>
-      cli("sandbox", "create", "--name", name, "--from", box.image, "--policy", path,
-        "--no-auto-providers", "--detach", "--", "sleep", "600"))
+    // Only a trusted idle process runs before the grant is verified. The browser image is large, so its
+    // first download can take minutes.
+    await withPolicy(unbound(policy), path => run(["sandbox", "create", "--name", name, "--from", box.image, "--policy", path,
+      "--no-auto-providers", "--detach", "--", "sleep", box.web ? "1200" : "600"], {}, box.web ? 600_000 : 60_000))
     check()
     const id = (await this.inventory()).get(name)
     if (!id || await hasReference(name, box)) throw new Error("Unexpected baseline")
@@ -323,7 +384,7 @@ export class OpenShell implements Runtime {
     if (await hasReference(name, box)) throw new Error("Reference available before binding")
     check()
     step("policy")
-    await apply(name, grant.scope.policy)
+    await apply(name, policy)
     step("wait")
     for (let attempt = 0; attempt < 30; attempt++) {
       check()
@@ -337,8 +398,10 @@ export class OpenShell implements Runtime {
     const name = grant.sandbox
     const providers = await json("sandbox", "provider", "list", name)
     const scope = grant.scope
-    const expected = [{ name: scope.provider, type: scope.profile, credential_keys: [scope.variable], config_keys: [] }]
-    if (providers.next_page_token || !isDeepStrictEqual(providers.providers, expected) || !await hasReference(name, scope))
+    // A signed-in browser must have no provider and no placeholder left.
+    const expected = scope.web ? []
+      : [{ name: scope.provider, type: scope.profile, credential_keys: [scope.variable], config_keys: [] }]
+    if (providers.next_page_token || !isDeepStrictEqual(providers.providers, expected) || await hasReference(name, scope) !== !scope.web)
       throw new Error("Unexpected provider")
     const applied = await json("policy", "get", name, "--full")
     const box = (await sandboxes()).find(box => box.name === name)
@@ -356,9 +419,13 @@ export class OpenShell implements Runtime {
     if (scope) {
       step("unbind")
       try {
-        await apply(name, unbound(scope.policy))
-        await cli("sandbox", "provider", "detach", name, scope.provider, "--wait", "--timeout", "30")
-        if (await hasReference(name, scope)) throw new Error("Reference still present")
+        // A signed-in browser had its password detached before the agent got it.
+        const detached = scope.web && isDeepStrictEqual((await json("sandbox", "provider", "list", name)).providers, [])
+        if (!detached) {
+          await apply(name, unbound(scope.web?.policy ?? scope.policy))
+          await cli("sandbox", "provider", "detach", name, scope.provider, "--wait", "--timeout", "30")
+          if (await hasReference(name, scope)) throw new Error("Reference still present")
+        }
       } catch {
         // Partial provisioning and drift can make detach impossible.
         // Require destruction of the entire disposable sandbox in all cases.

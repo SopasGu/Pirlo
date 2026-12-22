@@ -15,16 +15,16 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 export const descriptions = {
   pirlo_run: "The usual way to use Pirlo for a one-off task: request one operation, wait while the owner decides, run your "
-    + "Python 3.12 code (or MCP arguments) in the grant's OpenShell sandbox, then close the grant. Returns the output, "
+    + "Python 3.12 code (or MCP arguments, or JavaScript for a website login) in the grant's OpenShell sandbox, then close the grant. Returns the output, "
     + "or what to tell the user if it did not run. Read routes, inputs and options from pirlo_list_access first. "
     + "To return a file, such as an image or a report, save it in the folder named by the PIRLO_OUT environment variable: up to 5 files, 3 MB in all. They come back as paths in your workspace that you can send to the user.",
   pirlo_list_access: "List what you can request through Pirlo: each operation with its mode (ask: the owner approves each "
     + "time; auto: starts at once; first: never asked before, the owner decides), its longest duration, how your code "
-    + "reaches the API, and any inputs: values you supply, such as which camera or device, with the options to pick from.",
+    + "reaches the API or website, and any inputs: values you supply, such as which camera or device, with the options to pick from.",
   pirlo_request_access: "Request one operation and wait while the owner decides. For longer work that needs several "
     + "runs; for a one-off task use pirlo_run. Returns the grant's state: active, denied or timed_out.",
   pirlo_access_status: "Check one of your grants again, waiting up to 90 seconds for a pending decision.",
-  pirlo_execute: "For MCP pass only grantId and arguments using exactly the listed keys and values. Otherwise run your own Python 3.12 code in the grant's OpenShell sandbox while it is active. Read the base URL, "
+  pirlo_execute: "For MCP pass only grantId and arguments using exactly the listed keys and values. For an operation with a browser, run JavaScript with a signed-in Playwright `page`. Otherwise run your own Python 3.12 code in the grant's OpenShell sandbox while it is active. Read the base URL, "
     + "routes, header and environment variable from pirlo_list_access. The variable holds a placeholder; OpenShell inserts "
     + "the real key only on the routes listed, and other routes return 403. Print what you need: up to 4,000 characters "
     + "of output come back. " + "To return a file, such as an image or a report, save it in the folder named by the PIRLO_OUT environment variable: up to 5 files, 3 MB in all. They come back as paths in your workspace that you can send to the user.",
@@ -37,6 +37,7 @@ const values = { type: "object", additionalProperties: { anyOf: [{ type: "string
     + "A route that uses an input opens only for the values you name here. To try several, give a list of up to 20; "
     + "if neither the user nor the options tell you the value, give \"*\" for any. The owner always approves a list "
     + "or \"*\" themselves." }
+const CODE = "Python 3.12 source, or JavaScript when the operation lists a browser, up to 8,192 characters (an emoji counts as two)."
 export const parameters = {
   pirlo_list_access: { properties: {}, required: [] },
   pirlo_run: {
@@ -47,7 +48,7 @@ export const parameters = {
       seconds: { type: "integer", description: "How long you need it, up to the listed maximum" },
       values,
       arguments: { type: "object", description: "MCP arguments from the operation. Never include code." },
-      code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters. Print what you need." },
+      code: { type: "string", description: CODE + " Print what you need." },
     },
     required: ["purpose"],
   },
@@ -66,12 +67,17 @@ export const parameters = {
     properties: {
       grantId,
       arguments: { type: "object", description: "MCP arguments from the approved operation. Never include code." },
-      code: { type: "string", description: "Python 3.12 source to run in the sandbox, up to 8,192 characters (an emoji counts as two)" },
+      code: { type: "string", description: CODE },
     },
     required: ["grantId"],
   },
   pirlo_release_access: { properties: { grantId }, required: ["grantId"] },
 }
+const BROWSER = "JavaScript. `page` is a Playwright page, signed in and open on `start`; `context` and `require` are there too. "
+  + "Use await, print with console.log or return a value, and save files under process.env.PIRLO_OUT. One run takes up to 60 "
+  + "seconds. Only `hosts` load."
+// Longer than Pirlo lets any run take, a website's browser included.
+const RUN_TIMEOUT = 130_000
 const pending = ["requested", "approved", "provisioning"]
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 
@@ -81,7 +87,7 @@ const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 // Standing guidance OpenClaw puts in the system prompt whenever Pirlo's tools are callable. It needs no
 // access to the conversation, so it works for every owner; the per-turn note below adds this agent's
 // services when the owner also grants conversation access.
-export const GUIDANCE = "Pirlo holds the owner's keys for some of their own services, such as home devices and accounts. "
+export const GUIDANCE = "Pirlo holds the owner's keys for some of their own services, such as home devices, accounts and website logins. "
   + "It is the only way you can reach those services. When the user asks about one of the owner's own devices, "
   + "accounts or services, check Pirlo first, before local files, notes, memory or the network: call "
   + "pirlo_list_access. Do not look for keys, log in, or call those services directly. For a one-off task, call "
@@ -95,6 +101,9 @@ export const GUIDANCE = "Pirlo holds the owner's keys for some of their own serv
   + "- Save files to the folder in the PIRLO_OUT environment variable; they come back as paths you can send.\n"
   + "- Name every input the routes use in values. A grant opens only the values it names: to try several, give a "
   + "list; to find a value nobody knows, give \"*\". Never loop over values the grant did not name.\n"
+  + "- An operation with a `browser` is a website the owner has an account on. Pirlo signs in for you: write "
+  + "JavaScript, not Python, and use `page`, a Playwright page that is already signed in. Never ask the user for the "
+  + "password, and never fill in a sign-in form.\n"
   + "- Before you run, read the pirlo skill if it is available."
 
 export const NOTHING = "Pirlo is paired with this gateway, but the owner has not allowed you anything through it. If the "
@@ -126,6 +135,7 @@ export function brief(cells) {
 
 // What to tell the user when Pirlo did not give access, by HTTP status or grant state. Each says what
 // happened and what to do next, so the agent does not go looking for the cause on its own machine.
+const SIGNIN = "Pirlo could not sign in to the website, so nothing ran. "
 export const NEXT = {
   400: "Pirlo refused this request as written. Use IDs and option ids from pirlo_list_access; a list holds up to 20 "
     + "values, and \"*\" means any value. Fix it and request again.",
@@ -141,6 +151,13 @@ export const NEXT = {
   requested: "The owner has not answered yet. Tell the user it is waiting for them in Pirlo; check again with pirlo_access_status.",
   approved: "Approved and still starting. Check again with pirlo_access_status.",
   provisioning: "Approved and still starting. Check again with pirlo_access_status.",
+  // Why Pirlo could not sign in to a website after the owner approved. The agent cannot fix any of these.
+  signin_password_rejected: SIGNIN + "It refused the saved user name or password. Tell the user to update the password in Pirlo "
+    + "under Vault. Do not request it again before that, and do not ask them to send you the password.",
+  signin_needs_code: SIGNIN + "It asked for a code or another check, which Pirlo cannot answer. Tell the user; do not retry.",
+  signin_unreachable: SIGNIN + "It did not answer. Tell the user; you may request once more later.",
+  signin_upstream_error: SIGNIN + "It answered with an error. Tell the user; you may request once more later.",
+  signin: SIGNIN + "Tell the user to open this login in Pirlo under Vault and tap Check, which says what to fix. Do not retry before that.",
   unreachable: "Pirlo did not answer. Tell the user Pirlo is unreachable from this gateway; there is nothing to fix here.",
 }
 
@@ -348,7 +365,7 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
           let grant
           try {
             grant = await call("grants", { ...as, callId, data: { resource: cell.resource, operation: cell.operation,
-              purpose: input.purpose, seconds: Math.min(input.seconds ?? 120, cell.seconds), ...(input.values ? { values: input.values } : {}) } })
+              purpose: input.purpose, seconds: Math.min(input.seconds ?? (cell.browser ? 300 : 120), cell.seconds), ...(input.values ? { values: input.values } : {}) } })
           } catch (error) {
             if (error.status === 422) return { details: { error: error.reason ?? "A value is not on the device's list.",
               next: "Use an option id from pirlo_list_access. If the one the user means is missing, tell them to tap Check on that key in Pirlo to refresh the list." } }
@@ -357,11 +374,12 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
             throw error
           }
           await notify(ctx, grant, cell)
-          // The owner has two minutes to decide; activation can take another minute.
-          return { grant: await settle(grant, 190), cell }
+          // The owner has two minutes to decide; activation can take another minute, or two with a website sign-in.
+          return { grant: await settle(grant, cell.browser ? 270 : 190), cell }
         }
         const outcome = grant => ({ grantId: grant.id, state: grant.state, deadline: grant.deadline,
-          ...(grant.state === "active" ? {} : { next: NEXT[grant.state] ?? NEXT.closed }) })
+          ...(grant.state === "active" ? {} : { ...(grant.reason?.startsWith("signin_") ? { reason: grant.reason } : {}),
+            next: grant.reason?.startsWith("signin_") ? NEXT[grant.reason] ?? NEXT.signin : NEXT[grant.state] ?? NEXT.closed }) })
         // Routes that use an input this request did not name stay closed. Say so with the grant, so the agent asks
         // again with the value instead of guessing why its call was refused.
         const unopened = cell => {
@@ -380,7 +398,10 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
             details = { access: cells.map(c => ({ resource: c.resource, service: c.service, ...(c.about ? { about: c.about } : {}),
               operation: c.operation, title: c.title, description: c.description, mode: c.mode, maxSeconds: c.seconds,
               ...(c.expires ? { automaticUntil: new Date(c.expires).toISOString() } : {}),
-              ...(c.mcp ? { mcp: c.mcp } : {}), baseUrl: c.baseUrl, header: c.header, credentialVariable: c.credentialVariable, routes: c.routes,
+              ...(c.mcp ? { mcp: c.mcp } : {}), baseUrl: c.baseUrl,
+              // A website login has nothing to authenticate with: the browser is signed in already.
+              ...(c.browser ? { browser: { ...c.browser, code: BROWSER } } : { header: c.header, credentialVariable: c.credentialVariable }),
+              routes: c.routes,
               ...(c.inputs ? { inputs: c.inputs } : {}) })) }
             if (!cells.length) details.next = NOTHING
           } else if (toolName === "pirlo_request_access" || toolName === "pirlo_run") {
@@ -392,7 +413,7 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
             else {
               // One-off: run once, then always close the grant, whatever the run did.
               try {
-                const ran = await call("grants/" + got.grant.id + "/execute", { ...as, timeout: 90_000,
+                const ran = await call("grants/" + got.grant.id + "/execute", { ...as, timeout: RUN_TIMEOUT,
                   data: "arguments" in input ? { arguments: input.arguments } : { code: input.code } })
                 details = { grantId: got.grant.id, ...ranResult(ran, ctx.workspaceDir, got.grant.id), state: "done", ...unopened(got.cell) }
               } finally {
@@ -400,7 +421,7 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
               }
             }
           } else if (toolName === "pirlo_execute") {
-            details = ranResult(await call("grants/" + input.grantId + "/execute", { ...as, data: "arguments" in input ? { arguments: input.arguments } : { code: input.code }, timeout: 90_000 }),
+            details = ranResult(await call("grants/" + input.grantId + "/execute", { ...as, data: "arguments" in input ? { arguments: input.arguments } : { code: input.code }, timeout: RUN_TIMEOUT }),
               ctx.workspaceDir, input.grantId)
           } else {
             const grant = toolName === "pirlo_release_access"

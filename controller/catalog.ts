@@ -2,6 +2,7 @@ import { mcpRules, type ToolRule } from "./mcp.ts"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { isIPv4 } from "node:net"
+import { accessPolicy, signinPolicy, type WebLogin } from "./web.ts"
 import { ANY, fieldValue, fill, LIST_MAX, loadService, requestRoutes, ROUTES_MAX, usableRoutes, type RequestValue, type Route, type Service } from "./service.ts"
 
 // A request Pirlo will not take as written, with a reason the agent can act on.
@@ -14,10 +15,12 @@ export type Operation = string
 // records that item's revision.
 export interface Binding {
   service: string, provider: string, host: string, port: number, fields: Record<string, string>,
-  item?: string, revision?: string
+  item?: string, revision?: string,
+  // Website logins only: the login this item is, without its password.
+  web?: WebLogin
 }
 
-export type Policy = { version: 1, network_policies: Record<string, {
+export type Policy = { version: 1, filesystem_policy?: Record<string, unknown>, network_policies: Record<string, {
   endpoints: Array<Record<string, unknown>>, binaries: Array<{ path: string }> }> }
 
 // A fixed service is one resource, named after it. A Vault item is a resource named by its id.
@@ -46,6 +49,9 @@ export class ServiceDef {
   get description() { return this.spec.description }
 
   get inputs() { return this.spec.inputs }
+
+  // The time a new rule gives one use. Signing in to a website takes part of it.
+  get usual() { return this.spec.web ? 300 : 120 }
 
   // Routes as the agent sees them before asking: setup fields filled, per-request inputs still {named}.
   routes(operation: Operation, binding: Binding): Route[] {
@@ -108,6 +114,7 @@ export class ServiceDef {
 
   // What a worker's code needs to reach the service. The key itself never leaves OpenShell.
   info(binding?: Binding) {
+    if (binding?.web) return { title: binding.web.title, url: new URL(binding.web.start).origin, header: null, reference: null }
     return { title: this.spec.title, url: binding ? `https://${binding.host}:${binding.port}` : null,
       header: this.spec.header, reference: this.spec.variable }
   }
@@ -140,6 +147,7 @@ export class ServiceDef {
   }
 
   policy(operation: Operation, binding: Binding, bound = true, values: Record<string, RequestValue> = {}) {
+    if (binding.web) return accessPolicy(binding.provider, this.spec.binary, binding.web, this.operations[operation].routes)
     return this.endpointPolicy(this.granted(operation, binding, values), binding, bound, this.operations[operation].mcp?.tool)
   }
 
@@ -150,12 +158,17 @@ export class ServiceDef {
       // Present only when the request supplied values, so grants without inputs keep their shape.
       ...(Object.keys(values).length ? { values } : {}),
       ...(op.mcp ? { mcp: { rule: op.mcp, host: binding.host, port: binding.port, path: op.routes[0].path } } : {}),
-      operation, serviceId: this.id, service: this.spec.title, title: op.title, description: op.description,
+      // A website login: Pirlo signs in under the first policy, then the agent works under `policy` below.
+      ...(binding.web ? { web: { ...binding.web, policy: signinPolicy(binding.provider, this.spec.binary, binding.web),
+        jsonVariable: this.spec.web!.jsonVariable } } : {}),
+      operation, serviceId: this.id, service: binding.web?.title ?? this.spec.title, title: op.title, description: op.description,
       resource: binding.item ?? fixedResource(this.id),
       image: this.spec.image, binary: this.spec.binary, policy: this.policy(operation, binding, true, values),
       profile: this.spec.profile, header: this.spec.header, variable: this.spec.variable, provider: binding.provider,
       ...(binding.item ? { credential: { item: binding.item, revision: binding.revision! } } : {}),
-      output: op.mcp ? "Pirlo calls the approved MCP tool. Only text results return to the agent." : "The agent's own Python code runs in this sandbox. It sees a placeholder, not the key. "
+      output: binding.web ? "Pirlo signs in, removes the password from the sandbox, and then runs the agent's own JavaScript in "
+        + "the signed-in browser. Up to 4,000 characters of output and up to 5 files (3 MB in all) return to the agent."
+        : op.mcp ? "Pirlo calls the approved MCP tool. Only text results return to the agent." : "The agent's own Python code runs in this sandbox. It sees a placeholder, not the key. "
         + "Up to 4,000 characters of output and up to 5 files (3 MB in all) that the code saves return to the agent.",
       expiry: "Controller timer. Access may continue during an outage.",
     }
@@ -166,8 +179,8 @@ export type Scope = ReturnType<ServiceDef["scope"]>
 
 export function unbound(p: Policy): Policy {
   const [[name, rules]] = Object.entries(p.network_policies)
-  return { version: 1, network_policies: { [name]: {
-    ...rules, endpoints: rules.endpoints.map(({ credential_binding: _, ...endpoint }) => endpoint) } } }
+  return { ...p, network_policies: { [name]: { ...rules, endpoints: rules.endpoints.map(
+    ({ credential_binding: _, request_body_credential_rewrite: __, ...endpoint }) => endpoint) } } }
 }
 
 // PIRLO_SERVICES lists service files separated by commas. PIRLO_SERVICE names one. Read once at startup.

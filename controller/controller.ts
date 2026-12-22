@@ -7,9 +7,12 @@ import { Agents, type Agent } from "./agents.ts"
 import type { Relay } from "./relay.ts"
 import { ANY, LIST_MAX, type Choices, type RequestValue, type Route } from "./service.ts"
 import { fileSummary, type RunFile } from "./files.ts"
+import { SigninFailed, type SigninResult } from "./web.ts"
 
 // Worker code limit in UTF-16 code units (JavaScript string length), matching the plugin.
 export const CODE_LIMIT = 8192
+// The shortest website grant worth starting: Pirlo signs in within the granted time.
+const WEB_MINIMUM = 120
 
 export interface Execution { exit: number | null, output: string, truncated: boolean, files?: RunFile[] }
 
@@ -22,9 +25,12 @@ export interface Runtime {
   remove(name: string, scope?: Scope, step?: (step: Step) => void): Promise<void>
   // Vault services only. The key passes through to OpenShell and is never returned.
   credential?(provider: string): Promise<ProviderRecord | undefined>
-  storeCredential?(provider: string, key: string, update: boolean, profile: string, variable: string): Promise<void>
+  storeCredential?(provider: string, key: string, update: boolean, profile: string, variable: string,
+    copies?: Record<string, string>): Promise<void>
   deleteCredential?(provider: string): Promise<void>
   probe?(binding: Binding, name: string, step?: (step: Step) => void): Promise<string>
+  // Website logins only: sign in once in a throwaway sandbox and say how it went.
+  signin?(binding: Binding, name: string, step?: (step: Step) => void): Promise<SigninResult>
   // One read of a pick list: an outcome like probe's, and [value, name] pairs when it worked.
   choices?(binding: Binding, name: string, route: Route, pick: Choices, step?: (step: Step) => void): Promise<{ result: string, options?: unknown }>
   // The key check and then every list in one sandbox. Without it, each read gets a sandbox of its own.
@@ -34,14 +40,16 @@ export interface Runtime {
 // What a sandbox is doing, for the owner to watch. Checks add their requests; grants add the key
 // check before and the policy verification after; removal has its own two.
 export type Step = "confirm" | "start" | "attach" | "policy" | "wait" | "verify" | "request" | "remove" | "unbind" | "delete"
-  | `list:${string}`
+  | "signin" | "detach" | `list:${string}`
 const stepNames: Record<string, string> = {
   confirm: "Confirming the key in OpenShell", start: "Starting an OpenShell sandbox",
   attach: "Attaching the key as an OpenShell provider", policy: "Applying the OpenShell policy",
   wait: "Waiting for OpenShell to bind the key", verify: "Verifying the OpenShell policy",
   remove: "Removing the OpenShell sandbox", unbind: "Detaching the key from the sandbox", delete: "Deleting the OpenShell sandbox",
+  signin: "Signing in to the website in the sandbox's browser", detach: "Detaching the password with OpenShell",
 }
-export const stepName = (step: Step) => stepNames[step] ?? ""
+// A website login's secret is a password, and the owner should read it that way.
+export const stepName = (step: Step, web = false) => web ? (stepNames[step] ?? "").replace("the key", "the password") : stepNames[step] ?? ""
 export interface StepView { text: string, n: number, of: number }
 export interface ListRead { key: string, route: Route, pick: Choices }
 
@@ -130,8 +138,8 @@ export class Controller {
       label: s.fixed!.host, operations: s.operations }))
     // An item whose fields are still to be picked cannot be granted, so it has no rules yet.
     const items = (this.vault?.items() ?? []).filter(i => !this.vault!.missing(i).length).map(i => ({
-      resource: i.id, service: i.service, title: serviceById(i.service).title,
-      label: [i.host, ...Object.entries(i.fields).map(([k, v]) => i.names?.[k] ?? v)].join(" · "),
+      resource: i.id, service: i.service, title: i.web?.title ?? serviceById(i.service).title,
+      label: i.web ? [i.web.start.split("/")[2], i.web.user].join(" · ") : [i.host, ...Object.entries(i.fields).map(([k, v]) => i.names?.[k] ?? v)].join(" · "),
       operations: serviceById(i.service).operations }))
     return [...fixed, ...items]
   }
@@ -154,11 +162,11 @@ export class Controller {
     const resource = this.resources().find(r => r.resource === data.resource)
     if (!resource) throw new Failure(404)
     const reads = Object.entries(resource.operations).filter(([, op]) => !op.mcp
-      && op.routes.every(r => r.method === "GET" || r.method === "HEAD"))
+      && op.routes.every(r => ["GET", "HEAD", "OPTIONS"].includes(r.method)))
     if (!reads.length) throw new Failure(400)
     return reads.filter(([id]) => !this.agents!.rule(String(data.agent), resource.resource, id)).map(([id, op]) =>
       this.agents!.setRule({ agent: data.agent, resource: resource.resource, operation: id, mode: "ask",
-        seconds: Math.min(120, op.maxSeconds), revision: "" }, op.maxSeconds))
+        seconds: Math.min(serviceById(resource.service).usual, op.maxSeconds), revision: "" }, op.maxSeconds))
   }
 
   // The destination every new or approved grant on a resource must match.
@@ -254,6 +262,8 @@ export class Controller {
     // a list of values or any value always asks: an Automatic rule covers one value at a time.
     const mode = first ? "first" as const : rule?.mode === "auto" && rule.expires! > this.now() + 5000
       && !ServiceDef.broad(values) ? "auto" as const : "ask" as const
+    if (binding.web && typeof data.seconds === "number" && data.seconds < Math.min(WEB_MINIMUM, limit))
+      throw new Failure(400, `Signing in takes up to a minute of the time you ask for: request at least ${Math.min(WEB_MINIMUM, limit)} seconds.`)
     const request = { client, asserted, requestedSeconds: seconds(data.seconds, limit),
       scope: service.scope(operation, binding, values), ...(agent ? { policy: { agent: agent.id, mode } } : {}),
       ...(Object.keys(names).length ? { names } : {}) }
@@ -344,7 +354,7 @@ export class Controller {
     const remember = data.remember
     if (remember !== undefined && (!first || remember !== (data.decision === "approve" ? "ask" : "never"))) throw new Failure(400)
     const keep = (mode: "ask" | "never") => this.agents!.remember(g.policy!.agent, g.scope.resource, g.scope.operation, mode,
-      Math.min(Math.max(g.requestedSeconds, 120), serviceById(g.scope.serviceId).operations[g.scope.operation].maxSeconds))
+      Math.min(Math.max(g.requestedSeconds, serviceById(g.scope.serviceId).usual), serviceById(g.scope.serviceId).operations[g.scope.operation].maxSeconds))
     if (data.decision === "deny" && data.seconds === undefined) {
       const denied = this.store.save({ ...g, state: "denied" }, this.now(), "owner")
       if (remember === "never") keep("never")
@@ -390,7 +400,8 @@ export class Controller {
   }
 
   private stepper(id: string, order: Step[]) {
-    return (step: Step) => this.steps.set(id, { text: stepName(step), n: order.indexOf(step) + 1, of: order.length })
+    const web = !!this.store.get(id).scope.web
+    return (step: Step) => this.steps.set(id, { text: stepName(step, web), n: order.indexOf(step) + 1, of: order.length })
   }
 
   private async run(id: string) {
@@ -413,7 +424,12 @@ export class Controller {
           throw new Error("Policy changed")
         }
       }
-      const step = this.stepper(id, ["confirm", "start", "attach", "policy", "wait", "verify"])
+      const step = this.stepper(id, ["confirm", "start", "attach", "policy", "wait",
+        ...(grant.scope.web ? ["signin", "detach"] as const : []), "verify"])
+      const signedIn = (outcome: SigninResult) => {
+        const { item, revision } = grant.scope.credential!
+        this.vault?.signedIn(item, revision, outcome)
+      }
       try {
         step("confirm")
         if (!await this.unchanged(grant)) {
@@ -422,6 +438,7 @@ export class Controller {
         }
         check()
         const runtimeId = await this.runtime.provision(grant, check, step)
+        if (grant.scope.web) signedIn({ result: "ok", refused: [] })
         check()
         const assigned = { ...grant, runtimeId }
         step("verify")
@@ -430,7 +447,9 @@ export class Controller {
         this.store.save({ ...assigned, state: "active" }, this.now(), "controller")
       } catch (error) {
         if (error instanceof Error && error.name === "RuntimeFailure") console.error(error.message)
-        if (this.status(id).state === "provisioning") this.close(id, "activation_failed")
+        if (error instanceof SigninFailed) signedIn(error.outcome)
+        if (this.status(id).state === "provisioning")
+          this.close(id, error instanceof SigninFailed ? "signin_" + error.outcome.result : "activation_failed")
       }
     }
     const g = this.store.get(id)

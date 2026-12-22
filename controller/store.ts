@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite"
 import type { Scope } from "./catalog.ts"
+import type { WebLogin } from "./web.ts"
 
 export type State = "requested" | "denied" | "timed_out" | "approved" | "provisioning"
   | "active" | "closing" | "cleanup_unconfirmed" | "closed"
@@ -27,7 +28,9 @@ export interface Grant {
 export interface VaultItem {
   // `service` is the adapter's service id; `adapter` its OpenShell profile; `provider` this item's own provider.
   id: string, service: string, adapter: string, provider: string, host: string, port: number, fields: Record<string, string>,
-  revision: string, created: number, updated: number, test?: { at: number, result: string },
+  revision: string, created: number, updated: number,
+  // `refused` and `host`: for a website login, websites its pages asked for that are not part of it.
+  test?: { at: number, result: string, refused?: string[], host?: string },
   // Digest of OpenShell's provider id, type, key names and resource version when Pirlo last wrote it.
   openshell: string,
   // OpenShell's id for the provider Pirlo created. A provider with another id is never adopted.
@@ -40,6 +43,8 @@ export interface VaultItem {
   pin?: string, relay?: number, pinFailed?: number,
   // Display names the device gave for chosen field values. Never used to reach the device.
   names?: Record<string, string>,
+  // A website login, all but its password. `host` and `port` above are the website the agent starts on.
+  web?: WebLogin,
   // The device's own lists for per-request inputs, read with the item's key on each check.
   lists?: Record<string, { at: number, options: { id: string, label: string }[] }>,
 }

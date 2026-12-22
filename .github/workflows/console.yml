@@ -25,6 +25,8 @@ jobs:
           echo "NODE_PATH=$RUNNER_TEMP/ui/node_modules" >> "$GITHUB_ENV"
       - name: Add UniFi keys from the phone and the desktop key page
         run: node tests/console/onboard.cjs
+      - name: Add, check, approve and edit a website login from the phone
+        run: node tests/console/login.cjs
       - name: Build and test the standalone sample
         run: |
           node tests/console/build.mjs

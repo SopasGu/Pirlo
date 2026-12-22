@@ -39,7 +39,8 @@ async function pirlo({ access = [cell], states = [], ran, refuse = [] } = {}) {
       return res.end(JSON.stringify({ error: next.status, ...(next.reason ? { reason: next.reason } : {}) }))
     }
     const state = req.method === "POST" && req.url === "/v1/grants" ? "requested" : states.shift() ?? "active"
-    res.end(JSON.stringify({ id: GRANT, state, deadline: 5, requestedSeconds: 120 }))
+    // A state may come with the reason Pirlo closed the grant.
+    res.end(JSON.stringify({ id: GRANT, ...(typeof state === "string" ? { state } : state), deadline: 5, requestedSeconds: 120 }))
   })
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
   server.keepAliveTimeout = 0
@@ -334,4 +335,34 @@ test("a run's files are saved in the agent's workspace, and cut-off text and a b
   const listed = saveFiles([{ name: "a.txt", type: "text/plain", size: 1, data: "YQ==" }], undefined, GRANT)
   assert.deepEqual(listed.files, [{ name: "a.txt", type: "text/plain", size: 1 }])
   assert.throws(() => saveFiles([{ name: "../x", type: "text/plain", size: 1, data: "YQ==" }], workspace, GRANT), /Invalid file name/)
+})
+
+test("a website login: the agent learns it writes JavaScript in a signed-in browser, and why a sign-in failed", async () => {
+  const site = { resource: "00000000-0000-4000-8000-0000000000bb", service: "Example Shop", operation: "view", title: "View pages",
+    description: "Open pages", about: "The owner's account on shop.example.test, used through a signed-in browser.", mode: "ask", seconds: 600,
+    baseUrl: "https://shop.example.test/orders", header: null, credentialVariable: null,
+    browser: { start: "https://shop.example.test/orders", hosts: ["shop.example.test"] }, routes: [{ method: "GET", path: "/**" }] }
+  const fake = await pirlo({ access: [site], states: ["active", "closed",
+    { state: "closing", reason: "signin_password_rejected" }, { state: "closed", reason: "signin_elsewhere" }],
+  ran: [{ exit: 0, output: "Order 1042", truncated: false }] })
+  try {
+    const h = host(fake)
+    await h.start()
+    const [listed] = (await h.tool("pirlo_list_access").execute("list", {})).details.access
+    assert.deepEqual([listed.browser.start, listed.browser.hosts, "header" in listed, "credentialVariable" in listed],
+      [site.browser.start, site.browser.hosts, false, false])
+    assert.match(listed.browser.code, /JavaScript[\s\S]*signed in/)
+    const run = id => h.tool("pirlo_run").execute(id, { purpose: "Find my last order", code: "return await page.title()" })
+    assert.equal((await run("one")).details.output, "Order 1042")
+    // Signing in takes part of the grant, so the usual request is longer than for an API.
+    assert.equal(fake.calls.find(c => c.url === "/v1/grants").body.seconds, 300)
+    const refused = (await run("two")).details
+    assert.deepEqual([refused.state, refused.reason, "output" in refused], ["closing", "signin_password_rejected", false])
+    assert.match(refused.next, /update the password in Pirlo[\s\S]*do not ask them to send you the password/)
+    const other = (await run("three")).details
+    assert.match(other.next, /could not sign in[\s\S]*tap Check/)
+    assert.equal(fake.calls.filter(c => c.url.endsWith("/execute")).length, 1, "nothing runs after a failed sign-in")
+    assert.match(h.guidance[0], /Never ask the user for the password/)
+    assert.match(brief([site]), /Example Shop: The owner's account on shop\.example\.test/)
+  } finally { await fake.close() }
 })

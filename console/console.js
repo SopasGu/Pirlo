@@ -65,7 +65,11 @@ async function api(path, payload) {
       "Content-Type": "application/json" },
     body: payload && JSON.stringify(payload), signal: AbortSignal.timeout(8000),
   })
-  if (!response.ok) throw new Error(String(response.status))
+  if (!response.ok) {
+    // Pirlo may say what to correct, in fixed words that never repeat what was entered.
+    const { reason } = await response.json().catch(() => ({}))
+    throw Object.assign(new Error(String(response.status)), typeof reason === "string" ? { reason } : {})
+  }
   return response.json()
 }
 
@@ -212,12 +216,38 @@ function mcpView(s, endpoint) {
   return { tool: rule.tool, args: args.map(([k, v]) => [k, v.map(String)]) }
 }
 
+// A website login opens whole websites, per method, in two phases: Pirlo signs in while the password is
+// bound, then the agent works without it. Shown only when both saved policies say exactly that.
+function webView(s, provider, rules) {
+  const w = s.web, during = Object.entries(w.policy.network_policies)
+  if (during.length !== 1 || during[0][0] !== provider || w.title !== s.service) return
+  const list = v => Array.isArray(v) && v.length && v.every(x => typeof x === "string" && x) && new Set(v).size === v.length
+  if (!list(w.hosts) || !list(w.passwordHosts) || !w.passwordHosts.every(h => w.hosts.includes(h))) return
+  if (![w.start, w.signin].every(u => u.startsWith("https://") && w.hosts.includes(new URL(u).host)) || typeof w.user !== "string" || !w.user) return
+  const at = e => e.host + (e.port === 443 ? "" : ":" + e.port)
+  const same = endpoints => endpoints.length === w.hosts.length && endpoints.every((e, i) => at(e) === w.hosts[i]
+    && e.protocol === "rest" && e.enforcement === "enforce" && Array.isArray(e.rules) && e.rules.length
+    && e.rules.every(r => Object.keys(r).join() === "allow" && Object.keys(r.allow).sort().join() === "method,path" && r.allow.path === "/**"
+      && typeof r.allow.method === "string"))
+  const allowed = rules.endpoints, signing = during[0][1].endpoints
+  if (!same(allowed) || !same(signing)) return
+  // The password goes only where the login says, and the agent's own policy has none.
+  if (JSON.stringify(allowed).includes("credential") || !signing.every(e => w.passwordHosts.includes(at(e))
+    ? e.credential_binding?.provider === provider : !e.credential_binding && !e.request_body_credential_rewrite)) return
+  const routes = allowed[0].rules.map(r => r.allow)
+  if (!allowed.every(e => JSON.stringify(e.rules) === JSON.stringify(allowed[0].rules))) return
+  if (![s.service, s.title, s.description, s.output].every(v => typeof v === "string" && v)) return
+  const [host, port = "443"] = new URL(w.start).host.split(":")
+  return { provider, host, port: Number(port), routes, web: w, writes: routes.some(r => !["GET", "HEAD", "OPTIONS"].includes(r.method)) }
+}
+
 function scopeView(g) {
   try {
     const s = g.scope
     const policies = Object.entries(s.policy.network_policies)
     if (policies.length !== 1) return
     const [provider, rules] = policies[0]
+    if (s.web) return webView(s, provider, rules)
     if (!Array.isArray(rules.endpoints) || rules.endpoints.length !== 1) return
     const [endpoint] = rules.endpoints
     const mcp = endpoint.protocol === "mcp" || s.mcp ? mcpView(s, endpoint) : undefined
@@ -240,6 +270,12 @@ const mcpLine = view => mcpValues(view).map(([k, v, broad]) =>
   `<span class="value${broad ? " broad" : ""}">${escapeText(k)}: <strong>${escapeText(v)}</strong></span>`).join("")
 const mcpNote = view => mcpValues(view).some(([, , broad]) => broad)
   ? `<p class="broad-note">The agent may use any listed value on each call during this grant.</p>` : ""
+// A website grant: which site, as whom, and what the browser may do there.
+const webLine = view => view?.web ? [["Website", new URL(view.web.start).host], ["Signed in as", view.web.user]]
+  .map(([k, v]) => `<span class="value">${k}: <strong>${escapeText(v)}</strong></span>`).join("") : ""
+const webNote = view => !view?.web ? "" : view.writes
+  ? `<p class="broad-note">The agent can do anything this account can do on the site: send, buy, change and delete.</p>`
+  : `<p class="note">The agent can open any page of the account. Sending forms is blocked.</p>`
 const scopeTitle = g => scopeView(g) ? g.scope.title : "Scope unavailable"
 // What the agent named in its request, as the device names it: "Camera: Driveway".
 const inputTitle = (g, k) => data.vault?.adapters.find(a => a.service === g.scope.serviceId)?.inputs?.[k]?.title ?? k
@@ -270,6 +306,9 @@ function scopeInfo(g, view) {
     <dt>Service</dt><dd>${escapeText(g.scope.service)}</dd>
     ${requestValues(g).map(([t, v]) => `<dt>${escapeText(t)}</dt><dd>${escapeText(v)}</dd>`).join("")}
     ${mcpValues(view).map(([k, v]) => `<dt>${escapeText(k)}</dt><dd>${escapeText(v)}</dd>`).join("")}
+    ${view.web ? `<dt>Websites</dt><dd>${view.web.hosts.map(escapeText).join("<br>")}</dd>
+    <dt>Password</dt><dd>OpenShell sends it only to ${escapeText(view.web.passwordHosts.join(", "))}, while Pirlo signs in. The agent never has it.</dd>
+    <dt>Afterwards</dt><dd>Pirlo deletes the browser and its session. If the agent copied the session, the website may accept it until it ends there.</dd>` : ""}
     <dt>Purpose</dt><dd>${escapeText(g.asserted.purpose)}</dd>
     <dt>How it runs</dt><dd>${escapeText(output)}</dd>
     <dt>Requested</dt><dd>${duration(g.requestedSeconds)}</dd>
@@ -302,6 +341,7 @@ function requestCard(g) {
     ${view ? `<p class="operation"><strong>${escapeText(g.scope.title)}</strong> · ${escapeText(g.scope.service)}</p>
     ${requestValues(g).length ? `<p class="values">${valuesLine(g)}</p>${broadNote(g)}` : ""}
     ${view.mcp && view.mcp.args.length ? `<p class="values">${mcpLine(view)}</p>${mcpNote(view)}` : ""}
+    ${view.web ? `<p class="values">${webLine(view)}</p>${webNote(view)}` : ""}
     <div class="terms">
       <span class="duration">${icon("clock")}<span>${duration(g.requestedSeconds)}</span></span>
       ${scopeInfo(g, view)}
@@ -343,10 +383,27 @@ const outcomes = {
   openshell_error: "OpenShell refused", pending: "In progress", cleanup_needed: "Key may still be in OpenShell",
   foreign_provider: "Replaced outside Pirlo", certificate_changed: "Certificate changed",
   service_changed: "Service updated",
+  password_rejected: "Password refused", needs_code: "Asks for a code", no_form: "No sign-in form found",
+  unsupported_form: "Form not supported", password_elsewhere: "Password goes elsewhere", elsewhere: "Opens another website",
+  not_signed_in: "Still asks to sign in",
+}
+// What a website check found, and what the owner can do about it.
+const signinText = {
+  password_rejected: "The website refused the user name or password. Pirlo stops here, so the account doesn't get locked.",
+  needs_code: "The website asks for a code or another check after the password. Pirlo can't sign in to accounts that need one.",
+  no_form: "Pirlo found no user name and password form. Edit the login and give the address of the sign-in page.",
+  unsupported_form: "The website sends the password in a way OpenShell can't fill in. This website can't be used.",
+  elsewhere: "The website opened a different address. Edit the login and add that address if it belongs to the website.",
+  not_signed_in: "The password was accepted, but the start page still asks to sign in. Edit the login and check both addresses.",
+  tls: "OpenShell can't verify the website's certificate.",
+  unreachable: "OpenShell can't reach the website. Check the address. Websites on your own network don't work yet.",
+  upstream_error: "The website answered with an error. Try again later.",
+  setup_failed: "The check didn't finish. If this was the first one, OpenShell may still be downloading the browser. Try again.",
 }
 const actions = { adding: "Adding", added: "Added", rotated: "New key", removed: "Removed", tested: "Checked",
-  blocked: "Blocked", add_failed: "Add failed", fields_set: "Picked", trusted: "Certificate trusted", lists_read: "Lists read" }
-const adapterOf = service => data.vault.adapters.find(a => a.service === service)
+  blocked: "Blocked", add_failed: "Add failed", fields_set: "Picked", trusted: "Certificate trusted", lists_read: "Lists read",
+  login_changed: "Login changed" }
+const adapterOf = service => data.vault?.adapters.find(a => a.service === service)
 const grouped = hex => hex.slice(0, 16).toUpperCase().match(/.{4}/g).join(" ")
 
 // A check sandbox's current step, in words, while it runs.
@@ -367,47 +424,94 @@ function itemState(item) {
 }
 
 function itemLabel(item) {
+  if (item.web) return new URL(item.web.start).host + " · " + item.web.user
   const named = Object.keys(item.fields).filter(k => item.names?.[k]).map(k => item.names[k])
   return [...(named.length ? named : Object.values(item.fields)), item.host].join(" · ")
 }
 
+// Websites the last check saw the pages ask for, beyond the login's own.
+const wanted = item => item.test?.refused ?? []
+
 function vaultItem(v, item) {
   const a = adapterOf(item.service)
   const [tone, state] = itemState(item)
+  const secret = item.web ? "password" : "key"
   const fix = item.pinFailed ? `<button class="primary" data-action="vault-check" data-item="${item.id}">Check certificate</button>`
-    : item.missing.length && !item.mismatch ? `<button class="primary" data-action="vault-finish" data-item="${item.id}">Finish</button>` : ""
+    : item.missing.length && !item.mismatch ? `<button class="primary" data-action="vault-finish" data-item="${item.id}">Finish</button>`
+    : item.web && item.test?.host && !item.busy ? `<button class="primary" data-action="login-review" data-item="${item.id}">Review</button>` : ""
+  const problem = item.web && item.test && item.test.result !== "ok" && !item.busy && !item.mismatch ? signinText[item.test.result] : ""
   return `<article class="panel item" id="vault-${item.id}"${item.busy && item.busy !== "cleanup" ? ' aria-busy="true"' : ""}>
-    <div class="line"><span><strong>${escapeText(a?.title ?? item.service)}</strong><small>${escapeText(itemLabel(item))}</small></span>
+    <div class="line"><span><strong>${escapeText(item.web?.title ?? a?.title ?? item.service)}</strong><small>${escapeText(itemLabel(item))}</small></span>
     <span class="state ${tone}">${escapeText(state)}</span></div>
-    ${item.mismatch ? `<p class="warn">OpenShell changed. Replace the key or remove it.</p>` : ""}
+    ${item.mismatch ? `<p class="warn">OpenShell changed. Replace the ${secret} or remove it.</p>` : ""}
+    ${problem ? `<p>${problem}</p>` : ""}
+    ${item.web && !item.busy && item.test.result === "ok" && wanted(item).length ? `<button type="button" class="link" data-action="login-review" data-item="${item.id}">Its pages also use ${count(wanted(item).length, "other website")}</button>` : ""}
     ${item.busy === "cleanup" ? `<p class="warn">Removing a check sandbox…</p>` : ""}
     ${["test", "choices"].includes(item.busy) ? progress(item, "Checking…") : ""}
     <div class="actions">${fix}<button class="secondary" data-action="vault-test" data-item="${item.id}">Check</button>
-    <button class="secondary" data-action="vault-rotate" data-item="${item.id}">New key</button>
+    ${item.web ? `<button class="secondary" data-action="login-edit" data-item="${item.id}">Edit</button>` : ""}
+    <button class="secondary" data-action="vault-rotate" data-item="${item.id}">New ${secret}</button>
     <button class="danger" data-action="vault-remove" data-item="${item.id}">Remove</button></div></article>`
 }
 
+// Website logins come with Pirlo, so the owner can add one without visiting the catalog first.
+const loginsOpen = () => !!data.catalog && !data.catalog.locked
+  && data.catalog.natives.some(n => n.entry === "web" && ["available", "registered", "configured"].includes(n.state))
+const loginButton = () => loginsOpen() ? `<button class="secondary wide" data-action="login-add">${icon("plus")} Add a website login</button>` : ""
+const keyAdapters = () => (data.vault?.adapters ?? []).filter(a => !a.web)
+
 function vault() {
-  if (!data.vault) return `${catalogLink()}<article class="panel"><h2>${escapeText(data.service)}</h2><p>Key held by OpenShell.</p></article>`
+  if (wiz && !data.vault) return wizard({ adapters: [], items: [] })
+  if (!data.vault) return `${loginButton()}${catalogLink()}<article class="panel"><h2>${escapeText(data.service)}</h2><p>Key held by OpenShell.</p></article>`
   const v = data.vault
   if (wiz) return wizard(v)
   const events = v.events.slice(-8).reverse().map(e => `<p class="line"><span><strong>${actions[e.action] ?? escapeText(e.action)}</strong>
     <small>${stamp(e.at)}${e.result !== "ok" ? " · " + escapeText(outcomes[e.result] ?? e.result) : ""}</small></span></p>`).join("")
   return `${v.items.map(item => vaultItem(v, item)).join("")}
-    <button class="primary" data-action="vault-add">${icon("plus")} Add a key</button>
+    ${keyAdapters().length ? `<button class="primary" data-action="vault-add">${icon("plus")} Add a key</button>` : ""}
+    ${loginButton()}
     ${catalogLink()}
     ${events ? `<details class="panel" id="vault-history"><summary>History ${icon("chevron")}</summary>${events}</details>` : ""}`
 }
 
 // The add flow. Each step is one decision; Pirlo looks up everything it can.
 function startWizard(item) {
-  const v = data.vault
+  const adapters = keyAdapters()
   wiz = item ? { step: "pick", service: item.service, host: item.host, port: item.port, item: item.id, values: {} }
-    : { step: v.adapters.length > 1 ? "service" : "device", service: v.adapters[0].service, values: {} }
+    : { step: adapters.length > 1 ? "service" : "device", service: adapters[0].service, values: {} }
   if (wiz.step === "device") findDevices()
   advance()
   render()
 }
+
+// A website login: one form, then the check. `item` edits a saved one.
+function startLogin(item) {
+  wiz = { step: "login", service: "web", values: {}, ...(item ? { item: item.id } : {}),
+    form: item ? { ...item.web, hosts: item.web.hosts.join("\n") } : { start: "", signin: "", user: "", title: "", hosts: "" } }
+  location.hash = "vault"
+  render()
+}
+
+// The check's result, with what it found.
+function reviewLogin(item) {
+  wiz = { step: "test", service: item.service, item: item.id, values: {}, tested: item.revision }
+  render()
+}
+
+// A saved login with a few websites added: the same revision rules as any other change to it.
+function allowWebsites(hosts, passwordHosts) {
+  const w = wiz
+  const item = data.vault.items.find(i => i.id === w.item)
+  if (!item) return
+  const web = { ...item.web, hosts: [...new Set([...item.web.hosts, ...hosts])], ...(passwordHosts ? { passwordHosts } : {}) }
+  w.stale = item.revision
+  return vaultCall("vault/" + item.id + "/login", { web }, "", vaultErrors, () => {
+    advance()
+    render()
+  })
+}
+
+const webAddress = text => !text || /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : "https://" + text
 
 async function findDevices() {
   const a = adapterOf(wiz.service)
@@ -505,6 +609,8 @@ function advance() {
     w.step = "test"
   }
   if (w.stale === item.revision) return
+  // A website that works can still miss parts of its pages: show which before moving on.
+  if (item.web && item.test?.result === "ok" && !item.busy && wanted(item).length && !w.seen) return
   if (item.test?.result === "ok" && !item.busy) {
     // Without paired agents there is no one to allow: the key is ready.
     if (data.agents) w.step = "agents"
@@ -522,7 +628,7 @@ function advance() {
 
 function wizard(v) {
   const w = wiz
-  const a = adapterOf(w.service)
+  const a = adapterOf(w.service) ?? { title: "Website login", fields: {}, ports: [] }
   const item = v.items.find(i => i.id === w.item)
   const head = (title, sub) => `<span class="eyebrow">${escapeText(a.title)}</span><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ""}`
   const cancel = `<button type="button" class="secondary" data-action="wiz-cancel">Cancel</button>`
@@ -532,7 +638,7 @@ function wizard(v) {
   const wait = text => `<p class="waiting">${escapeText(text)}</p>`
   let body = ""
   if (w.step === "service") body = `<h2>Add a key</h2>
-    ${v.adapters.map(x => row("wiz-service", `data-service="${escapeText(x.service)}"`, x.title)).join("")}
+    ${keyAdapters().map(x => row("wiz-service", `data-service="${escapeText(x.service)}"`, x.title)).join("")}
     <div class="actions">${cancel}</div>`
   if (w.step === "device") {
     const local = a.hosts === "private-ip"
@@ -557,6 +663,23 @@ function wizard(v) {
         aria-label="API key" required>
       <div class="actions">${cancel}<button class="primary">Save</button></div>
       ${data.keyPage ? `<button type="button" class="link" data-action="wiz-pc">Paste it on your PC instead</button>` : ""}</form>`
+  if (w.step === "login") {
+    const f = w.form
+    const input = (id, title, value, extra) => `<label for="${id}">${title}</label>
+      <input id="${id}" autocomplete="off" autocapitalize="none" spellcheck="false" value="${escapeText(value)}" ${extra}>`
+    body = `<form id="wiz-login" class="login-form">${item ? `<span class="eyebrow">${escapeText(item.web.title)}</span><h2>Edit this login</h2>`
+      : "<h2>Add a website login</h2><p>Pirlo signs in for the agent. The agent never gets the password.</p>"}${error}
+      ${input("login-start", "Website", f.start, 'inputmode="url" maxlength="1000" placeholder="www.example.com" required')}
+      ${input("login-user", "User name or email", f.user, 'maxlength="200" required')}
+      ${item ? "" : `<label for="login-password">Password</label>
+      <input id="login-password" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" required>`}
+      <details id="login-more"${item ? " open" : ""}><summary>More options ${icon("chevron")}</summary>
+      ${input("login-title", "Name in Pirlo", f.title ?? "", 'maxlength="60" placeholder="The website\'s address"')}
+      ${input("login-signin", "Sign-in page, if it's a different address", f.signin === f.start ? "" : f.signin ?? "", 'inputmode="url" maxlength="1000"')}
+      ${item ? `<label for="login-hosts">Websites the browser may open, one per line</label>
+      <textarea id="login-hosts" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false">${escapeText(f.hosts)}</textarea>` : ""}</details>
+      <div class="actions">${cancel}<button class="primary">${item ? "Save and check" : "Save"}</button></div></form>`
+  }
   if (w.step === "drop") body = `${head("Paste the key on your PC")}
       <p><code>${escapeText(data.keyPage)}</code></p><p>Open for <strong data-until="${v.drop?.expires ?? 0}"></strong></p>
       <div class="actions">${cancel}</div>`
@@ -577,7 +700,8 @@ function wizard(v) {
           <button type="button" class="primary" data-action="wiz-retry">Retry</button>` : ""}</div>`
     }
   }
-  if (w.step === "test" && item) {
+  if (w.step === "test" && item?.web) body = loginCheck(w, item, error, cancel)
+  if (w.step === "test" && item && !item.web) {
     const failed = !item.busy && item.test && item.test.result !== "ok" && w.tested === item.revision
     body = `${head("Checking the key")}${error}
       ${failed ? `<p class="warn">${escapeText(outcomes[item.test.result] ?? "Check failed")}</p>` : progress(item, "Checking…")}
@@ -597,6 +721,33 @@ function wizard(v) {
       <div class="actions"><button type="button" class="primary" data-action="wiz-done">${first && !w.allowed.length ? "Skip" : "Done"}</button></div>`
   }
   return `<div class="panel wizard" id="wizard">${body || wait("…")}</div>`
+}
+
+// A website login's check while it runs, and what it found. Host names come from the website's pages, so
+// they are shown as text and added only by the owner's tap.
+function loginCheck(w, item, error, cancel) {
+  const title = `<span class="eyebrow">${escapeText(item.web.title)}</span>`
+  const t = item.test
+  if (item.busy || !t || w.tested !== item.revision) return `${title}<h2>Signing in once to check</h2>${error}
+    ${progress(item, "Checking…")}${item.step?.n === 1 ? "<p>The first time, OpenShell downloads the browser. That can take a few minutes.</p>" : ""}
+    <div class="actions">${cancel}</div>`
+  // After a refused password the next check waits for a new one: another try could lock the account.
+  const others = t.result === "password_rejected" ? [] : wanted(item).filter(h => h !== t.host)
+  const picks = others.length ? `<form id="login-allow"><p>${t.result === "ok" ? "Pages may look incomplete without these. " : ""}Its pages also asked for:</p>
+    ${others.map((h, i) => `<label class="choice"><input type="checkbox" id="allow-${i}" value="${escapeText(h)}"><span><strong>${escapeText(h)}</strong></span></label>`).join("")}
+    <p>The agent's browser can reach what you add. Skip ads and trackers.</p>
+    <button class="secondary wide">Add the ticked ones and check again</button></form>` : ""
+  if (t.result === "ok") return `${title}<h2>Signed in</h2>${error}${picks}
+    <div class="actions"><button type="button" class="primary" data-action="login-next">Continue</button></div>`
+  const elsewhere = t.result === "password_elsewhere" && t.host
+  return `${title}<h2>${escapeText(outcomes[t.result] ?? "Check failed")}</h2>${error}
+    ${elsewhere ? `<p>The sign-in page sends the password to <strong>${escapeText(t.host)}</strong>. Pirlo stopped it. Allow this only if you know that address belongs to the website.</p>
+      <button type="button" class="secondary wide" data-action="login-password-host">Send the password to ${escapeText(t.host)}</button>`
+      : `<p class="warn">${signinText[t.result] ?? escapeText(outcomes[t.result] ?? "The check failed.")}</p>`}
+    ${picks}
+    <div class="actions">${cancel}<button type="button" class="secondary" data-action="login-edit" data-item="${item.id}">Edit</button>
+    ${t.result === "password_rejected" ? `<button type="button" class="primary" data-action="vault-rotate" data-item="${item.id}">New password</button>`
+      : elsewhere ? "" : `<button type="button" class="primary" data-action="wiz-retest">Retry</button>`}</div>`
 }
 
 // Service catalog: native services that ship with Pirlo, and services imported from an OpenAPI
@@ -683,10 +834,12 @@ const formats = { slug: "Lowercase letters, digits and dashes", digits: "Digits"
 const mono = text => `<code>${escapeText(text)}</code>`
 
 function nativeCard(n) {
-  const where = n.destination ? (n.destination.hosts === "private-ip" ? "a private address you enter" : n.destination.hosts.join(", "))
+  const web = n.destination?.hosts === "website"
+  const where = web ? "websites you choose" : n.destination ? (n.destination.hosts === "private-ip" ? "a private address you enter" : n.destination.hosts.join(", "))
     + " · port " + n.destination.ports.join(", ") : ""
   const state = {
-    available: `<div class="actions"><button class="primary" data-action="native-add" data-entry="${escapeText(n.entry)}">Add to Pirlo</button></div>`,
+    available: web ? `<div class="actions"><button class="primary" data-action="login-add">Add a website login</button></div>`
+      : `<div class="actions"><button class="primary" data-action="native-add" data-entry="${escapeText(n.entry)}">Add to Pirlo</button></div>`,
     registered: `<p>Added.</p>${n.update ? "<p>Newer version available: remove and add again.</p>" : ""}`,
     configured: "<p>Built in.</p>",
     in_use: `<p class="warn">Another service already uses the name ${escapeText(n.id)}.</p>`,
@@ -1012,8 +1165,10 @@ function ruleDialog(agentId, resource, operation) {
   if (!agent || !o) return
   const rule = a.rules.find(x => x.agent === agentId && x.resource === resource && x.operation === operation)
   const mode = rule?.mode ?? "undecided"
-  const lengths = [...new Set([30, 60, 120, 300, 600, 1800, 3600].filter(s => s < o.maxSeconds).concat(o.maxSeconds))]
-  const current = rule?.seconds ?? Math.min(120, o.maxSeconds)
+  // Signing in to a website takes up to a minute of the grant, so very short ones are not offered.
+  const web = !!data.vault?.items.find(i => i.id === resource)?.web
+  const lengths = [...new Set([30, 60, 120, 300, 600, 1800, 3600].filter(s => s < o.maxSeconds && (!web || s >= 120)).concat(o.maxSeconds))]
+  const current = rule?.seconds ?? Math.min(web ? 300 : 120, o.maxSeconds)
   const choice = (value, title, detail) => `<label class="choice"><input type="radio" name="rule-mode" value="${value}"
     ${mode === value ? "checked" : ""}><span><strong>${title}</strong>${detail ? `<small>${detail}</small>` : ""}</span></label>`
   modal.innerHTML = `<form id="rule-edit" data-agent="${agentId}" data-resource="${escapeText(resource)}"
@@ -1195,6 +1350,8 @@ const vaultErrors = {
   "502": "OpenShell didn't confirm it. Check the vault.",
 }
 
+const loginErrors = { ...vaultErrors, "409": "Pirlo already has this login, or it's in use. Close its access and try again." }
+
 const policyErrors = {
   "400": "Check your choices.",
   "404": "It no longer exists.",
@@ -1210,7 +1367,8 @@ async function vaultCall(path, payload, done, errors = vaultErrors, then) {
   try {
     result = await api(path, payload)
   } catch (error) {
-    outcome = errors[error.message] ?? "Not confirmed. Check its state."
+    outcome = error.reason ?? errors[error.message] ?? "Not confirmed. Check its state."
+    if (wiz?.step === "login") wiz.error = outcome
   } finally {
     // Report only once the view is current and taps work again: a tap while busy is ignored.
     if (current === generation) {
@@ -1286,16 +1444,20 @@ async function checkCertificate(item) {
   modal.showModal()
 }
 
+const isLogin = id => !!data.vault?.items.find(i => i.id === id)?.web
+
 function rotateDialog(id) {
-  modal.innerHTML = `<form id="vault-rotate" data-item="${id}"><h2 id="dialog-title">New key</h2>
-    <input id="vault-new-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="512" required aria-label="New API key">
+  const login = isLogin(id)
+  modal.innerHTML = `<form id="vault-rotate" data-item="${id}"><h2 id="dialog-title">New ${login ? "password" : "key"}</h2>
+    <input id="vault-new-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" ${login ? 'maxlength="256"' : 'minlength="8" maxlength="512"'}
+      required aria-label="New ${login ? "password" : "API key"}">
     <div class="actions"><button type="button" class="secondary" data-action="cancel">Cancel</button>
     <button class="primary">Save</button></div></form>`
   modal.showModal()
 }
 
 function removeDialog(id) {
-  modal.innerHTML = `<h2 id="dialog-title">Remove this key?</h2>
+  modal.innerHTML = `<h2 id="dialog-title">Remove this ${isLogin(id) ? "login" : "key"}?</h2>
     <p>Agents lose access to it.</p>
     <div class="actions"><button class="secondary" data-action="cancel" autofocus>Cancel</button>
     <button class="danger" id="confirm">Remove</button></div>`
@@ -1317,6 +1479,39 @@ document.addEventListener("submit", event => {
       advance()
       render()
     })
+  }
+  if (form.id === "wiz-login" && wiz) {
+    const w = wiz
+    const read = id => $("#" + id)?.value.trim() ?? ""
+    const item = data.vault?.items.find(i => i.id === w.item)
+    // The password is read once, for this request. The rest stays in the form if Pirlo refuses something.
+    const password = $("#login-password")?.value
+    if ($("#login-password")) $("#login-password").value = ""
+    w.form = { start: webAddress(read("login-start")), signin: webAddress(read("login-signin")), user: read("login-user"),
+      title: read("login-title"), hosts: read("login-hosts") }
+    w.error = ""
+    const { start, signin, user, title } = w.form
+    const web = { start, user, ...(signin ? { signin } : {}), ...(title ? { title } : {}) }
+    if (!item) return vaultCall("logins", { web, password }, "", loginErrors, added => {
+      Object.assign(w, { step: "test", item: added.id })
+      advance()
+      render()
+    })
+    // The password goes where the owner allowed it before, unless the sign-in page moved to another website.
+    const host = url => { try { return new URL(url).host } catch { return "" } }
+    const moved = host(signin || start) !== host(item.web.signin)
+    web.hosts = w.form.hosts.split(/[\s,]+/).filter(Boolean).map(h => h.replace(/^https:\/\//i, "").replace(/\/.*$/, "").toLowerCase())
+    if (!moved) web.passwordHosts = item.web.passwordHosts
+    w.stale = item.revision
+    return vaultCall("vault/" + item.id + "/login", { web }, "", loginErrors, () => {
+      Object.assign(w, { step: "test" })
+      advance()
+      render()
+    })
+  }
+  if (form.id === "login-allow" && wiz) {
+    const hosts = [...form.querySelectorAll("input:checked")].map(i => i.value)
+    return hosts.length ? allowWebsites(hosts) : message("Tick the websites to add.")
   }
   if (form.id === "wiz-address" && wiz) return chooseDevice($("#wiz-host").value.trim(), "")
   if (form.id === "wiz-value" && wiz) {
@@ -1362,12 +1557,13 @@ document.addEventListener("submit", event => {
   if (form.id === "vault-rotate") {
     const payload = { key: $("#vault-new-key").value }
     $("#vault-new-key").value = ""
-    return vaultCall("vault/" + form.dataset.item + "/rotate", payload, "Key saved", vaultErrors, () => {
+    const saved = isLogin(form.dataset.item) ? "Password saved" : "Key saved"
+    return vaultCall("vault/" + form.dataset.item + "/rotate", payload, saved, vaultErrors, () => {
       // A new key is a new revision: the flow reads the list or checks again on its own.
       if (wiz) wiz.error = ""
       advance()
       render()
-      message("Key saved")
+      message(saved)
     })
   }
   if (serve) {
@@ -1405,6 +1601,19 @@ document.addEventListener("click", event => {
     "It loses its rules and access.", "Remove",
     () => vaultCall("agents/" + btn.dataset.agent + "/remove", {}, "Agent removed", policyErrors))
   if (action === "vault-add") return startWizard()
+  if (action === "login-add") return startLogin()
+  if (action?.startsWith("login-")) {
+    const item = data.vault?.items.find(i => i.id === (btn.dataset.item ?? wiz?.item))
+    if (!item?.web) return
+    if (action === "login-edit") return startLogin(item)
+    if (action === "login-review") return reviewLogin(item)
+    if (action === "login-password-host") return allowWebsites([item.test.host], [item.test.host])
+    if (action === "login-next") {
+      wiz.seen = true
+      advance()
+      return render()
+    }
+  }
   if (action === "vault-finish") return startWizard(data.vault.items.find(i => i.id === btn.dataset.item))
   if (action === "vault-check") return checkCertificate(data.vault.items.find(i => i.id === btn.dataset.item))
   if (action?.startsWith("wiz-") && wiz) return wizardTap(action, btn)

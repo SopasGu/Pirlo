@@ -5,6 +5,7 @@ import { ServiceDef, services } from "./catalog.ts"
 import { loadService } from "./service.ts"
 import { plan, preview, Refused, GRANT_SECONDS, SPEC_BODY_LIMIT, TRUSTED } from "./openapi.ts"
 import { Failure, type Store } from "./store.ts"
+import { webLogin, webPassword } from "./web.ts"
 import type { Controller } from "./controller.ts"
 
 // The owner's catalog of services: native services that ship with Pirlo, and services imported from
@@ -17,7 +18,7 @@ import type { Controller } from "./controller.ts"
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex")
 
 // Native services: reviewed operations files and OpenShell profiles in this repository.
-export const NATIVE = ["protect", "network"] as const
+export const NATIVE = ["protect", "network", "web"] as const
 type Entry = typeof NATIVE[number]
 
 export interface Registration {
@@ -161,6 +162,20 @@ export class Registry {
     if (data.revision !== revision) throw new Failure(409)
     return this.publish({ id: service.provider, kind: "native", entry, title: service.title, source,
       profile: service.profile, created: this.now() })
+  }
+
+  // The owner saves a website login. The website logins service joins the catalog with the first one, so
+  // the owner does not have to add it first; the rest is one Vault item like any other.
+  async login(data: unknown) {
+    fields(data, ["web", "password"])
+    const { service, revision } = shipped(this.root, "web")
+    // Checked before anything is saved.
+    webLogin(data.web)
+    webPassword(data.password)
+    const known = services.find(s => s.id === service.provider)
+    if (known && !known.spec.web) throw new Failure(409)
+    if (!known) this.native({ entry: "web", revision })
+    return this.controller!.vault!.add({ service: service.provider, web: data.web, key: data.password })
   }
 
   // Step one: what the description offers. Never saved.

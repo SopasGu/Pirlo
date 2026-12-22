@@ -75,7 +75,7 @@ function reset() {
   services.splice(1)
 }
 
-test("the native catalog lists Protect and Network, and adding one needs the revision the owner saw", async () => {
+test("the native catalog lists Protect, Network and website logins, and adding one needs the revision the owner saw", async () => {
   reset()
   const { registry, controller, agent } = fixture()
   // These checks are about rules; first-time asks have their own test.
@@ -84,7 +84,8 @@ test("the native catalog lists Protect and Network, and adding one needs the rev
   const view = registry.view()
   assert.deepEqual(view.natives.map(n => [n.entry, n.id, n.state, n.profile.id]),
     // The lab's simulated camera already uses the provider name "camera", so native Protect cannot be added here.
-    [["protect", "camera", "in_use", "pirlo-protect"], ["network", "network", "available", "pirlo-network"]])
+    [["protect", "camera", "in_use", "pirlo-protect"], ["network", "network", "available", "pirlo-network"],
+      ["web", "web", "available", "pirlo-web-login"]])
   assert.throws(() => registry.native({ entry: "protect", revision: view.natives[0].revision }), rejected(409))
   const network = view.natives[1]
   // The owner sees every operation, with its exact routes, before adding the service.
@@ -280,7 +281,7 @@ exit 1
     assert.equal((await call("/v1/catalog/openapi/preview", CLIENT, { spec: description })).status, 403)
     assert.equal((await call("/v1/catalog", "0".repeat(64))).status, 401)
     const { data: snapshot } = await call("/v1/console", OWNER)
-    assert.equal(snapshot.catalog.natives.length, 2)
+    assert.equal(snapshot.catalog.natives.length, 3)
     assert.equal(snapshot.vault, null)
     // Padding beyond the 4 KB body limit of other routes.
     const padded = description + "\n# " + "x".repeat(20_000) + "\n"

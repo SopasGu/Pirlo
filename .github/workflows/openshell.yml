@@ -14,6 +14,10 @@ on:
         description: Run the pinned relay lab (a self-signed UniFi-style console) instead
         type: boolean
         default: false
+      web:
+        description: Run the website login lab (Pirlo signs in, an agent gets the browser) instead
+        type: boolean
+        default: false
       mcp_film:
         description: Record the MCP before/after (OpenShell alone, then through Pirlo) for the film instead
         type: boolean
@@ -57,6 +61,7 @@ jobs:
           PIRLO_VAULT: ${{ inputs.vault && '1' || '' }}
           PIRLO_AGENTS: ${{ inputs.agents && '1' || '' }}
           PIRLO_RELAY: ${{ inputs.relay && '1' || '' }}
+          PIRLO_WEB: ${{ inputs.web && '1' || '' }}
           PIRLO_MCP_FILM: ${{ inputs.mcp_film && '1' || '' }}
         run: bash tests/openshell/probe.sh
       - name: Keep the phone Vault screenshot
@@ -74,6 +79,13 @@ jobs:
           path: |
             artifacts/agents*.png
             artifacts/catalog*.png
+          if-no-files-found: ignore
+      - name: Keep what the agent saw in the signed-in browser
+        if: ${{ always() && inputs.web }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: web-login
+          path: artifacts/web-*.png
           if-no-files-found: ignore
       - name: Keep the MCP film recording
         if: ${{ always() && inputs.mcp_film }}

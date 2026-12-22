@@ -10,7 +10,7 @@ import { Relay, relayConfig } from "./relay.ts"
 import { discover as lanDiscover, inspect as lanInspect } from "./lan.ts"
 import { privateIPv4 } from "./vault.ts"
 import { tailnetAddress } from "./listen.ts"
-import { EXECUTE_BODY_LIMIT, readJson as body } from "./http.ts"
+import { EXECUTE_BODY_LIMIT, LOGIN_BODY_LIMIT, readJson as body } from "./http.ts"
 import { Registry } from "./registry.ts"
 import { Push, type Post } from "./push.ts"
 
@@ -105,10 +105,13 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
         const list = spec.choices ? controller.vault?.get(r.resource).lists?.[k]?.options ?? [] : undefined
         return { name: k, title: spec.title, required: service.required(r.operation, k), format: spec.format, ...(list ? { options: list } : {}) }
       })
-      return [{ resource: r.resource, service: info.title, about: service.description, operation: r.operation, title: operation.title,
+      return [{ resource: r.resource, service: info.title,
+        about: binding.web ? `The owner's account on ${new URL(binding.web.start).host}, used through a signed-in browser.` : service.description,
+        operation: r.operation, title: operation.title,
         ...(operation.mcp ? { mcp: { tool: operation.mcp.tool, arguments: operation.mcp.arguments } } : {}),
         description: operation.description, mode: r.mode, seconds: r.seconds, expires: r.expires,
         baseUrl: info.url, header: info.header, credentialVariable: info.reference,
+        ...(binding.web ? { browser: { start: binding.web.start, hosts: binding.web.hosts } } : {}),
         routes: service.routes(r.operation, binding), ...(inputs.length ? { inputs } : {}) }]
     })
   }
@@ -204,11 +207,17 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
       if (!isOwner) throw new Failure(403)
       return registry.route(req.method, url, limit => body(req, limit))
     }
+    // One step for the owner: the website, the user name and the password.
+    if (url === "/v1/logins") {
+      if (!isOwner) throw new Failure(403)
+      if (req.method !== "POST") throw new Failure(405)
+      return registry.login(await body(req, LOGIN_BODY_LIMIT))
+    }
     if (req.method === "GET" && url === "/v1/operations") {
       if (!primary) throw new Failure(404)
       return { service: primary.info(binding), operations: worker ? { [worker]: operations[worker] } : operations }
     }
-    const vault = /^\/v1\/vault(?:\/([0-9a-f-]{36})\/(rotate|test|remove|fields|trust|choices)|\/(discover|inspect|drop|drop\/close))?$/.exec(url)
+    const vault = /^\/v1\/vault(?:\/([0-9a-f-]{36})\/(rotate|test|remove|fields|trust|choices|login)|\/(discover|inspect|drop|drop\/close))?$/.exec(url)
     if (vault) {
       if (!isOwner) throw new Failure(403)
       if (!controller.vault) throw new Failure(404)
@@ -216,7 +225,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
       if (req.method === "GET" && setup === "discover") return { devices: await seams.discover() }
       if (req.method === "GET" && !item && !setup) return controller.vault.view()
       if (req.method !== "POST") throw new Failure(405)
-      const data = await body(req)
+      const data = await body(req, action === "login" ? LOGIN_BODY_LIMIT : undefined)
       if (setup === "inspect") return inspectDevice(data)
       if (setup === "drop") return controller.vault.openDrop(data)
       if (setup === "drop/close") return controller.vault.closeDrop(data)
@@ -225,6 +234,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
       if (action === "rotate") return controller.vault.rotate(item, data)
       if (action === "remove") return controller.vault.remove(item, data)
       if (action === "fields") return controller.vault.setFields(item, data)
+      if (action === "login") return controller.vault.setLogin(item, data)
       if (action === "trust") return controller.vault.trust(item, data)
       if (action === "choices") return controller.vault.choices(item, data)
       return controller.vault.test(item, data)

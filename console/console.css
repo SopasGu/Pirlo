@@ -221,7 +221,7 @@ dialog form .choice input, dialog form .confirm input { display: inline-block; w
 .item .line { padding: 0 }
 .wizard h2 { margin-bottom: 4px }
 .wizard dl { padding-bottom: 4px }
-.wizard > input, .wizard form > input, .wizard select { display: block; width: 100%; margin-top: 16px }
+.wizard > input, .wizard form > input, .wizard select, .login-form input, .login-form textarea { display: block; width: 100%; margin-top: 16px }
 .wizard label { display: block; margin-top: 14px; font-weight: 580; font-size: 15px }
 .choice-row { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; text-align: left; min-height: 56px }
 .choice-row .chevron, .choice-row .plus { color: #818797; width: 18px }
@@ -237,3 +237,20 @@ dialog form .choice input, dialog form .confirm input { display: inline-block; w
 .waiting small { display: block; margin: 4px 0 0 26px; color: var(--muted); font-size: 13px }
 .item .waiting, [id^="grant-"] .waiting { padding: 10px 0 0 }
 .link { display: block; width: 100%; min-height: 44px; margin-top: 10px; color: var(--accent); font-weight: 600; font-size: 15px }
+/* Website logins. */
+textarea { font: inherit; font-size: 16px; color: inherit; background: var(--paper); border-radius: 10px; border: 1px solid #cbd0db; padding: 8px; max-width: 100%; resize: vertical }
+.login-form input { margin-top: 6px }
+.login-form textarea { margin-top: 6px }
+.login-form details { margin-top: 10px }
+.wide { width: 100% }
+.panel .wide { margin-top: 14px }
+.wizard .choice { display: flex; margin-top: 0; font-weight: 400 }
+.wizard .choice input { display: inline-block; width: 22px; height: 22px; min-height: 22px; margin: 2px 0 0; flex: none }
+.request .note { margin: 6px 0 0; font-size: 14px }
+.item .link { width: auto; margin-top: 4px; text-align: left }
+.item .actions, .wizard .actions { flex-wrap: wrap }
+.item .actions button, .wizard .actions button { flex: 1 1 auto; min-width: 30%; white-space: nowrap }
+.waiting { position: relative; padding-left: 26px }
+.waiting::before { position: absolute; left: 0; margin-top: 4px }
+.waiting small { margin-left: 0 }
+.item .waiting, [id^="grant-"] .waiting { padding-left: 26px }
