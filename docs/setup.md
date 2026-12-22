@@ -35,7 +35,7 @@ What these labs are, and what they are not:
 
 ### What you need
 
-- **A control machine.** Pirlo, Docker and a dedicated OpenShell gateway run here. Use a VM or LXD instance that does nothing else. The controller's account joins the `docker` group, which is root-equivalent on that machine. That is why the machine is dedicated.
+- **A control machine.** Pirlo, Docker and a dedicated OpenShell gateway run here. Use a VM or LXD instance that does nothing else. The controller's account joins the `docker` group, which is root-equivalent on that machine. That is why the machine is dedicated. The author's has two processors and 4 GB of memory. Each sandbox may use one processor and 512 MB, or 2 GB for a website login.
 - **An agent machine** running OpenClaw. It reaches only the controller's worker API. It never gets Docker, OpenShell or your keys.
 - **Tailscale** on both machines and on your phone. The owner console is published with Tailscale Serve, which tells Pirlo who you are. Remote access and phone alerts use external services: Tailscale's coordination server, and Apple's or Google's push service. Alerts are encrypted to your device.
 - **An API key** for something you want agents to use:

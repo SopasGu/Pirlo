@@ -254,6 +254,13 @@ A service file's `credential` may say `scheme: bearer`, which is allowed only wi
 Considered and not chosen: storing `Bearer <token>` as the secret (it would work with the old code, but the owner must know to type it, and agents could not tell what the value holds); a free choice of header and prefix per service (it lets a mistaken import send a key somewhere unusual, and nothing in this step needs it); and letting the description's scheme decide (it is untrusted data and never an authorization).
 *Why:* Many services accept only a bearer token, so without it their descriptions cannot be imported. Keeping the scheme beside the header, in files the owner reviews, adds that without giving a description or an agent any new say over where a key goes.
 
+## Sandbox limits
+
+**D59. Every sandbox gets one processor and a fixed amount of memory: 512 MiB, or 2 GiB for a website login's browser.**
+Pirlo sets both when it creates a sandbox, for grants and for its own key tests. OpenShell's Docker and Podman drivers apply them as hard limits on the container that runs agent code, beside OpenShell's own limit of 2,048 processes. A program that uses too much memory is stopped by the kernel, and the agent is told that this may be why nothing came back. One processor for every sandbox, because Docker refuses a limit above what the machine has, so any larger number would break every grant on a smaller machine.
+*Limits.* The caps are per sandbox, so many grants at once can still fill a small machine. Where the machine has swap, Docker lets a container swap as much again as its memory cap. Disk use is not capped. OpenShell's MicroVM driver ignores both settings and uses its own. The sizes are the same for every service.
+*Why:* Agent code is untrusted, and it shares the control machine with Pirlo and OpenShell. Without a cap, one runaway program could slow down or stop the parts that end access.
+
 ## Future direction: service onboarding
 
 This records the owner's direction for adding services. It is not built in this version, and the service and operation abstractions above are kept so it can be added later without changing grants.

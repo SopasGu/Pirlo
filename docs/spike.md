@@ -102,6 +102,12 @@ Use a scratch gateway for anything that changes gateway configuration. Never run
   - **Revocation:** took 17.9 seconds. The same process then got 500 `credential_unavailable` and nothing arrived.
   - **Limit:** OpenShell does not enforce the scheme. In `Authorization`, the bare placeholder and a Basic form also carried the token, and two `Authorization` headers were both forwarded. This happened only on the approved routes of the bound service, which already receives the token.
 
+- [x] **S2.10 Sandbox caps.** Create sandboxes with `--cpu` and `--memory`, then run a program that takes all the memory and processors it can.
+  **Pass:** Docker enforces both limits. The program is stopped or held back, its grant still works, and a signed-in browser fits in its own cap.
+  *Result:* Passed on 2026-12-22 with OpenShell 0.1.12 on hosted runners ([agents lab](https://github.com/SopasGu/Pirlo/actions/runs/51197843100), [website login lab](https://github.com/SopasGu/Pirlo/actions/runs/51197847574)).
+  - **API grants:** Docker showed one processor, 512 MiB and 2,048 processes. The kernel stopped a program after 960 MiB: the runner has swap, and Docker allows as much swap again as memory. Four busy processes together got 1.2 processors over five seconds. The next run in the same grant reached the service with its key.
+  - **Website logins:** one processor and 2 GiB. The browser's peak was 329 MiB on the lab's small pages. A grant was ready in 32 seconds, against 31 to 32 without the caps. Heavier real websites were not measured.
+
 ## 3. Only Pirlo can grant
 
 - [ ] **S3.1 Scoped execution.** Pirlo creates two empty scratch sandboxes. Give the agent only short-lived execution authority for one sandbox. Test the OpenClaw backend without gateway management credentials.
