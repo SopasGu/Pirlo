@@ -188,7 +188,7 @@ test("the desktop key page adds one item with one key, once, within five minutes
   await assert.rejects(vault.dropKey({ key: KEY }), rejected(410))
   assert.throws(() => vault.openDrop({ ...console_, host: "8.8.8.8" }), rejected(400))
   vault.openDrop({ ...console_, pin: deviceA.pin })
-  assert.deepEqual(vault.dropView(), { waiting: { title: "UniFi Protect", host: console_.host, expires: 1000 + 300_000 } })
+  assert.deepEqual(vault.dropView(), { waiting: { title: "UniFi Protect", host: console_.host, expires: 1000 + 300_000, keyLimit: 512 } })
   await assert.rejects(vault.dropKey({ key: KEY, extra: 1 }), rejected(400))
   assert.deepEqual(await vault.dropKey({ key: KEY }), { saved: true })
   const drop = vault.view().drop!

@@ -4,7 +4,7 @@
 #
 # OpenShell 0.1.12 puts the token only in the Authorization header, in place of the placeholder. It does
 # not add the word Bearer: whoever sends the request writes "Bearer " and the placeholder (docs/spike.md
-# S2.9). The owner's token is stored alone. The controller's constants (BEARER in controller/openapi.ts)
+# S2.9). The owner's token is stored alone. The controller's constants (BEARER in controller/service.ts)
 # must match this file; a test checks it.
 id: pirlo-bearer
 display_name: Pirlo bearer token

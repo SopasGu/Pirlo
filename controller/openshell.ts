@@ -9,7 +9,7 @@ import { isDeepStrictEqual, promisify } from "node:util"
 import { serviceById, unbound, type Binding, type Policy, type Scope } from "./catalog.ts"
 import type { ListRead, Runtime, Step } from "./controller.ts"
 import type { Grant } from "./store.ts"
-import type { Choices, Route } from "./service.ts"
+import { authPrefix, type Choices, type Route } from "./service.ts"
 import { clip, runFiles } from "./files.ts"
 import { RUN_SECONDS, SigninFailed, signinPolicy, signinResult } from "./web.ts"
 
@@ -131,12 +131,13 @@ async function exec(name: string, box: Box, code: string) {
 }
 
 // A fixed program written by Pirlo: one request, no redirects, TLS verified, status code only.
-const probeProgram = `
+// `prefix` is "Bearer " for a bearer token and empty otherwise. Some APIs refuse a request without a User-Agent.
+export const probeProgram = `
 import http.client, os, ssl, sys
-host, port, method, path, header, variable = sys.argv[1:7]
+host, port, method, path, header, variable, prefix = sys.argv[1:8]
 try:
     c = http.client.HTTPSConnection(host, int(port), timeout=20, context=ssl.create_default_context())
-    c.request(method, path, headers={header: os.environ[variable]})
+    c.request(method, path, headers={"User-Agent": "Pirlo", header: prefix + os.environ[variable]})
     r = c.getresponse()
     r.read(65536)
     print("PIRLO-PROBE", r.status)
@@ -147,14 +148,14 @@ except Exception:
 `
 
 // A fixed program written by Pirlo: one GET of a list, then only [value, name] pairs leave the sandbox.
-const choicesProgram = `
+export const choicesProgram = `
 import http.client, json, os, ssl, sys
-host, port, path, header, variable, where, key, label = sys.argv[1:9]
+host, port, path, header, variable, prefix, where, key, label = sys.argv[1:10]
 def say(**result):
     print("PIRLO-CHOICES", json.dumps(result))
 try:
     c = http.client.HTTPSConnection(host, int(port), timeout=20, context=ssl.create_default_context())
-    c.request("GET", path, headers={header: os.environ[variable]})
+    c.request("GET", path, headers={"User-Agent": "Pirlo", header: prefix + os.environ[variable]})
     r = c.getresponse()
     body = r.read(4194305)
     if r.status != 200 or len(body) > 4194304:
@@ -290,13 +291,13 @@ export class OpenShell implements Runtime {
     const test = spec.vault!.test
     const rules = Object.values(service.operations).flatMap(op => op.mcp ? [op.mcp] : [])
     if (rules.length) {
-      const program = mcpProgram({ host: binding.host, port: binding.port, path: test.path, header: spec.header,
+      const program = mcpProgram({ host: binding.host, port: binding.port, path: test.path, header: spec.header, scheme: spec.scheme,
         variable: spec.variable }, rules)
       const check = await exec(name, scope, program)
       return check.exit === 0 && check.output.trim() === "verified" ? "ok" : "setup_failed"
     }
     const stdout = await this.output(name, spec.binary, probeProgram, [binding.host, String(binding.port), test.method,
-      test.path, spec.header, spec.variable], 1 << 16)
+      test.path, spec.header, spec.variable, authPrefix(spec.scheme)], 1 << 16)
     const line = stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-PROBE ")) ?? ""
     return probeResult(line, spec.vault!.expect)
   }
@@ -305,7 +306,7 @@ export class OpenShell implements Runtime {
   private async list(binding: Binding, name: string, route: Route, pick: Choices) {
     const spec = serviceById(binding.service).spec
     const stdout = await this.output(name, spec.binary, choicesProgram, [binding.host, String(binding.port), route.path,
-      spec.header, spec.variable, pick.list, pick.id, pick.label], 1 << 20)
+      spec.header, spec.variable, authPrefix(spec.scheme), pick.list, pick.id, pick.label], 1 << 20)
     return choicesResult(stdout.split("\n").reverse().find(l => l.startsWith("PIRLO-CHOICES ")) ?? "")
   }
 

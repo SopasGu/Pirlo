@@ -1,9 +1,12 @@
 import type { IncomingHttpHeaders } from "node:http"
 import { CODE_LIMIT } from "./controller.ts"
 import { Failure } from "./store.ts"
+import { TOKEN_LIMIT } from "./vault.ts"
 
 // Most routes carry a few short fields.
 export const BODY_LIMIT = 4096
+// A key or token with its destination and fields. JSON writes each character of a token as at most 2 bytes.
+export const KEY_BODY_LIMIT = BODY_LIMIT + TOKEN_LIMIT * 2
 // A website login: two addresses and a list of host names.
 export const LOGIN_BODY_LIMIT = 16384
 // The execute route carries up to CODE_LIMIT UTF-16 code units of code. JSON.stringify

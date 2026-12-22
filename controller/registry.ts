@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { parse } from "yaml"
 import { ServiceDef, services } from "./catalog.ts"
 import { loadService } from "./service.ts"
-import { plan, preview, Refused, GRANT_SECONDS, SPEC_BODY_LIMIT, TRUSTED } from "./openapi.ts"
+import { plan, preview, Refused, GRANT_SECONDS, SPEC_BODY_LIMIT, WAYS } from "./openapi.ts"
 import { Failure, type Store } from "./store.ts"
 import { webLogin, webPassword } from "./web.ts"
 import type { Controller } from "./controller.ts"
@@ -112,6 +112,7 @@ export class Registry {
         // A newer shipped file is offered, never applied: remove and add again to take it.
         update: !!saved && sha256(saved.source) !== revision,
         profile: { id: service.profile, header: service.header, variable: service.variable,
+          ...(service.scheme ? { scheme: service.scheme } : {}),
           file: `services/${entry}/profile.yaml`, display: String(profile?.display_name ?? "") },
         destination: service.vault ? { hosts: service.vault.hosts, ports: service.vault.ports } : null,
         fields: service.vault?.fields ?? {},
@@ -124,7 +125,9 @@ export class Registry {
       registered: this.records().map(r => ({ id: r.id, kind: r.kind, title: r.title, profile: r.profile,
         created: r.created, destination: r.destination ?? null, spec: r.spec ?? null,
         keys: items.filter(i => i.service === r.id).length })),
-      importProfile: { id: TRUSTED.profile, header: TRUSTED.header, variable: TRUSTED.variable, file: TRUSTED.profileFile },
+      // The ways an import can send the owner's key, and the OpenShell profile each one needs.
+      importProfiles: Object.entries(WAYS).map(([auth, w]) => ({ auth, id: w.profile, header: w.header, variable: w.variable,
+        file: w.profileFile, ...(w.scheme ? { scheme: w.scheme } : {}) })),
       grantSeconds: GRANT_SECONDS,
       history: this.history(),
     }
@@ -178,11 +181,11 @@ export class Registry {
     return this.controller!.vault!.add({ service: service.provider, web: data.web, key: data.password })
   }
 
-  // Step one: what the description offers. Never saved.
+  // Step one: what the description offers for one way of sending the key. Never saved.
   preview(data: unknown) {
-    fields(data, ["spec"])
+    fields(data, ["spec", "auth"])
     try {
-      return preview(data.spec)
+      return preview(data.spec, data.auth)
     } catch (error) {
       if (error instanceof Refused) return { refused: error.code }
       throw error
@@ -213,7 +216,7 @@ export class Registry {
     }
     if (result.revision !== data.revision) throw new Failure(409)
     return this.publish({ id: result.id, kind: "openapi", title: result.selection.title, source: result.source,
-      profile: TRUSTED.profile, created: this.now(), spec: result.spec, destination: result.selection.base })
+      profile: result.service.profile, created: this.now(), spec: result.spec, destination: result.selection.base })
   }
 
   // Only a service with no keys left in the Vault. A configured (startup) service cannot be removed.

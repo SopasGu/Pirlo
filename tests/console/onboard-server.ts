@@ -37,7 +37,7 @@ const DEVICES = [["2c4e6a8b-1d3f-4a5b-9c7d-8e0f1a2b3c4d", "Office switch"]]
 const CAMERAS = [["65f1a2b3c4d5e6f708192a3b", "Front Door"], ["65f1a2b3c4d5e6f708192a3c", "Garage"], ["65f1a2b3c4d5e6f708192a3d", "Backyard"]]
 
 class Stand implements Runtime {
-  keys = new Map<string, { key: string, version: number }>()
+  keys = new Map<string, { key: string, version: number, type: string, names: string[] }>()
   async inventory() { return new Map<string, string>() }
   // Paced like a real setup, so the phone can show each OpenShell step.
   async provision(g: Grant, _check: () => void, step: (step: Step) => void = () => {}) {
@@ -49,14 +49,11 @@ class Stand implements Runtime {
   async remove() {}
   async credential(provider: string) {
     const p = this.keys.get(provider)
-    if (provider.startsWith("web-")) return p && { id: "id-" + provider, type: "pirlo-web-login",
-      keys: ["PIRLO_WEB_PASSWORD", "PIRLO_WEB_JSON_PASSWORD"], version: p.version }
-    const variable = provider.startsWith("network") ? "NETWORK_API_KEY" : "PROTECT_API_KEY"
-    return p && { id: "id-" + provider, type: provider.startsWith("network") ? "pirlo-network" : "pirlo-protect",
-      keys: [variable], version: p.version }
+    return p && { id: "id-" + provider, type: p.type, keys: p.names, version: p.version }
   }
-  async storeCredential(provider: string, key: string) {
-    this.keys.set(provider, { key, version: (this.keys.get(provider)?.version ?? 0) + 1 })
+  async storeCredential(provider: string, key: string, _update: boolean, type: string, variable: string,
+                        copies: Record<string, string> = {}) {
+    this.keys.set(provider, { key, version: (this.keys.get(provider)?.version ?? 0) + 1, type, names: [variable, ...Object.keys(copies)] })
   }
   async deleteCredential(provider: string) { this.keys.delete(provider) }
   // A key starting with "wrong" is refused by the stand-in console, as a real one would refuse it.

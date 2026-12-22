@@ -20,8 +20,19 @@ export interface VaultSpec {
   // (see web.ts). Otherwise an exact list of host names.
   hosts: "private-ip" | "website" | string[], ports: number[], fields: Record<string, FieldSpec>, test: Route, expect: number,
 }
+// How the key is written in its header. Without a scheme the key is the whole header value. With `bearer`
+// the header is Authorization and its value is "Bearer " and the key: the owner still adds the key alone.
+export type Scheme = "bearer"
+export const authPrefix = (scheme?: Scheme) => scheme === "bearer" ? "Bearer " : ""
+
+// The two OpenShell provider profiles an MCP service can use, and the only credential each one takes.
+const MCP_KEY = { profile: "pirlo-mcp", variable: "PIRLO_MCP_KEY", header: "X-API-Key", scheme: undefined }
+// The one trusted profile for bearer tokens (services/bearer/profile.yaml), shared by OpenAPI imports,
+// MCP servers and hand-written files.
+export const BEARER = { profile: "pirlo-bearer", variable: "PIRLO_BEARER_TOKEN", header: "Authorization", scheme: "bearer" } as const
+
 export interface Service {
-  title: string, profile: string, provider: string, variable: string, header: string,
+  title: string, profile: string, provider: string, variable: string, header: string, scheme?: Scheme,
   // One sentence an agent reads to know when this service is the one to use. Written by the service's
   // author, shown to agents every turn: say what it reaches, not how to use it.
   description: string,
@@ -186,7 +197,14 @@ export function loadService(source: string): Service {
   if ((data as Record<string, unknown> | null)?.protocol === "web") return loadWeb(data)
   const root = object(data, "root", ["service", "operations"], ["params", "vault", "inputs", "protocol"])
   const s = object(root.service, "service", ["title", "description", "profile", "provider", "credential", "sandbox"], ["endpoint"])
-  const credential = object(s.credential, "service.credential", ["variable", "header"])
+  const credential = object(s.credential, "service.credential", ["variable", "header"], ["scheme"])
+  // The word Bearer belongs to one header. Anywhere else it would be part of a key the service refuses.
+  if (credential.scheme !== undefined && (credential.scheme !== "bearer" || credential.header !== BEARER.header))
+    throw new Invalid("service.credential.scheme", "must be bearer, with the Authorization header")
+  const uses = (known: typeof MCP_KEY | typeof BEARER) => s.profile === known.profile && credential.variable === known.variable
+    && credential.header === known.header && credential.scheme === known.scheme
+  if (s.profile === BEARER.profile && !uses(BEARER))
+    throw new Invalid("service.credential", "must be PIRLO_BEARER_TOKEN, Authorization and scheme bearer for this profile")
   if ((s.endpoint === undefined) === (root.vault === undefined))
     throw new Invalid("service.endpoint", "must be set for a fixed destination, or omitted when the file has a vault section")
   const sandbox = object(s.sandbox, "service.sandbox", ["image", "binary"])
@@ -198,8 +216,8 @@ export function loadService(source: string): Service {
   }
   const mcp = root.protocol === "mcp"
   if (root.protocol !== undefined && !mcp) throw new Invalid("protocol", "is unsupported")
-  if (mcp && (!root.vault || credential.header !== "X-API-Key" || credential.variable !== "PIRLO_MCP_KEY"
-      || s.profile !== "pirlo-mcp")) throw new Invalid("protocol", "requires the MCP Vault profile")
+  if (mcp && (!root.vault || !(uses(MCP_KEY) || uses(BEARER))))
+    throw new Invalid("protocol", "requires a vault section and the MCP or bearer profile")
   const vault = root.vault === undefined ? undefined : vaultSpec(root.vault, params, mcp)
   const fieldNames = vault ? Object.keys(vault.fields) : []
   if (mcp && root.inputs !== undefined) throw new Invalid("inputs", "are not supported with MCP")
@@ -245,6 +263,7 @@ export function loadService(source: string): Service {
     provider: text(s.provider, "service.provider", name),
     variable: text(credential.variable, "service.credential.variable", variable),
     header: text(credential.header, "service.credential.header", /^[A-Za-z0-9-]{1,64}$/),
+    ...(credential.scheme === "bearer" ? { scheme: "bearer" as const } : {}),
     ...(s.endpoint === undefined ? { vault } : { endpoint: fixedEndpoint(s.endpoint) }),
     image, binary: text(sandbox.binary, "service.sandbox.binary", /^(\/[A-Za-z0-9._-]+)+$/),
     inputs: checkUsed(inputs, operations), operations,

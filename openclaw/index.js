@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { paired } from "./paired.js"
+import { headerValue, paired } from "./paired.js"
 
 const tools = {
   pirlo_list_access: "Show the camera API operation this worker may request and how its code reaches the API.",
@@ -13,8 +13,8 @@ const tools = {
     + "in Pirlo and returns the outcome: active, denied or timed_out.",
   pirlo_access_status: "Check this session's grant again, waiting up to 90 seconds for a pending decision.",
   pirlo_execute: "Run your own Python 3.12 code in this worker's OpenShell sandbox while the grant is active. "
-    + "Read the base URL, routes, header and environment variable from pirlo_list_access. The variable holds a placeholder; "
-    + "OpenShell inserts the real key only on routes the owner approved, and other routes return 403. "
+    + "Read the base URL, routes, header and headerValue from pirlo_list_access. headerValue is Python: copy it exactly, "
+    + "including any \"Bearer \" in it. The environment variable it reads holds a placeholder; OpenShell inserts the real key only on routes the owner approved, and other routes return 403. "
     + "Print what you need: up to 4,000 characters of output come back.",
   pirlo_release_access: "Close this session's grant.",
 }
@@ -125,7 +125,7 @@ function tool(ctx, name, notify) {
         const { service, operations } = await call("operations")
         const { description, routes } = operations[role]
         details = { operation: role, description, routes, baseUrl: service.url, header: service.header,
-          credentialVariable: service.reference }
+          credentialVariable: service.reference, headerValue: headerValue(service.scheme, service.reference) }
       } else if (name === "pirlo_execute") {
         // Lab mode lists a run's files without saving them; paired mode saves them in the workspace.
         const { files, ...ran } = await call(path + "/execute", { code: input.code }, 90_000)

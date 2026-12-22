@@ -21,9 +21,13 @@ export function privateIPv4(host: string) {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
 }
 
-// Printable ASCII without spaces, so the key cannot split a header. Errors never include it.
-function secret(value: unknown) {
-  if (typeof value !== "string" || !/^[\x21-\x7e]{8,512}$/.test(value)) throw new Failure(400)
+// Printable ASCII without spaces, so the key cannot split a header, and "Bearer <token>" pasted whole is
+// refused rather than sent twice. Bearer tokens are often signed text well past an API key's length. Errors
+// never include the value.
+export const KEY_LIMIT = 512, TOKEN_LIMIT = 4096
+const keyLimit = (service?: ServiceDef) => service?.spec.scheme === "bearer" ? TOKEN_LIMIT : KEY_LIMIT
+function secret(value: unknown, service?: ServiceDef) {
+  if (typeof value !== "string" || !/^[\x21-\x7e]{8,}$/.test(value) || value.length > keyLimit(service)) throw new Failure(400)
   return value
 }
 
@@ -129,7 +133,8 @@ export class Vault {
       adapters: this.adapters.map(s => {
         const spec = s.spec.vault!
         return { service: s.id, title: s.title, hosts: spec.hosts, ports: spec.ports, fields: spec.fields, test: spec.test,
-          inputs: s.spec.inputs, ...(s.spec.web ? { web: true } : {}) }
+          inputs: s.spec.inputs, keyLimit: keyLimit(s), ...(s.spec.web ? { web: true } : {}),
+          ...(s.spec.scheme ? { scheme: s.spec.scheme } : {}) }
       }),
       items: this.items().map(item => ({ ...this.public(item), busy: this.busy.get(item.id) ?? null,
         step: this.busy.has(item.id) ? this.steps.get(item.id) ?? null : null, missing: this.missing(item), picked: this.picked.get(item.id) ?? null })),
@@ -265,7 +270,7 @@ export class Vault {
   // The secret as the service's rules allow it, and any copies its provider needs.
   private secret(service: ServiceDef, value: unknown): [string, Record<string, string>?] {
     const { web } = service.spec
-    if (!web) return [secret(value)]
+    if (!web) return [secret(value, service)]
     const password = webPassword(value)
     return [password, { [web.jsonVariable]: jsonCopy(password) }]
   }
@@ -526,13 +531,15 @@ export class Vault {
   dropView() {
     const d = this.draft
     if (!d || d.state !== "waiting" || d.expires <= this.now()) return { waiting: null }
-    return { waiting: { title: this.adapter(d.service).title, host: d.host, expires: d.expires } }
+    const service = this.adapter(d.service)
+    return { waiting: { title: service.title, host: d.host, expires: d.expires, keyLimit: keyLimit(service),
+      ...(service.spec.scheme ? { scheme: service.spec.scheme } : {}) } }
   }
 
   async dropKey(data: unknown) {
     only(data, ["key"])
-    const key = secret(data.key)
     const d = this.draft
+    const key = secret(data.key, d && this.adapters.find(s => s.id === d.service))
     if (!d || d.state !== "waiting" || d.expires <= this.now()) throw new Failure(410)
     // One key, once: the hand-off is spent before OpenShell is touched.
     d.state = "saving"

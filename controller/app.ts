@@ -10,7 +10,7 @@ import { Relay, relayConfig } from "./relay.ts"
 import { discover as lanDiscover, inspect as lanInspect } from "./lan.ts"
 import { privateIPv4 } from "./vault.ts"
 import { tailnetAddress } from "./listen.ts"
-import { EXECUTE_BODY_LIMIT, LOGIN_BODY_LIMIT, readJson as body } from "./http.ts"
+import { EXECUTE_BODY_LIMIT, KEY_BODY_LIMIT, LOGIN_BODY_LIMIT, readJson as body } from "./http.ts"
 import { Registry } from "./registry.ts"
 import { Push, type Post } from "./push.ts"
 
@@ -111,6 +111,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
         ...(operation.mcp ? { mcp: { tool: operation.mcp.tool, arguments: operation.mcp.arguments } } : {}),
         description: operation.description, mode: r.mode, seconds: r.seconds, expires: r.expires,
         baseUrl: info.url, header: info.header, credentialVariable: info.reference,
+        ...(info.scheme ? { scheme: info.scheme } : {}),
         ...(binding.web ? { browser: { start: binding.web.start, hosts: binding.web.hosts } } : {}),
         routes: service.routes(r.operation, binding), ...(inputs.length ? { inputs } : {}) }]
     })
@@ -168,7 +169,7 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
     if (req.url !== "/v1/drop" || !controller.vault) throw new Failure(404)
     if (req.method === "GET") return controller.vault.dropView()
     if (req.method !== "POST") throw new Failure(405)
-    return controller.vault.dropKey(await body(req))
+    return controller.vault.dropKey(await body(req, KEY_BODY_LIMIT))
   }
 
   async function route(req: IncomingMessage, verified: boolean) {
@@ -225,7 +226,8 @@ export async function start(env: NodeJS.ProcessEnv, runtime: Runtime, seams: Sea
       if (req.method === "GET" && setup === "discover") return { devices: await seams.discover() }
       if (req.method === "GET" && !item && !setup) return controller.vault.view()
       if (req.method !== "POST") throw new Failure(405)
-      const data = await body(req, action === "login" ? LOGIN_BODY_LIMIT : undefined)
+      const data = await body(req, action === "login" ? LOGIN_BODY_LIMIT
+        : action === "rotate" || !item && !setup ? KEY_BODY_LIMIT : undefined)
       if (setup === "inspect") return inspectDevice(data)
       if (setup === "drop") return controller.vault.openDrop(data)
       if (setup === "drop/close") return controller.vault.closeDrop(data)

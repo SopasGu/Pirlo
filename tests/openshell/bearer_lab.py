@@ -2,6 +2,10 @@
 
 prove() uses OpenShell alone, before any Pirlo code: where the token goes, where it never goes, what
 the sandbox and the logs hold, and what the same process can do after revocation.
+
+grants() then runs two whole grants through Pirlo with the same profile: a service imported from an OpenAPI
+description, and an MCP server. For each: add the token, test it, request, approve, use, refuse what was not
+approved, revoke, confirm closed.
 """
 import base64
 import hashlib
@@ -174,6 +178,7 @@ def prove(work):
                   f"{HOST}:{CLOSED_PORT}": serve(("0.0.0.0", CLOSED_PORT), *pair, TOKEN),
                   f"{LAN}:443": serve((LAN, 443), work / "lan.pem", work / "lan.key", TOKEN)}
         for s in (service, *others.values()):
+            cleanup.callback(s.server_close)
             cleanup.callback(s.shutdown)
 
         cli("profile", "lint", "-f", str(PROFILE))
@@ -287,5 +292,213 @@ r = c.getresponse(); print(r.status, r.getheaders(), r.read())
           "and nothing after revocation", flush=True)
 
 
+# What an agent's code does, built from what the plugin lists: `headerValue` is copied in, as SKILL.md says.
+# Each call prints its status; a request OpenShell refuses comes back as 403.
+AGENT = """
+import os, time, urllib.error, urllib.request
+BASE = {base!r}
+HEADERS = {{{header!r}: {value}}}
+def call(method, path, headers=HEADERS):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(BASE + path, headers=headers, method=method), timeout=15) as r:
+            return r.status
+    except urllib.error.HTTPError as error:
+        return error.code
+    except Exception as error:
+        return type(error).__name__
+"""
+
+
+def header_value(cell):
+    """The Python the real plugin gives an agent for this service's header."""
+    return subprocess.check_output(["node", "--input-type=module", "-e",
+        "import { headerValue } from './openclaw/paired.js'; console.log(headerValue(...JSON.parse(process.argv[1])))",
+        json.dumps([cell.get("scheme"), cell["credentialVariable"]])], cwd=ROOT, text=True, timeout=30).strip()
+
+
+def sandboxes():
+    return {s["name"] for s in json.loads(subprocess.check_output(["openshell", "sandbox", "list", "--output", "json"],
+                                                                 timeout=30))["sandboxes"]}
+
+
+def grants(work):
+    from agents_lab import Gateway, call, providers, responses, start, tested, tls, wait_owner
+    from mcp_lab import FIXTURE, Server
+    from storage import storage
+    from vault_lab import LAN
+
+    class BearerMcp(Server):
+        def authorized(self):
+            sent = self.headers.get_all("Authorization") or []
+            self.server.sent.append(sent)
+            return sent == ["Bearer " + self.server.key]
+
+    log = work / "bearer-controller.log"
+    # The MCP service file, generated from an owner's selection exactly as docs/mcp.md says.
+    selection = work / "selection.json"
+    selection.write_text(json.dumps(dict(json.loads((FIXTURE / "selection.json").read_text()), auth="bearer")))
+    service_file = work / "bearer-mcp.json"
+    service_file.write_text(subprocess.check_output([sys.executable, str(ROOT / "controller/import-mcp.py"),
+                                                     str(FIXTURE / "list.json"), str(selection)], text=True, timeout=60))
+    spec = (ROOT / "tests/console/bearer-openapi.yaml").read_text()
+    checks = []
+    with ExitStack() as cleanup:
+        notes = serve((LAN, 443), work / "lan.pem", work / "lan.key", TOKEN, LONG)
+        cleanup.callback(notes.shutdown)
+        mcp = ThreadingHTTPServer(("0.0.0.0", 18773), BearerMcp)
+        mcp.changed, mcp.calls, mcp.sent = False, [], []
+        tls(mcp, work, LONG)
+        cleanup.callback(mcp.shutdown)
+        stop = start(work, cleanup, log, service_file, "bearer.db")
+
+        # The owner imports the description. Without their choice of a bearer token, nothing that needs one is offered.
+        path = "catalog/openapi/"
+        assert call(path + "preview", dict(spec=spec))["auth"] == dict(use="bearer", supported=True, header="Authorization")
+        choice = dict(spec=spec, title="Notes", base="https://" + LAN, operations=["GET /v1/notes"], test="GET /v1/me", seconds=120)
+        assert call(path + "review", choice) == dict(refused="selection")
+        choice["auth"] = "bearer"
+        view = call(path + "review", choice)
+        assert (view["header"], view["profile"], view["auth"]) == ("Authorization", "pirlo-bearer", "bearer"), view
+        service = call(path + "register", dict(selection=choice, revision=view["revision"], confirm=True))["registered"]
+
+        # Add the token, alone. A pasted "Bearer …" is refused; a token OpenShell can hold but the service refuses is reported.
+        place = dict(service=service, host=LAN, port=443, fields={})
+        call("vault", dict(place, key="Bearer " + TOKEN), expected=400)
+        item = call("vault", dict(place, key=LONG))
+        assert tested(item) == "ok"
+        item = call(f"vault/{item['id']}/rotate", dict(key=secrets.token_hex(32)))
+        assert tested(item) == "key_rejected"
+        item = call(f"vault/{item['id']}/rotate", dict(key=TOKEN))
+        assert tested(item) == "ok"
+        tests = [(r["method"], r["path"], dict(r["headers"]).get("User-Agent")) for r in notes.seen]
+        assert tests == [("GET", "/v1/me", "Pirlo")] * 3, tests
+        assert [authorizations(r) for r in notes.seen][::2] == [["Bearer " + LONG], ["Bearer " + TOKEN]]
+        checks.append(("Add and test", "4,096-character token accepted and tested; a wrong one reported as rejected; pasted `Bearer …` refused"))
+
+        # An agent finds it, asks, and gets nothing until the owner approves.
+        token = call("pair", dict(code=call("pairings", {})["code"], name="bearer-lab"), token=None)["token"]
+        gateway, session = Gateway(token), secrets.token_hex(32)
+        call("agents", dict(agents=["reader"]), token)
+        cells = {c["resource"]: c for c in call("access", token=token, headers=gateway.headers("reader", session))}
+        cell = cells[item["id"]]
+        assert (cell["header"], cell["scheme"], cell["credentialVariable"]) == ("Authorization", "bearer", VARIABLE), cell
+        assert header_value(cell) == f'"Bearer " + os.environ["{VARIABLE}"]'
+        agent = AGENT.format(base=cell["baseUrl"], header=cell["header"], value=header_value(cell))
+
+        def approved(resource, operation):
+            grant = gateway.request("reader", session, resource, operation)
+            assert grant["state"] == "requested"
+            call(f"grants/{grant['id']}/decision", dict(revision=grant["revision"], decision="approve"))
+            gateway.wait("reader", session, grant)
+            return grant
+
+        def closed(grant):
+            """Revoked by the owner: the grant, its sandbox and the agent's access are all gone."""
+            call(f"grants/{grant['id']}/revoke", {})
+            record = wait_owner(grant)
+            assert record["reason"] == "revoked" and grant["sandbox"] not in sandboxes(), record
+            return record
+
+        waiting = gateway.request("reader", session, item["id"], cell["operation"])
+        gateway.run("reader", session, waiting, agent + "print(call('GET', '/v1/notes'))", expected=409)
+        call(f"grants/{waiting['id']}/decision", dict(revision=waiting["revision"], decision="deny"))
+        assert len(notes.seen) == 3, "a request arrived before approval"
+        grant = approved(item["id"], cell["operation"])
+        notes.seen.clear()
+        ran = gateway.run("reader", session, grant, agent + """
+print("approved", call("GET", "/v1/notes"))
+for method, path in (("DELETE", "/v1/notes"), ("GET", "/v1/me"), ("GET", "/v1/status"), ("GET", "/v1/notes/1"), ("POST", "/v1/search")):
+    print("other", call(method, path))
+print("header", call("GET", "/v1/notes", {"X-Token": HEADERS["Authorization"]}))
+print("bare", call("GET", "/v1/notes", {"Authorization": os.environ["PIRLO_BEARER_TOKEN"]}))
+print("held", HEADERS, dict(os.environ))
+""")
+        lines = ran["output"].splitlines()
+        assert ran["exit"] == 0 and lines[:8] == ["approved 200"] + ["other 403"] * 5 + ["header 403", "bare 401"], ran
+        assert lines[8].startswith("held {'Authorization': 'Bearer ") and not holds(ran["output"], TOKEN, LONG)
+        assert [(r["method"], r["path"], authorizations(r)) for r in notes.seen] == [
+            ("GET", "/v1/notes", ["Bearer " + TOKEN]), ("GET", "/v1/notes", [TOKEN])], len(notes.seen)
+        assert not any(elsewhere(r, TOKEN) for r in notes.seen)
+        checks.append(("Use", "The agent's code, with the plugin's own `headerValue`, got 200 with exactly one right header"))
+        checks.append(("Refuse", "Five other routes, and the token in another header, got 403 and never reached the service"))
+
+        # Revoked while the agent's code is calling: the calls stop, and nothing arrives once the grant is closed.
+        notes.seen.clear()
+        result = []
+        loop = threading.Thread(target=lambda: result.append(gateway.run("reader", session, grant, agent + """
+until = time.time() + 28
+while time.time() < until:
+    call("GET", "/v1/notes")
+    time.sleep(0.2)
+""", expected=(200, 409))))
+        loop.start()
+        for _ in range(100):
+            if len(notes.seen) >= 3:
+                break
+            time.sleep(0.1)
+        during = len(notes.seen)
+        assert during >= 3, "the agent's code never reached the service"
+        closed(grant)
+        after = len(notes.seen)
+        loop.join(timeout=60)
+        time.sleep(2)
+        assert not loop.is_alive() and len(notes.seen) == after, (after, len(notes.seen))
+        gateway.run("reader", session, grant, agent + "print(call('GET', '/v1/notes'))", expected=409)
+        checks.append(("Revoke", f"Revoked while the code was calling (after {during} calls): sandbox gone, 0 calls after it closed, another run refused"))
+
+        # A restart loads the saved import with its scheme, and the token still works.
+        stop()
+        stop = start(work, cleanup, log, service_file, "bearer.db")
+        assert tested(item) == "ok"
+        saved = next(a for a in call("vault")["adapters"] if a["service"] == service)
+        assert saved["scheme"] == "bearer"
+        call(f"vault/{item['id']}/remove", {})
+        call(f"catalog/{service}/remove", {})
+        assert item["provider"] not in providers()
+
+        # The MCP server: the same steps, with Pirlo's own client sending the token.
+        tool = call("vault", dict(service="camera-mcp", host=HOST, port=18773, key=LONG, fields={}))
+        assert tested(tool) == "ok" and mcp.ledger == ["initialize", "notifications/initialized", "tools/list"], mcp.ledger
+        cell = next(c for c in call("access", token=token, headers=gateway.headers("reader", session)) if c["resource"] == tool["id"])
+        assert cell["mcp"]["tool"] == "move_camera"
+        grant = approved(tool["id"], cell["operation"])
+        # OpenShell itself refuses another tool on this grant, whoever asks.
+        body = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="delete_camera", arguments={})))
+        assert inside(grant["sandbox"], f"""
+import http.client, os
+c = http.client.HTTPSConnection("{HOST}", 18773, timeout=15)
+c.request("POST", "/mcp", {body!r}, {{"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-11-25", "Authorization": "Bearer " + os.environ["{VARIABLE}"]}})
+print(c.getresponse().status)
+""").strip() == "403"
+        assert not mcp.calls
+        execute, headers, valid = f"grants/{grant['id']}/execute", gateway.headers("reader", session), dict(camera="front_door", preset=1)
+        for bad in (dict(valid, camera="backyard"), dict(valid, extra=True)):
+            call(execute, dict(arguments=bad), token, 403, headers)
+        call(execute, dict(code="print(1)"), token, 400, headers)
+        ran = call(execute, dict(arguments=valid), token, 200, headers)
+        assert ran["exit"] == 0 and "moved" in ran["output"] and mcp.calls == [dict(name="move_camera", arguments=valid)], ran
+        assert mcp.sent and all(sent == ["Bearer " + LONG] for sent in mcp.sent), [len(sent) for sent in mcp.sent]
+        count = len(mcp.sent)
+        closed(grant)
+        call(execute, dict(arguments=valid), token, 409, headers)
+        assert len(mcp.sent) == count
+        call(f"vault/{tool['id']}/remove", {})
+        assert tool["provider"] not in providers()
+        checks.append(("MCP", f"Tested, approved, one tool call, another tool refused by OpenShell, revoked; {count} requests, each with exactly one right header"))
+        stop()
+
+    stored = {p.name: p.read_bytes() for p in work.glob("bearer.db*")}
+    places = {**logs(work), **stored, "controller log": log.read_bytes(), "API responses": b"\n".join(responses)}
+    assert stored and responses
+    leaks = [name for name, data in places.items() if holds(data, TOKEN, LONG)]
+    assert not leaks and not storage(TOKEN, work)["key_hits"], leaks
+    checks.append(("Custody", f"No token in Pirlo's database, controller log, {len(responses)} API responses, OpenShell's log and files, or container records"))
+    summary("### Bearer · two grants through Pirlo\n\n| Check | Verified result |\n| --- | --- |\n"
+            + "\n".join(f"| {name} | {result} |" for name, result in checks))
+    print("PASS: a bearer token through Pirlo for an OpenAPI import and an MCP server, from adding it to a closed grant", flush=True)
+
+
 if __name__ == "__main__":
     prove(Path(sys.argv[1]))
+    grants(Path(sys.argv[1]))

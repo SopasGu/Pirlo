@@ -16,12 +16,14 @@ function show() {
   const ready = !!waiting && !sent
   $("key").disabled = $("send").disabled = !ready
   $("key").hidden = $("send").hidden = !ready
+  $("hint").hidden = !ready || waiting.scheme !== "bearer"
   if (sent) return
   if (!waiting) {
     $("for").textContent = "Waiting for your phone…"
     return
   }
   const left = Math.max(0, Math.ceil((waiting.expires - Date.now()) / 1000))
+  $("key").maxLength = waiting.keyLimit
   $("for").textContent = `${waiting.title} · ${waiting.host} · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`
   if (document.activeElement !== $("key")) $("key").focus()
 }
@@ -43,6 +45,10 @@ $("drop").addEventListener("submit", async event => {
   const key = $("key").value
   $("key").value = ""
   if (!waiting || !key) return
+  if (waiting.scheme === "bearer" && /^\s*bearer\s/i.test(key)) {
+    $("hint").classList.add("warn")
+    return
+  }
   sent = true
   show()
   $("for").textContent = "Saving…"

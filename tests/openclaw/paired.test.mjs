@@ -1,10 +1,11 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createServer } from "node:http"
 import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { agentIds, brief, paired, saveFiles, sessionAgent } from "../../openclaw/paired.js"
+import { agentIds, brief, descriptions, GUIDANCE, headerValue, paired, saveFiles, sessionAgent } from "../../openclaw/paired.js"
 
 const TOKEN = "c".repeat(64)
 const GRANT = "00000000-0000-4000-8000-0000000000aa"
@@ -365,4 +366,34 @@ test("a website login: the agent learns it writes JavaScript in a signed-in brow
     assert.match(h.guidance[0], /Never ask the user for the password/)
     assert.match(brief([site]), /Example Shop: The owner's account on shop\.example\.test/)
   } finally { await fake.close() }
+})
+
+test("agents get the header's value as code to copy, with Bearer only where the service needs it", async () => {
+  const bearer = { ...cell, resource: "notes", header: "Authorization", credentialVariable: "PIRLO_BEARER_TOKEN", scheme: "bearer" }
+  const mcp = { ...bearer, resource: "tools", mcp: { tool: "search", arguments: {} } }
+  const fake = await pirlo({ access: [cell, bearer, mcp] })
+  try {
+    const h = host(fake)
+    await h.start()
+    const [plain, token, tool] = (await h.tool("pirlo_list_access").execute("call", {})).details.access
+    assert.deepEqual([plain.header, plain.headerValue], ["X-API-Key", 'os.environ["PROTECT_API_KEY"]'])
+    assert.deepEqual([token.header, token.headerValue], ["Authorization", '"Bearer " + os.environ["PIRLO_BEARER_TOKEN"]'])
+    // Pirlo's own client calls MCP tools, so there is no header for the agent to write.
+    assert.ok(!("headerValue" in tool))
+    // It is the Python it claims to be.
+    const run = value => execFileSync("python3", ["-c", "import os; print(" + value + ")"], { encoding: "utf8",
+      env: { PATH: process.env.PATH, PROTECT_API_KEY: "ref", PIRLO_BEARER_TOKEN: "ref" } }).trim()
+    assert.deepEqual([run(plain.headerValue), run(token.headerValue)], ["ref", "Bearer ref"])
+    assert.equal(headerValue(undefined, "X"), 'os.environ["X"]')
+  } finally { await fake.close() }
+})
+
+test("every place that teaches an agent to send a key names headerValue", () => {
+  const skill = readFileSync(new URL("../../openclaw/skills/pirlo/SKILL.md", import.meta.url), "utf8")
+  assert.match(skill, /HEADERS = \{"<header>": <headerValue>\}/)
+  for (const text of [skill, GUIDANCE, descriptions.pirlo_execute]) {
+    assert.match(text, /headerValue/)
+    assert.match(text, /Bearer/)
+    assert.doesNotMatch(text, /os\.environ\["<credentialVariable>"\]/)
+  }
 })

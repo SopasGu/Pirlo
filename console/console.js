@@ -658,9 +658,10 @@ function wizard(v) {
       <dt>Fingerprint</dt><dd><code>${grouped(w.cert.sha256)}</code></dd>
       <dt>Expires</dt><dd>${new Date(w.cert.notAfter).toLocaleDateString([], { year: "numeric", month: "short" })}</dd></dl>
       <div class="actions">${cancel}<button type="button" class="primary" data-action="wiz-trust">Trust</button></div>`
-  if (w.step === "key") body = `<form id="wiz-key">${head("API key", escapeText(w.name ?? w.host))}${error}
-      <input id="vault-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="512"
-        aria-label="API key" required>
+  if (w.step === "key") body = `<form id="wiz-key">${head(keyText(a).title, escapeText(w.name ?? w.host))}${error}
+      <input id="vault-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="8" maxlength="${keyText(a).max}"
+        aria-label="${keyText(a).title}" required>
+      ${keyText(a).hint ? `<p>${keyText(a).hint}</p>` : ""}
       <div class="actions">${cancel}<button class="primary">Save</button></div>
       ${data.keyPage ? `<button type="button" class="link" data-action="wiz-pc">Paste it on your PC instead</button>` : ""}</form>`
   if (w.step === "login") {
@@ -768,7 +769,7 @@ const blockText = {
   param_repeat: "A parameter appears twice.",
   path_secret_like: "The path looks like it holds a key.",
   method_override: "Declares a method-override parameter.",
-  auth_unsupported: "Needs authentication the trusted profile cannot supply",
+  auth_unsupported: "Takes a key sent another way",
   method_unsupported: "Pirlo does not grant this method.",
   operation_invalid: "Pirlo cannot read this operation.",
   parameters_invalid: "Pirlo cannot read its parameters.",
@@ -777,7 +778,7 @@ const blockText = {
 const authText = {
   http_bearer: "a bearer token", http_basic: "basic auth", http_other: "HTTP auth", oauth2: "OAuth 2",
   openidconnect: "OpenID Connect", mutualtls: "mutual TLS", apikey_query: "a key in the query", apikey_cookie: "a key in a cookie",
-  apikey_other_header: "a key in another header", combined: "several schemes at once", supported: "X-API-Key",
+  apikey_other_header: "a key in another header", combined: "several schemes at once", supported: "the key you chose", api_key: "a key in X-API-Key",
   external_ref: "an external scheme", undefined_scheme: "an undefined scheme", unknown: "an unknown scheme", invalid: "an invalid requirement",
 }
 const noteText = {
@@ -790,6 +791,12 @@ const noteText = {
   format_guessed: () => "Field format guessed",
   auth: n => "needs " + n.map(k => authText[k] ?? k).join(", "),
 }
+// How the owner's key is sent: the owner's choice, never the description's.
+const wayText = { api_key: "API key (X-API-Key)", bearer: "Bearer token (Authorization)" }
+// What a service's key is called, and how to paste it. The word Bearer is added for the owner.
+const keyText = a => a?.scheme === "bearer" ? { title: "Bearer token", max: a.keyLimit,
+  hint: "Paste the token alone, without the word Bearer." } : { title: "API key", max: a?.keyLimit ?? 512, hint: "" }
+const wordBearer = (a, key) => a?.scheme === "bearer" && /^\s*bearer\s/i.test(key)
 const refusals = {
   empty: "The file is empty.",
   too_large: "The description is larger than 1 MiB.",
@@ -862,7 +869,7 @@ function catalogHome(c) {
     <form class="panel vault-form" id="import-form"><span class="eyebrow">Import an OpenAPI description</span><h2>Another API</h2>
       <label for="import-file">OpenAPI 3.0 or 3.1, JSON or YAML</label>
       <input id="import-file" type="file" accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml">
-      <p>Key in the ${escapeText(c.importProfile.header)} header, over HTTPS. You review everything before it's added.</p>
+      <p>Takes an API key in X-API-Key or a bearer token, over HTTPS. You review everything before it's added.</p>
     </form>
     ${registered ? `<div class="panel"><span class="eyebrow">Added services</span>${registered}</div>` : ""}
     ${history ? `<div class="panel"><span class="eyebrow">Catalog history</span>${history}</div>` : ""}`
@@ -886,7 +893,6 @@ function importSelect(s) {
   const remarks = p.serverNotes.map(n => serverNotes[n]).filter(Boolean)
   return `<div class="panel"><span class="eyebrow">OpenAPI ${escapeText(p.version)} · read by Pirlo</span><h2>Choose operations</h2>
       <p>${p.counts.importable} of ${count(p.counts.total, "operation")} can be imported.</p>
-      ${p.auth.supported ? "" : `<p class="warn">No security scheme sends a key in the ${escapeText(p.auth.header)} header, so only operations without authentication can be imported.</p>`}
     </div>
     <form class="panel vault-form" id="import-select">
       <label for="import-title">Name in Pirlo</label>
@@ -895,6 +901,10 @@ function importSelect(s) {
       <input id="import-base" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" required value="${escapeText(s.base)}">
       <p>${servers ? "The description suggests " + servers + ". It is unverified: check that this is the service you mean." : "Enter the service's address."}
         ${remarks.length ? " It also " + escapeText(remarks.join("; ")) + "." : ""}</p>
+      <label for="import-auth">How your key is sent</label>
+      <select id="import-auth">${data.catalog.importProfiles.map(x => `<option value="${x.auth}"${x.auth === p.auth.use ? " selected" : ""}>${wayText[x.auth]}</option>`).join("")}</select>
+      <p>${p.auth.supported ? "The description lists this. Check it in the service's own documentation."
+        : `<span class="warn">The description lists no key sent this way, so only operations that describe no authentication can be imported.</span>`}</p>
       <fieldset class="picks"><legend>Operations agents may request</legend>
       ${usable.map((c, i) => `<label class="choice"><input type="checkbox" id="import-op-${i}" data-key="${escapeText(c.key)}"${s.selected.includes(c.key) ? " checked" : ""}>
         <span><strong>${mono(label(c))}</strong><small>${c.writes ? "Can change data" : "Read"}${notes(c).map(n => " · " + escapeText(n)).join("")}</small></span></label>`).join("")
@@ -921,7 +931,7 @@ function importReview(s) {
   return `<article class="panel" id="import-review"><span class="eyebrow">Review before adding</span><h2>${escapeText(r.title)}</h2>
     <dl><dt>Destination</dt><dd>${escapeText(d.host)}:${d.port}</dd>
     <dt>Base path</dt><dd>${d.basePath ? mono(d.basePath) : "None"}</dd>
-    <dt>Key</dt><dd>Sent whole in ${escapeText(r.header)}, held by OpenShell</dd>
+    <dt>Key</dt><dd>${r.auth === "bearer" ? `Sent as ${mono(r.header + ": Bearer")} and your token` : "Sent whole in " + escapeText(r.header)}, held by OpenShell</dd>
     <dt>OpenShell profile</dt><dd>${escapeText(r.profile)}</dd>
     <dt>Key test</dt><dd>${mono(r.test.method + " " + r.test.route)}</dd>
     <dt>Longest grant</dt><dd>${duration(r.maxSeconds)}</dd>
@@ -962,7 +972,8 @@ function captureImport() {
 
 function importSelection(s) {
   const fields = Object.fromEntries(importFields(s).map(f => [f.name, s.formats[f.name] ?? f.format]))
-  return { spec: s.spec, title: s.title, base: s.base, operations: s.selected, test: s.test, fields, seconds: s.seconds }
+  return { spec: s.spec, title: s.title, base: s.base, operations: s.selected, test: s.test, fields, seconds: s.seconds,
+    auth: s.preview.auth.use }
 }
 
 async function readImport(input) {
@@ -980,6 +991,19 @@ async function readImport(input) {
       base: preview.servers[0]?.url ?? "https://", test: test?.key ?? "" }
     render()
     message(preview.counts.importable ? "Choose what agents may request." : "Nothing can be imported.")
+  })
+}
+
+// Another way of sending the key can open other operations: read the description again, keep what still fits.
+function changeImportAuth(auth) {
+  const s = importState
+  vaultCall("catalog/openapi/preview", { spec: s.spec, auth }, "", catalogErrors, preview => {
+    if (preview.refused || importState !== s) return message(refusals[preview.refused] ?? "Pirlo cannot import this file.")
+    const usable = preview.candidates.filter(c => !c.blocked)
+    Object.assign(s, { preview, selected: s.selected.filter(key => usable.some(c => c.key === key)),
+      test: (usable.find(c => c.testable && c.key === s.test) ?? usable.find(c => c.testable))?.key ?? "" })
+    quiet()
+    render()
   })
 }
 
@@ -1296,6 +1320,7 @@ main.addEventListener("change", event => {
   // A different set of operations can need different fields: show their formats.
   if (event.target.closest("#import-select")) {
     captureImport()
+    if (event.target.id === "import-auth") return changeImportAuth(event.target.value)
     if (event.target.dataset.key) render()
     return
   }
@@ -1448,9 +1473,11 @@ const isLogin = id => !!data.vault?.items.find(i => i.id === id)?.web
 
 function rotateDialog(id) {
   const login = isLogin(id)
+  const { title, max, hint } = keyText(adapterOf(data.vault.items.find(i => i.id === id)?.service))
   modal.innerHTML = `<form id="vault-rotate" data-item="${id}"><h2 id="dialog-title">New ${login ? "password" : "key"}</h2>
-    <input id="vault-new-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" ${login ? 'maxlength="256"' : 'minlength="8" maxlength="512"'}
-      required aria-label="New ${login ? "password" : "API key"}">
+    <input id="vault-new-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" ${login ? 'maxlength="256"' : `minlength="8" maxlength="${max}"`}
+      required aria-label="New ${login ? "password" : title}">
+    ${hint ? `<p id="vault-key-hint">${hint}</p>` : ""}
     <div class="actions"><button type="button" class="secondary" data-action="cancel">Cancel</button>
     <button class="primary">Save</button></div></form>`
   modal.showModal()
@@ -1473,7 +1500,8 @@ document.addEventListener("submit", event => {
     const payload = { service: w.service, host: w.host, port: w.port, key: $("#vault-key").value, ...(w.cert ? { pin: w.cert.sha256 } : {}) }
     // The key leaves the page once, in this request, and is not kept.
     $("#vault-key").value = ""
-    w.error = ""
+    w.error = wordBearer(adapterOf(w.service), payload.key) ? keyText(adapterOf(w.service)).hint : ""
+    if (w.error) return render()
     return vaultCall("vault", payload, "", vaultErrors, item => {
       Object.assign(w, { step: "pick", item: item.id })
       advance()
@@ -1557,6 +1585,8 @@ document.addEventListener("submit", event => {
   if (form.id === "vault-rotate") {
     const payload = { key: $("#vault-new-key").value }
     $("#vault-new-key").value = ""
+    if (wordBearer(adapterOf(data.vault.items.find(i => i.id === form.dataset.item)?.service), payload.key))
+      return $("#vault-key-hint").classList.add("warn")
     const saved = isLogin(form.dataset.item) ? "Password saved" : "Key saved"
     return vaultCall("vault/" + form.dataset.item + "/rotate", payload, saved, vaultErrors, () => {
       // A new key is a new revision: the flow reads the list or checks again on its own.

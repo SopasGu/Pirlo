@@ -293,12 +293,12 @@ export class Controller {
 
   async execute(id: string, client: string, data: unknown) {
     const grant = this.assigned(id, client)
-    const { mcp, header, variable } = grant.scope
+    const { mcp, header, scheme, variable } = grant.scope
     let code: string
     if (mcp) {
       fields(data, ["arguments"])
       const args = authorize(mcp.rule, data.arguments)
-      code = mcpProgram({ host: mcp.host, port: mcp.port, path: mcp.path, header, variable }, [mcp.rule], args)
+      code = mcpProgram({ host: mcp.host, port: mcp.port, path: mcp.path, header, scheme, variable }, [mcp.rule], args)
     } else {
       fields(data, ["code"])
       if (typeof data.code !== "string" || !data.code.trim() || data.code.length > CODE_LIMIT || data.code.includes("\0"))

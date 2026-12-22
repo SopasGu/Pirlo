@@ -27,6 +27,8 @@ jobs:
         run: node tests/console/onboard.cjs
       - name: Add, check, approve and edit a website login from the phone
         run: node tests/console/login.cjs
+      - name: Import a service that takes a bearer token and paste its token
+        run: node tests/console/bearer.cjs
       - name: Build and test the standalone sample
         run: |
           node tests/console/build.mjs
