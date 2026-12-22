@@ -168,13 +168,14 @@ with ExitStack() as cleanup:
     began = time.time()
     while True:
         record = gw.get("shopper", session, grant)
-        step = next(g for g in call("grants") if g["id"] == grant["id"]).get("step")
+        step = next(g for g in call("console")["grants"] if g["id"] == grant["id"]).get("step")
         if step and step["text"] not in seen:
             seen.append(step["text"])
         if record["state"] == "active":
             break
         assert record["state"] in ("approved", "provisioning"), record
         time.sleep(0.2)
+    assert "Signing in to the website in the sandbox's browser" in seen and "Detaching the password with OpenShell" in seen, seen
     print(f"Grant ready in {time.time() - began:.0f} s. Steps shown: {'; '.join(seen)}")
     assert with_password(shop, since) == ["/login"], requests(shop, since)
 
