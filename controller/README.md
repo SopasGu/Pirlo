@@ -93,6 +93,15 @@ When the service file has a `vault` section (see `services/protect/operations.ya
 | `POST /v1/vault/{id}/rotate` | Replace the key with `{"key"}`. Refused with 409 while a grant on it is live. Pending requests are denied with `credential_changed`. |
 | `POST /v1/vault/{id}/remove` | Delete the OpenShell provider, confirm it is gone, then delete the record. Same 409 rule. |
 
+**Website logins** are Vault items too, and `test`, `rotate` and `remove` work the same on them.
+
+| HTTP request | Behavior |
+| --- | --- |
+| `POST /v1/logins` | Add `{"web": {"start", "user", "title"?, "signin"?, "hosts"?, "passwordHosts"?}, "password"}`. Addresses are `https://` with a host name. The password goes only to `passwordHosts`: the sign-in page's own host unless the owner names another. A 400 carries a `reason`. |
+| `POST /v1/vault/{id}/login` | Change everything but the password with `{"web"}`. Same 409 rule as `rotate`. |
+
+A login's check signs in and reports `ok`, `password_rejected`, `needs_code`, `no_form`, `unsupported_form`, `password_elsewhere` (with the `host`), `elsewhere`, `not_signed_in`, `tls`, `unreachable`, `upstream_error` or `setup_failed`, and in `refused` the hosts its pages asked for beyond the login's own. A grant that cannot sign in closes with `signin_` and that result as its reason. After `password_rejected`, new grants get 409 until the owner checks or changes the login. A password is 1 to 256 characters, any but control characters. [`browser.mjs`](browser.mjs) is the program that signs in and then runs the agent's JavaScript; [`web.ts`](web.ts) holds the policies for both ([D57](../docs/decisions.md)).
+
 A key is 8 to 512 printable ASCII characters. It is never stored, logged or returned. A self-signed destination needs its certificate authority in the OpenShell gateway's `additional_ca_bundle` before the test can pass (decision D45).
 
 ## Lifecycle and limits

@@ -1,6 +1,6 @@
 # Pirlo
 
-**Pirlo lets your AI agents use your accounts without ever holding your keys.** You put a key in Pirlo once. An agent asks for one specific thing, you see exactly what and approve it on your phone, and NVIDIA OpenShell lets that agent's code reach only those routes, with the key inserted outside the agent's reach. When the time is up, access ends and Pirlo shows you that it did.
+**Pirlo lets your AI agents use your accounts without ever holding your keys or passwords.** You put a key or a [website login](#website-logins) in Pirlo once. An agent asks for one specific thing, you see exactly what and approve it on your phone, and NVIDIA OpenShell lets that agent's code reach only those routes, with the key inserted outside the agent's reach. When the time is up, access ends and Pirlo shows you that it did.
 
 Pirlo is a general credential broker built on OpenShell. Any HTTP API that can be described as exact routes can be added: from a short service file, an OpenAPI import, or an MCP server. **OpenClaw is the first client**; other agent runtimes can use the same protocol.
 
@@ -30,12 +30,32 @@ The numbers match the steps above.
 
 The model's text never chooses the destination or the policy. [Set up Pirlo](docs/setup.md) installs this layout.
 
+## Website logins
+
+Some accounts have no API key, only a website. In the Vault, tap **Add a website login** and enter the website, your user name and password. Pirlo signs in once to check it, and tells you what to fix if it can't.
+
+When you approve an agent's request, Pirlo does this in a fresh OpenShell sandbox:
+
+1. **Pirlo signs in,** with its own program, before any agent code is in the sandbox. It types a placeholder into the password field. OpenShell swaps in the real password as the form leaves the sandbox, and only for the host you allowed.
+2. **The password is taken away.** Pirlo applies the approved policy, detaches the password from the sandbox and checks with OpenShell that neither it nor its placeholder is left.
+3. **The agent gets the browser.** Its code runs with a browser page that is already signed in. It never has the password.
+
+Each login has two operations, with their own rules. **View pages** lets the browser read; OpenShell refuses every request that sends something. **Use the account** allows anything the account can do. The browser can reach only the websites in that login. When the check sees that pages need another website, Pirlo names it and you choose.
+
+**Know the limits.**
+
+- **The signed-in session is in the sandbox.** The agent's code can read its cookies. Pirlo deletes the sandbox when access ends, but it can't sign out at the website yet: if the agent's code sent a cookie out in its output, that session works until the website ends it. The approval card says so.
+- **View pages blocks by request type.** A website that changes something when a page is merely opened would still change it, and some sites need the blocked requests just to show a page.
+- **A page can show private things,** and text on a page can try to steer the agent. Approve **Use the account** with that in mind, for one task at a time.
+- **Not supported:** accounts that ask for a code or a CAPTCHA, passkeys, "Sign in with…" buttons, live connections (WebSockets), and websites on your own network.
+- **After a refused password Pirlo stops trying** until you change it, so the account isn't locked.
+
 ## Concepts
 
 | Term | Meaning |
 | --- | --- |
 | **Service** | An upstream API: an OpenShell provider profile and a Pirlo operations file. Neither contains a secret. |
-| **Vault item** | One key for one service at one destination. OpenShell holds it encrypted; Pirlo refers to it by name and never reads it. |
+| **Vault item** | One key for one service at one destination, or one website login. OpenShell holds it encrypted; Pirlo refers to it by name and never reads it. |
 | **Operation** | A named action, such as *View cameras*, mapped to an exact set of HTTP methods and paths. |
 | **Input** | A value the agent supplies with each request, such as a camera or device ID. It fills one path segment, checked against a strict format and, when the device has one, its own list. |
 | **Rule** | The owner's choice for one agent × Vault item × operation: Never, Ask or Automatic, with a longest duration. Until the owner chooses, the agent may ask once and the owner's answer becomes the rule (see [Agent experience](docs/agent-experience.md)). |
@@ -142,8 +162,8 @@ Every workflow runs on fresh GitHub-hosted runners with synthetic keys and stand
 | Workflow | What it proves |
 | --- | --- |
 | [Controller checks](.github/workflows/controller.yml) | Strict TypeScript and the lifecycle, Vault, rules, inputs and pairing tests. |
-| [Mobile console](.github/workflows/console.yml) | A phone browser adds keys (one through the desktop key page), sees a request's values by name, and the real controller and OpenShell run a grant end to end. Its artifact includes an offline preview. |
-| [OpenShell qualification](.github/workflows/openshell.yml) | OpenShell's own behaviour, then Pirlo's grants against live sandboxes. With **relay** on: a self-signed device reached only through the pinned relay, a certificate swap refused before any byte is sent, and recovery after the owner trusts the new one. |
+| [Mobile console](.github/workflows/console.yml) | A phone browser adds keys (one through the desktop key page) and a website login, sees a request's values by name, and the real controller and OpenShell run a grant end to end. Its artifact includes an offline preview. |
+| [OpenShell qualification](.github/workflows/openshell.yml) | OpenShell's own behaviour, then Pirlo's grants against live sandboxes. With **web** on: Pirlo signs in to a synthetic website, and an agent reads it, cannot change it without a second approval, and never has the password. With **relay** on: a self-signed device reached only through the pinned relay, a certificate swap refused before any byte is sent, and recovery after the owner trusts the new one. |
 | [OpenClaw integration](.github/workflows/openclaw.yml) | A real OpenClaw gateway in a restricted VM, with the [lab fixture](openclaw/README.md#lab-mode-test-fixture): delegated workers request access, the owner approves, shortens, denies and lets one time out on a phone browser, and each worker's out-of-scope calls are refused by OpenShell. |
 
 The labs use a simulated camera service that follows the published Protect API. They measure which routes reach the service, not what an image shows.
@@ -200,9 +220,9 @@ Pirlo's history shows **who was allowed what, and when it ended**. Evidence that
 
 ## Status and limits
 
-- **Built and tested:** Vault with pinned devices, rules, per-request inputs, approvals and narrowing, revocation, startup reconciliation, paired OpenClaw gateways, OpenAPI and MCP services, the desktop key page.
+- **Built and tested:** Vault with pinned devices, rules, per-request inputs, approvals and narrowing, revocation, startup reconciliation, paired OpenClaw gateways, OpenAPI and MCP services, the desktop key page, [website logins](#website-logins) (against a synthetic website, not yet a real one).
 - **Running at home:** a control VM with its own OpenShell gateway, the owner's OpenClaw gateway paired, and UniFi Network and Protect keys added through the phone and the relay.
-- **Not yet:** hard deadlines during a controller outage (closure is a controller timer), usage limits per grant, multiple owners, and OpenShell logs collected into Pirlo's history.
+- **Not yet:** signing out at a website when access ends, hard deadlines during a controller outage (closure is a controller timer), usage limits per grant, multiple owners, and OpenShell logs collected into Pirlo's history.
 
 ## Design references
 

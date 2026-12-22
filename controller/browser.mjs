@@ -63,17 +63,19 @@ const hostOf = url => {
 const allowed = new Set(settings.hosts)
 
 // Hosts a page asked for that are not part of this login. OpenShell refuses them anyway; stopping them
-// here keeps pages from waiting, and lets Pirlo tell the owner which hosts the site needs.
+// here keeps pages from waiting, and lets Pirlo tell the owner which hosts the site needs. `onRequest`
+// sees every request first, those to other hosts too, and says whether it dealt with it.
 function fence(context, refused, onRequest) {
   return context.route("**/*", async route => {
     const request = route.request()
     const url = request.url()
     if (!/^https?:/.test(url)) return route.continue()
+    if (await onRequest?.(route, request)) return
     if (!allowed.has(hostOf(url))) {
       if (url.startsWith("https:")) refused.add(hostOf(url))
       return route.abort("blockedbyclient")
     }
-    return onRequest ? onRequest(route, request) : route.continue()
+    return route.continue()
   })
 }
 
@@ -110,28 +112,24 @@ async function signin() {
   const carries = text => text.includes(reference) || text.includes(encodeURIComponent(reference))
   try {
     const context = await browser.newContext()
-    await fence(context, refused, (route, request) => {
+    await fence(context, refused, async (route, request) => {
       const body = request.postData() ?? ""
-      // Never in an address: it would stay in logs and history.
-      if (carries(request.url())) {
-        sent.stopped = "unsupported_form"
-        return route.abort("blockedbyclient")
-      }
-      if (!carries(body)) return route.continue()
+      const inAddress = carries(request.url())
+      if (!inAddress && !carries(body)) return false
       const type = (request.headers()["content-type"] ?? "").split(";")[0].trim().toLowerCase()
       const json = type === "application/json" || type.endsWith("+json") || (type.startsWith("text/plain") && /^\s*[{[]/.test(body))
-      if (!settings.passwordHosts.includes(hostOf(request.url()))) {
-        sent.stopped = "password_elsewhere"
-        sent.host = hostOf(request.url())
-        return route.abort("blockedbyclient")
-      }
-      if (!json && type !== "application/x-www-form-urlencoded") {
-        sent.stopped = "unsupported_form"
-        return route.abort("blockedbyclient")
+      const host = hostOf(request.url())
+      if (!settings.passwordHosts.includes(host)) Object.assign(sent, { stopped: "password_elsewhere", host })
+      // Never in an address: it would stay in logs and history.
+      else if (inAddress || (!json && type !== "application/x-www-form-urlencoded")) sent.stopped = "unsupported_form"
+      if (sent.stopped) {
+        await route.abort("blockedbyclient")
+        return true
       }
       sent.count++
       // OpenShell puts the password into a JSON body as it is, so JSON gets the copy escaped for JSON.
-      return json ? route.continue({ postData: body.replaceAll(reference, escaped) }) : route.continue()
+      await route.continue(json ? { postData: body.replaceAll(reference, escaped) } : {})
+      return true
     })
     context.on("response", response => {
       const body = response.request().postData() ?? ""

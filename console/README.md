@@ -22,6 +22,7 @@ In the local token lab, the controller serves the console on loopback. Enter the
 | --- | --- |
 | Approvals | Approve or deny a request. Expand details to shorten access or inspect the purpose and result. Technical details include the destination, OpenShell provider and allowed routes from the saved policy, plus the task, sandbox and revision. |
 | Vault | Review the configured service (the synthetic Home Protect provider by default) and its operations. The console never reads the provider key. |
+| Vault, website logins | Add a website, user name and password; Pirlo signs in once to check. If a page sends the password to another host, or needs other websites, the owner allows each one by name. Edit, replace the password or remove it. The approval card names the website, the account and whether the agent can change things. |
 | Agents | See configured OpenClaw roles and client-reported agents, then open their grant history. |
 | Active access | Check the scheduled close, confirm revocation and follow cleanup to verified removal. |
 | Activity | Filter decisions and access events, then open the matching grant record. |

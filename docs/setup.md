@@ -176,13 +176,20 @@ Import the provider profiles of the services you will use. Profiles name a crede
 
 - `openapi` is the one profile every service imported through **More services** uses.
 - `mcp` is for MCP servers.
+- `web` is for website logins.
 - Leave out any you won't use.
 
 ```bash
 cd /opt/pirlo
-for s in network protect openapi; do
+for s in network protect openapi web; do
   sudo -u pirlo bash -c "set -a; . /etc/pirlo/openshell.env; openshell profile import -f services/$s/profile.yaml"
 done
+```
+
+Website logins run in Microsoft's Playwright browser image, which is large. Download it now, or the first login you add waits for it:
+
+```bash
+sudo docker pull "$(sed -n 's/^ *image: //p' /opt/pirlo/services/web/operations.yaml)"
 ```
 
 ### 6. Configure and start the controller
