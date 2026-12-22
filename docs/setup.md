@@ -20,6 +20,7 @@ Every lab below runs on a fresh GitHub-hosted runner. They need no repository se
 | **Mobile console** | none | A phone browser adds keys, one of them through the desktop key page. The owner approves, shortens, denies and revokes, and a real OpenShell sandbox runs each grant. The `Pirlo-console` artifact contains screenshots and `Pirlo-preview.html`, the console with sample data, which you can open offline. |
 | **OpenShell qualification** | `agents` on | Paired agents with several services and per-agent rules: Automatic, Ask and Never. Includes the OpenAPI import and an MCP tool. The `agents-console` artifact has the phone screenshots. |
 | **OpenShell qualification** | `mcp_film` on | The MCP before/after. With OpenShell's policy alone, a call to the right tool with other arguments reaches the server. Through Pirlo, the same call is refused and nothing arrives. The `mcp-film` artifact has the recorded timeline and the phone approval. |
+| **OpenShell qualification** | `bearer` on | A service and an MCP server that take `Authorization: Bearer`. First what OpenShell does with the token, then a whole grant for each: add, test, ask, approve, use, refuse, revoke. |
 | **OpenShell qualification** | `relay` on | A device with a self-signed certificate, reached only through Pirlo's pinned relay. A certificate swap is refused before any byte is sent. |
 | **OpenClaw integration** | `paired` on, `isolated` off | A real OpenClaw gateway pairs with Pirlo. Its agent asks, the owner approves on a phone browser, and the agent's code runs in the sandbox. |
 
@@ -39,7 +40,7 @@ What these labs are, and what they are not:
 - **Tailscale** on both machines and on your phone. The owner console is published with Tailscale Serve, which tells Pirlo who you are. Remote access and phone alerts use external services: Tailscale's coordination server, and Apple's or Google's push service. Alerts are encrypted to your device.
 - **An API key** for something you want agents to use:
   - UniFi Network or Protect are built in.
-  - Any HTTPS API that takes its key in an `X-API-Key` header can be imported from its OpenAPI description.
+  - Any HTTPS API that takes an API key in an `X-API-Key` header, or a bearer token in `Authorization`, can be imported from its OpenAPI description.
   - An MCP server can be added with per-tool argument rules ([MCP tools](mcp.md)).
   - Use a dedicated key with the narrowest role the service allows.
 
@@ -174,17 +175,20 @@ sudo -u pirlo bash -c 'set -a; . /etc/pirlo/openshell.env
 
 Import the provider profiles of the services you will use. Profiles name a credential and its header. They never hold one.
 
-- `openapi` is the one profile every service imported through **More services** uses.
-- `mcp` is for MCP servers.
+- `openapi` is for services imported through **More services** that take an API key in `X-API-Key`.
+- `bearer` is for imported services and MCP servers that take a bearer token.
+- `mcp` is for MCP servers that take an API key in `X-API-Key`.
 - `web` is for website logins.
 - Leave out any you won't use.
 
 ```bash
 cd /opt/pirlo
-for s in network protect openapi web; do
+for s in network protect openapi bearer web; do
   sudo -u pirlo bash -c "set -a; . /etc/pirlo/openshell.env; openshell profile import -f services/$s/profile.yaml"
 done
 ```
+
+**Already running Pirlo?** To use bearer tokens, import the `bearer` profile, then update the controller and the OpenClaw plugin together. An older plugin doesn't tell agents to write `Bearer `, so their requests would get a 401 from the service. Your existing services, keys and rules stay as they are.
 
 Website logins run in Microsoft's Playwright browser image, which is large. Download it now, or the first login you add waits for it:
 
@@ -315,7 +319,9 @@ Some notes on agent configuration:
 2. **Test.** Pirlo makes one fixed request through OpenShell to confirm the key works.
 3. **Agents → rules.** For each agent and operation, choose **Never** (the default), **Ask** or **Automatic** with a longest duration. Start with Ask on reads, and leave writes at Never.
 4. **Other services.**
-   - **More services** imports an OpenAPI description. You review every route before saving. This works for HTTPS services that take an `X-API-Key` header.
+   - **More services** imports an OpenAPI description. You review every route before saving. This works for HTTPS services that take an API key in an `X-API-Key` header or a bearer token.
+     - Check **How your key is sent** against the service's own documentation. The description only suggests it.
+     - Paste a bearer token alone, without the word `Bearer`.
    - For an MCP server, follow [MCP tools](mcp.md).
 
 ### 10. Make a first request

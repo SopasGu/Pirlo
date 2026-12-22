@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { isIPv4 } from "node:net"
 import { parse, stringify } from "yaml"
-import { loadService, secretLike, type FieldFormat } from "./service.ts"
+import { BEARER, loadService, secretLike, type FieldFormat, type Scheme } from "./service.ts"
 
 // Deterministic import of an owner-uploaded OpenAPI 3.0 or 3.1 description.
 //
@@ -10,10 +10,11 @@ import { loadService, secretLike, type FieldFormat } from "./service.ts"
 // suggestions. It ignores every description, summary, title, operationId, example and extension,
 // and never follows a reference outside the document. Nothing in the description can choose the
 // OpenShell profile, the credential, the header, the sandbox image or binary, or the destination:
-// those come from TRUSTED below and from what the owner types and confirms. The result is an
-// ordinary operations file, validated by the same loader as a hand-written one.
+// those come from TRUSTED below and from what the owner types and confirms. It can show that an
+// operation takes one of the two kinds of key in WAYS; which one is used is the owner's choice. The
+// result is an ordinary operations file, validated by the same loader as a hand-written one.
 
-// The one OpenShell provider profile imports use (services/openapi/profile.yaml). OpenShell 0.1.12
+// The OpenShell provider profile for an API key (services/openapi/profile.yaml). OpenShell 0.1.12
 // puts the key in this header as the whole header value (spike S1.3, S2.1), so a description must
 // ask for exactly that: an apiKey security scheme in the X-API-Key header.
 export const TRUSTED = {
@@ -24,6 +25,14 @@ export const TRUSTED = {
   binary: "/usr/local/bin/python3.12",
   profileFile: "services/openapi/profile.yaml",
 } as const
+
+// How the owner's key is sent: whole in X-API-Key, or as a bearer token in Authorization.
+export type Way = "api_key" | "bearer"
+export const WAYS: Record<Way, { profile: string, variable: string, header: string, scheme?: Scheme, profileFile: string }> = {
+  api_key: TRUSTED,
+  bearer: { ...BEARER, profileFile: "services/bearer/profile.yaml" },
+}
+const isWay = (value: unknown): value is Way => typeof value === "string" && Object.hasOwn(WAYS, value)
 
 // Characters, not bytes. A body carrying the text as JSON stays well under SPEC_BODY_LIMIT.
 export const SPEC_LIMIT = 1_048_576
@@ -59,7 +68,8 @@ export interface Candidate {
 }
 export interface Preview {
   digest: string, version: string, servers: Array<{ url: string }>, serverNotes: string[],
-  auth: { supported: boolean, header: string }, candidates: Candidate[], counts: { total: number, importable: number },
+  // `use`: how the key would be sent. `supported`: the description asks for exactly that somewhere.
+  auth: { use: Way, supported: boolean, header: string }, candidates: Candidate[], counts: { total: number, importable: number },
 }
 
 type Json = Record<string, unknown>
@@ -90,8 +100,7 @@ function resolve(doc: Json, value: unknown, depth = 0): { value?: unknown, exter
   return resolve(doc, target, depth + 1)
 }
 
-// The description's security schemes, as Pirlo sees them: supported only when OpenShell's trusted
-// profile can supply them.
+// The description's security schemes, as Pirlo sees them.
 function schemes(doc: Json) {
   const found = new Map<string, string>()
   const raw = own(own(doc, "components"), "securitySchemes")
@@ -102,7 +111,7 @@ function schemes(doc: Json) {
     if (isObject(s)) {
       const type = own(s, "type"), place = own(s, "in"), header = own(s, "name"), scheme = own(s, "scheme")
       if (type === "apiKey" && place === "header" && typeof header === "string"
-          && header.toLowerCase() === TRUSTED.header.toLowerCase()) kind = "supported"
+          && header.toLowerCase() === TRUSTED.header.toLowerCase()) kind = "api_key"
       else if (type === "apiKey" && place === "header") kind = "apikey_other_header"
       else if (type === "apiKey" && (place === "query" || place === "cookie")) kind = "apikey_" + place
       else if (type === "http" && typeof scheme === "string" && ["bearer", "basic"].includes(scheme.toLowerCase()))
@@ -113,6 +122,18 @@ function schemes(doc: Json) {
     found.set(name, kind)
   }
   return found
+}
+
+// Supported: the one kind of key the chosen trusted profile supplies. Everything else keeps its name.
+const asks: Record<string, Way | undefined> = { api_key: "api_key", http_bearer: "bearer" }
+const usable = (found: Map<string, string>, way: Way) =>
+  new Map([...found].map(([name, kind]) => [name, asks[kind] === way ? "supported" : kind]))
+
+// A starting point for the owner, who sees it and can change it: a bearer token only when the
+// description declares that and no X-API-Key.
+const suggested = (found: Map<string, string>): Way => {
+  const kinds = [...found.values()]
+  return kinds.includes("http_bearer") && !kinds.includes("api_key") ? "bearer" : "api_key"
 }
 
 // Whether a request can carry the key the trusted profile injects. Undeclared security means none.
@@ -201,7 +222,7 @@ function names(list: Json[], place: string) {
   return all.filter(n => paramName.test(n)).sort()
 }
 
-function candidate(doc: Json, found: Map<string, string>, path: string, item: Json, method: string): Candidate {
+function candidate(doc: Json, found: Map<string, string>, sent: string, path: string, item: Json, method: string): Candidate {
   const key = method.toUpperCase() + " " + path
   const shown = displayable.test(path) ? path : null
   const base: Candidate = { key, method: method.toUpperCase(), path: shown, writes: !["get", "head"].includes(method),
@@ -243,7 +264,7 @@ function candidate(doc: Json, found: Map<string, string>, path: string, item: Js
   if (auth.note) notes.push({ code: auth.note })
   const query = names(list, "query")
   if (query.length) notes.push({ code: "query_passthrough", names: query })
-  const headers = names(list, "header").filter(n => n.toLowerCase() !== TRUSTED.header.toLowerCase())
+  const headers = names(list, "header").filter(n => n.toLowerCase() !== sent.toLowerCase())
   if (headers.length) notes.push({ code: "header_passthrough", names: headers })
   const cookies = names(list, "cookie")
   if (cookies.length) notes.push({ code: "cookie_passthrough", names: cookies })
@@ -265,9 +286,12 @@ function operationId(c: Candidate, used: Set<string>) {
   return id
 }
 
-export function preview(text: unknown): Preview {
+export function preview(text: unknown, way?: unknown): Preview {
+  if (way !== undefined && !isWay(way)) throw new Refused("selection")
   const { doc, version, digest } = document(text)
-  const found = schemes(doc)
+  const declared = schemes(doc)
+  const use = way ?? suggested(declared)
+  const found = usable(declared, use), sent = WAYS[use].header
   const paths = own(doc, "paths") as Json
   const candidates: Candidate[] = []
   for (const path of Object.keys(paths).sort()) {
@@ -280,7 +304,7 @@ export function preview(text: unknown): Preview {
         fields: [], notes: [], testable: false, blocked: r.external ? "external_ref" : "operation_invalid" })
       continue
     }
-    for (const method of methods) candidates.push(candidate(doc, found, path, item, method))
+    for (const method of methods) candidates.push(candidate(doc, found, sent, path, item, method))
     if (candidates.length > MAX_CANDIDATES) throw new Refused("too_many_operations")
   }
   const used = new Set<string>()
@@ -302,7 +326,7 @@ export function preview(text: unknown): Preview {
   }
   if (!Array.isArray(list) || !list.length) serverNotes.add("no_servers")
   return { digest, version, servers, serverNotes: [...serverNotes].sort(),
-    auth: { supported: [...found.values()].includes("supported"), header: TRUSTED.header },
+    auth: { use, supported: [...found.values()].includes("supported"), header: sent },
     candidates, counts: { total: candidates.length, importable: candidates.filter(c => !c.blocked).length } }
 }
 
@@ -341,13 +365,15 @@ function shorten(text: string, limit: number) {
 // What the owner selected on the phone. Anything else in the body is refused.
 export interface Selection {
   spec: string, title: string, base: string, operations: string[], test: string,
-  fields?: Record<string, string>, seconds: number,
+  fields?: Record<string, string>, seconds: number, auth: Way,
 }
 
 export function selection(data: unknown): Selection {
-  const allowed = ["spec", "title", "base", "operations", "test", "fields", "seconds"]
+  const allowed = ["spec", "title", "base", "operations", "test", "fields", "seconds", "auth"]
   if (!isObject(data) || Object.keys(data).some(k => !allowed.includes(k))) throw new Refused("selection")
-  const { spec, title, base, operations, test, fields, seconds } = data
+  // Without a choice the key is an API key, never what the description suggests.
+  const { spec, title, base, operations, test, fields, seconds, auth = "api_key" } = data
+  if (!isWay(auth)) throw new Refused("selection")
   if (typeof spec !== "string" || typeof base !== "string" || typeof test !== "string") throw new Refused("selection")
   if (typeof title !== "string" || !/^[^\p{C}]{1,60}$/u.test(title) || !title.trim() || secretLike(title))
     throw new Refused("title")
@@ -358,13 +384,14 @@ export function selection(data: unknown): Selection {
     throw new Refused("selection")
   if (typeof seconds !== "number" || !GRANT_SECONDS.includes(seconds)) throw new Refused("seconds")
   return { spec, title: title.trim(), base, operations: [...operations as string[]].sort(), test,
-    fields: fields as Record<string, string> | undefined, seconds }
+    fields: fields as Record<string, string> | undefined, seconds, auth }
 }
 
 // The operations file Pirlo writes for the selection, and the revision the owner confirms.
 export function plan(data: unknown) {
   const s = selection(data)
-  const p = preview(s.spec)
+  const p = preview(s.spec, s.auth)
+  const way = WAYS[s.auth]
   const target = destination(s.base)
   const byKey = new Map(p.candidates.map(c => [c.key, c]))
   const chosen = s.operations.map(key => {
@@ -389,8 +416,9 @@ export function plan(data: unknown) {
     const format = (s.fields?.[f.name] ?? f.format) as FieldFormat
     return [f.name, { title: f.param, format, ...formatLimits(format, f) }]
   }))
-  const id = "api-" + sha256(JSON.stringify([p.digest, target, s.operations, s.test, finalFields, s.title, s.seconds]))
-    .slice(0, 8)
+  const id = "api-" + sha256(JSON.stringify([p.digest, target, s.operations, s.test, finalFields, s.title, s.seconds,
+    // An API key import keeps the id it always had.
+    ...(s.auth === "api_key" ? [] : [s.auth])])).slice(0, 8)
   // Placeholders take the field names the owner fills in on the Vault form.
   const route = (c: Candidate) => target.basePath + c.path!.replace(/\{([^{}]+)\}/g, (_, param: string) =>
     "{" + c.fields.find(f => f.param === param)!.name + "}")
@@ -406,8 +434,8 @@ export function plan(data: unknown) {
   const file = {
     // The description file's own text is untrusted, so the agent-facing description is Pirlo's.
     service: { title: s.title, description: `An API at ${target.host}, added by the owner from an OpenAPI description.`,
-      profile: TRUSTED.profile, provider: id,
-      credential: { variable: TRUSTED.variable, header: TRUSTED.header },
+      profile: way.profile, provider: id,
+      credential: { variable: way.variable, header: way.header, ...(way.scheme ? { scheme: way.scheme } : {}) },
       sandbox: { image: TRUSTED.image, binary: TRUSTED.binary } },
     vault: { destination: { hosts: [target.host], ports: [target.port] }, fields: finalFields,
       test: { route: `GET ${route(probe)}`, expect: 200 } },
@@ -438,7 +466,7 @@ export function plan(data: unknown) {
   return {
     revision: sha256(source), id, source, service, spec: p.digest, selection: s,
     view: {
-      id, title: s.title, profile: TRUSTED.profile, header: TRUSTED.header, variable: TRUSTED.variable,
+      id, title: s.title, profile: way.profile, header: way.header, variable: way.variable, auth: s.auth,
       destination: target, maxSeconds: s.seconds, warnings: [...warnings].sort(),
       test: { method: "GET", route: route(probe) },
       fields: Object.entries(finalFields).map(([name, f]) => ({ name, ...f })),

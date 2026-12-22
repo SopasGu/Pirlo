@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { Failure } from "./store.ts"
+import type { Scheme } from "./service.ts"
 
 type Scalar = string | boolean | number
 export interface ToolRule {
@@ -56,7 +57,7 @@ export function mcpRules(tool?: string) {
 }
 
 const program = readFileSync(new URL("./mcp_client.py", import.meta.url), "utf8")
-export function mcpProgram(target: {host:string, port:number, path:string, header:string, variable:string},
+export function mcpProgram(target: {host:string, port:number, path:string, header:string, scheme?:Scheme, variable:string},
     rules: ToolRule[], args?: Record<string, Scalar>) {
   // Never interpolate remote data, argument values or identifiers into Python syntax.
   const data = Buffer.from(JSON.stringify({ ...target, rules, args })).toString("base64")

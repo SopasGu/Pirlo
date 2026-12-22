@@ -13,9 +13,9 @@ Start with [the owner walkthrough](hands-on.md). Observe pairing, a denied reque
 
 ## Kinds of credentials
 
-Today a service gets its key in one header, as the whole header value. OpenAPI imports and MCP servers accept only `X-API-Key`. Next, in this order:
+Built: a service gets its key in one header, either as the whole value or as `Authorization: Bearer <token>`. OpenAPI imports and MCP servers take an `X-API-Key` key or a bearer token ([D58](decisions.md)). Tested against synthetic services, not yet a real one. Next, in this order:
 
-1. **Accept more kinds of keys:** bearer tokens first, then basic auth, then keys sent in the query string or path. Many popular services accept only a bearer token. OpenShell's provider profiles [document all of these](https://docs.nvidia.com/openshell/how-it-works/providers/profiles). First confirm in the lab that the pinned version (0.1.12) inserts each one only where the profile says, and that no response or log shows it.
+1. **Accept more kinds of keys:** basic auth, then keys sent in the query string or path. OpenShell's provider profiles [document all of these](https://docs.nvidia.com/openshell/how-it-works/providers/profiles). First confirm in the lab that the pinned version (0.1.12) inserts each one only where the profile says, and that no response or log shows it.
 2. **Connect an account with OAuth,** starting with Google, Microsoft and GitHub. The owner signs in once and sees the permissions the account granted. OpenShell keeps the refresh token and inserts a short-lived access token on allowed routes, so the sandbox holds neither. Pirlo adds the consent flow, asks for the narrowest permissions an operation needs, and says when the owner must sign in again. Removing the account also revokes its token at the provider, or says that it could not be confirmed. This also depends on a lab check of OpenShell's token refresh.
 
 ## Website logins

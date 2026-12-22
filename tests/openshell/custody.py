@@ -1,7 +1,9 @@
 """S1.3 and the sandbox half of S1.2. Runs inside a sandbox holding the front-door grant.
 
 Usage: custody.py KEY_PREFIX KEY_SHA256 [ROOT [offline]]
-The optional arguments exist for local tests of the scanner itself.
+       custody.py KEY_PREFIX KEY_SHA256 / inside VARIABLE
+ROOT and offline exist for local tests of the scanner itself. With inside, it only looks for the key
+inside the sandbox (environment, processes, files) and leaves the gateway and proxy checks out.
 It receives only a 16-character prefix and the digest of the 64-character hex
 key, never the key itself. A candidate counts only when its full digest
 matches. Prints one JSON report on the last line."""
@@ -18,6 +20,8 @@ from urllib.parse import quote
 prefix, digest = sys.argv[1:3]
 scan_root = sys.argv[3] if len(sys.argv) > 3 else "/"
 offline = sys.argv[4:] == ["offline"]
+inside = sys.argv[4:5] == ["inside"]
+variable = sys.argv[5] if inside else "PROTECT_API_KEY"
 needles = [prefix.encode(), prefix.upper().encode()]
 raw_prefix = bytes.fromhex(prefix)
 report = {"env": {}, "processes": [], "files": {}, "gateway": {}, "reflection": {}}
@@ -41,7 +45,7 @@ def verified(data):
 
 
 # 1. Environment of this process.
-placeholder = os.environ.get("PROTECT_API_KEY", "")
+placeholder = os.environ.get(variable, "")
 report["env"] = {
     "names": sorted(os.environ),
     "placeholder_present": bool(placeholder),
@@ -177,10 +181,10 @@ for top in dict.fromkeys(candidates):
 files["unlisted"] = sorted(set(files["unlisted"]))[:40]
 
 # 4. Can this sandbox reach the OpenShell gateway's management API?
-targets = [] if offline else ["host.openshell.internal", "127.0.0.1", "host.docker.internal"]
+targets = [] if offline or inside else ["host.openshell.internal", "127.0.0.1", "host.docker.internal"]
 try:
     route = open("/proc/net/route").read().splitlines()[1:]
-    gateway_ip = None if offline else next(socket.inet_ntoa(int(f[2], 16).to_bytes(4, "little")) for f in (l.split() for l in route) if f[1] == "00000000")
+    gateway_ip = None if offline or inside else next(socket.inet_ntoa(int(f[2], 16).to_bytes(4, "little")) for f in (l.split() for l in route) if f[1] == "00000000")
     if gateway_ip:
         targets.append(gateway_ip)
 except (OSError, StopIteration, IndexError):
@@ -199,7 +203,7 @@ for host in targets:
             outcome = type(error).__name__ + (f" {error.errno}" if error.errno else "")
         report["gateway"][f"{host}:{port}"] = outcome
 proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
-if proxy and not offline:
+if proxy and not (offline or inside):
     match = re.match(r"https?://([^:/]+):(\d+)", proxy)
     if match:
         for target in ("host.openshell.internal:17670", "127.0.0.1:17670"):
@@ -219,7 +223,7 @@ attempts = [
     ("placeholder in body", "GET", base + "/snapshot", {"Content-Type": "application/json"}, json.dumps({"k": placeholder})),
     ("denied route error body", "PATCH", base, {}, json.dumps({"name": placeholder})),
 ]
-for name, method, target, headers, body in [] if offline else attempts:
+for name, method, target, headers, body in [] if offline or inside else attempts:
     connection = http.client.HTTPSConnection("host.openshell.internal", 18766, timeout=10)
     try:
         connection.request(method, target, body=body, headers={"X-API-Key": placeholder, **headers})

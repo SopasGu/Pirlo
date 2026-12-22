@@ -15,7 +15,8 @@ Call `pirlo_list_access`. Each entry gives:
 
 - `resource` and `operation`: the IDs to request.
 - `routes`: the only method and path pairs your code may call. Anything else is refused with 403.
-- `baseUrl`, `header`, `credentialVariable`: how your code reaches the service.
+- `baseUrl`, `header`, `headerValue`: how your code reaches the service. `headerValue` is Python code for the
+  header's value, for example `"Bearer " + os.environ["PIRLO_BEARER_TOKEN"]`.
 - `browser`: this is a website login. See [Websites](#websites) for how your code differs.
 - `inputs`: values you name, such as which device. An input with `options` takes an option's `id`.
   The options are everything the device reported when the owner last checked its key: no need to list
@@ -42,8 +43,11 @@ If Pirlo refuses a request, its `error` says which input and why. Fix that and r
 ## 3. Write the code
 
 - Python 3.12 standard library only. Use `urllib.request`, not `requests`.
-- Read the base URL, header and variable from `pirlo_list_access`. The variable holds a placeholder;
-  send it as the header value and OpenShell swaps in the real key.
+- Read the base URL, header and `headerValue` from `pirlo_list_access`. Copy `headerValue` exactly as listed.
+  The variable in it holds a placeholder, and OpenShell swaps in the real key. OpenShell does not add the
+  word `Bearer`: when `headerValue` has it, a request without it is refused by the service with 401.
+- Send that header only. The placeholder in another header, the query, a cookie or the body never becomes
+  the key: OpenShell refuses the request or sends the placeholder as plain text.
 - Do everything in one run: read what you need, act, then fetch the result.
 - Print only what you need. Up to 4,000 characters come back; longer output is cut in the middle.
 - To return a file (an image, a report, a large JSON), write it to `os.environ["PIRLO_OUT"]`. Up to 5
@@ -54,7 +58,7 @@ If Pirlo refuses a request, its `error` says which input and why. Fix that and r
 import json, os, urllib.request
 
 BASE = "<baseUrl>"
-HEADERS = {"<header>": os.environ["<credentialVariable>"]}
+HEADERS = {"<header>": <headerValue>}
 
 def call(method, path):
     request = urllib.request.Request(BASE + path, headers=HEADERS, method=method)

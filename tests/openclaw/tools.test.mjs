@@ -71,7 +71,7 @@ test("execute forwards only the worker's code and returns Pirlo's bounded result
     const list = await tools().pirlo_list_access.execute("call", {})
     assert.deepEqual(list.details, { operation: "front", description: "Move and read",
       routes: [{ method: "GET", path: "/snapshot" }], baseUrl: "https://camera.test",
-      header: "X-API-Key", credentialVariable: "PROTECT_API_KEY" })
+      header: "X-API-Key", credentialVariable: "PROTECT_API_KEY", headerValue: 'os.environ["PROTECT_API_KEY"]' })
     const code = "print('hello')"
     const result = await tools().pirlo_execute.execute("call", { grantId: id, code })
     assert.deepEqual(result.details, { exit: 0, output: "move 204\n", truncated: false })

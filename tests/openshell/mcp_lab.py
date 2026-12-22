@@ -40,8 +40,11 @@ class Server(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def authorized(self):
+        return self.headers.get("X-API-Key") == self.server.key
+
     def do_POST(self):
-        if self.path != "/mcp" or self.headers.get("X-API-Key") != self.server.key:
+        if self.path != "/mcp" or not self.authorized():
             self.send_error(403)
             return
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))

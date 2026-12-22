@@ -25,7 +25,8 @@ export const descriptions = {
     + "runs; for a one-off task use pirlo_run. Returns the grant's state: active, denied or timed_out.",
   pirlo_access_status: "Check one of your grants again, waiting up to 90 seconds for a pending decision.",
   pirlo_execute: "For MCP pass only grantId and arguments using exactly the listed keys and values. For an operation with a browser, run JavaScript with a signed-in Playwright `page`. Otherwise run your own Python 3.12 code in the grant's OpenShell sandbox while it is active. Read the base URL, "
-    + "routes, header and environment variable from pirlo_list_access. The variable holds a placeholder; OpenShell inserts "
+    + "routes, header and headerValue from pirlo_list_access. headerValue is Python: copy it exactly, including any \"Bearer \" "
+    + "in it. The environment variable it reads holds a placeholder; OpenShell inserts "
     + "the real key only on the routes listed, and other routes return 403. Print what you need: up to 4,000 characters "
     + "of output come back. " + "To return a file, such as an image or a report, save it in the folder named by the PIRLO_OUT environment variable: up to 5 files, 3 MB in all. They come back as paths in your workspace that you can send to the user.",
   pirlo_release_access: "Close one of your grants as soon as you are done with it.",
@@ -91,13 +92,15 @@ export const GUIDANCE = "Pirlo holds the owner's keys for some of their own serv
   + "It is the only way you can reach those services. When the user asks about one of the owner's own devices, "
   + "accounts or services, check Pirlo first, before local files, notes, memory or the network: call "
   + "pirlo_list_access. Do not look for keys, log in, or call those services directly. For a one-off task, call "
-  + "pirlo_run with { resource, operation, purpose, code } using the IDs, routes, base URL, header and credential "
-  + "variable from pirlo_list_access (and values for any inputs); it waits for the owner, runs your Python once in "
+  + "pirlo_run with { resource, operation, purpose, code } using the IDs, routes, base URL, header and headerValue "
+  + "from pirlo_list_access (and values for any inputs); it waits for the owner, runs your Python once in "
   + "a sandbox and closes the grant. If Pirlo does not give access, tell the user what its `next` field says; there "
   + "is nothing to troubleshoot on this machine.\n"
   + "Each run asks the owner, so get it right the first time:\n"
   + "- Do the whole task in one pirlo_run: read, act and fetch in the same code.\n"
   + "- The sandbox has the Python standard library only: use urllib, not requests.\n"
+  + "- Send the listed header with headerValue exactly as listed. It is Python code that reads a placeholder, and some "
+  + "services need the \"Bearer \" in it. Never print it or put it anywhere else in a request.\n"
   + "- Save files to the folder in the PIRLO_OUT environment variable; they come back as paths you can send.\n"
   + "- Name every input the routes use in values. A grant opens only the values it names: to try several, give a "
   + "list; to find a value nobody knows, give \"*\". Never loop over values the grant did not name.\n"
@@ -105,6 +108,11 @@ export const GUIDANCE = "Pirlo holds the owner's keys for some of their own serv
   + "JavaScript, not Python, and use `page`, a Playwright page that is already signed in. Never ask the user for the "
   + "password, and never fill in a sign-in form.\n"
   + "- Before you run, read the pirlo skill if it is available."
+
+// The header's value as Python the agent can copy. A bearer token needs the word Bearer in front of its
+// placeholder: OpenShell replaces only the placeholder.
+export const headerValue = (scheme, variable) =>
+  (scheme === "bearer" ? '"Bearer " + ' : "") + "os.environ[" + JSON.stringify(variable) + "]"
 
 export const NOTHING = "Pirlo is paired with this gateway, but the owner has not allowed you anything through it. If the "
   + "user asks about their own devices or accounts, tell them they can allow it in the Pirlo console under Agents. "
@@ -400,7 +408,7 @@ export function paired(api, { base, ownerOrigin, config = api.pluginConfig ?? {}
               ...(c.expires ? { automaticUntil: new Date(c.expires).toISOString() } : {}),
               ...(c.mcp ? { mcp: c.mcp } : {}), baseUrl: c.baseUrl,
               // A website login has nothing to authenticate with: the browser is signed in already.
-              ...(c.browser ? { browser: { ...c.browser, code: BROWSER } } : { header: c.header, credentialVariable: c.credentialVariable }),
+              ...(c.browser ? { browser: { ...c.browser, code: BROWSER } } : { header: c.header, credentialVariable: c.credentialVariable, ...(c.mcp ? {} : { headerValue: headerValue(c.scheme, c.credentialVariable) }) }),
               routes: c.routes,
               ...(c.inputs ? { inputs: c.inputs } : {}) })) }
             if (!cells.length) details.next = NOTHING

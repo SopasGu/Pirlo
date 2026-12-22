@@ -26,7 +26,9 @@ def fingerprint(tool):
 def exchange(config):
     version = "2025-11-25"
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-               "MCP-Protocol-Version": version, config["header"]: os.environ[config["variable"]]}
+               "MCP-Protocol-Version": version, "User-Agent": "Pirlo"}
+    prefix = "Bearer " if config.get("scheme") == "bearer" else ""
+    headers[config["header"]] = prefix + os.environ[config["variable"]]
 
     def rpc(method, params, request_id=None):
         envelope = {"jsonrpc": "2.0", "method": method, "params": params}

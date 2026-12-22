@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { isIPv4 } from "node:net"
 import { accessPolicy, signinPolicy, type WebLogin } from "./web.ts"
-import { ANY, fieldValue, fill, LIST_MAX, loadService, requestRoutes, ROUTES_MAX, usableRoutes, type RequestValue, type Route, type Service } from "./service.ts"
+import { ANY, fieldValue, fill, LIST_MAX, loadService, requestRoutes, ROUTES_MAX, usableRoutes, type RequestValue, type Route, type Scheme, type Service } from "./service.ts"
 
 // A request Pirlo will not take as written, with a reason the agent can act on.
 export class Refused extends Error {}
@@ -113,10 +113,10 @@ export class ServiceDef {
   }
 
   // What a worker's code needs to reach the service. The key itself never leaves OpenShell.
-  info(binding?: Binding) {
+  info(binding?: Binding): { title: string, url: string | null, header: string | null, scheme?: Scheme, reference: string | null } {
     if (binding?.web) return { title: binding.web.title, url: new URL(binding.web.start).origin, header: null, reference: null }
     return { title: this.spec.title, url: binding ? `https://${binding.host}:${binding.port}` : null,
-      header: this.spec.header, reference: this.spec.variable }
+      header: this.spec.header, ...(this.spec.scheme ? { scheme: this.spec.scheme } : {}), reference: this.spec.variable }
   }
 
   catalogFor(binding?: Binding) {
@@ -165,6 +165,8 @@ export class ServiceDef {
       resource: binding.item ?? fixedResource(this.id),
       image: this.spec.image, binary: this.spec.binary, policy: this.policy(operation, binding, true, values),
       profile: this.spec.profile, header: this.spec.header, variable: this.spec.variable, provider: binding.provider,
+      // Present only for a bearer token, so every other grant keeps its shape.
+      ...(this.spec.scheme ? { scheme: this.spec.scheme } : {}),
       ...(binding.item ? { credential: { item: binding.item, revision: binding.revision! } } : {}),
       output: binding.web ? "Pirlo signs in, removes the password from the sandbox, and then runs the agent's own JavaScript in "
         + "the signed-in browser. Up to 4,000 characters of output and up to 5 files (3 MB in all) return to the agent."

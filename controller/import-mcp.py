@@ -20,7 +20,10 @@ def generate(snapshot, selection):
     require("nextCursor" not in result and 0 < len(result["tools"]) <= 256)
     tools = {t["name"]: t for t in result["tools"]}
     require(len(tools) == len(result["tools"]))
-    require(set(selection) == {"title", "provider", "host", "port", "path", "tools"})
+    # "auth": "bearer" sends the owner's token as Authorization: Bearer. Without it the key goes in X-API-Key.
+    require(set(selection) - {"auth"} == {"title", "provider", "host", "port", "path", "tools"})
+    require(selection.get("auth", "api_key") in ("api_key", "bearer"))
+    bearer = selection.get("auth") == "bearer"
     route = "POST " + selection["path"]
     ops = {}
     for selected in selection["tools"]:
@@ -46,8 +49,9 @@ def generate(snapshot, selection):
     # Agents read this every turn. Tool descriptions from the server are not trusted, so Pirlo writes it.
     service = dict(title=selection["title"],
                    description=f"MCP tools at {selection['host']}, chosen by the owner: " + ", ".join(t["name"] for t in selection["tools"])[:120] + ".",
-                   provider=selection["provider"], profile="pirlo-mcp",
-                   credential=dict(variable="PIRLO_MCP_KEY", header="X-API-Key"),
+                   provider=selection["provider"], profile="pirlo-bearer" if bearer else "pirlo-mcp",
+                   credential=dict(variable="PIRLO_BEARER_TOKEN", header="Authorization", scheme="bearer") if bearer
+                   else dict(variable="PIRLO_MCP_KEY", header="X-API-Key"),
                    sandbox=dict(image=image, binary="/usr/local/bin/python3.12"))
     vault = dict(destination=dict(hosts=[selection["host"]], ports=[selection["port"]]),
                  test=dict(route=route, expect=200))
