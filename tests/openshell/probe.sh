@@ -81,6 +81,10 @@ if [[ ${PIRLO_MCP_FILM:-} == 1 ]]; then
     python3 -u mcp_film.py "$work"
     exit 0
 fi
+if [[ ${PIRLO_BEARER:-} == 1 ]]; then
+    python3 -u bearer_lab.py "$work"
+    exit 0
+fi
 if [[ ${PIRLO_WEB:-} == 1 ]]; then
     python3 -u web_lab.py "$work"
     cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'

@@ -18,6 +18,10 @@ on:
         description: Run the website login lab (Pirlo signs in, an agent gets the browser) instead
         type: boolean
         default: false
+      bearer:
+        description: "Run the bearer token lab (Authorization: Bearer) instead"
+        type: boolean
+        default: false
       mcp_film:
         description: Record the MCP before/after (OpenShell alone, then through Pirlo) for the film instead
         type: boolean
@@ -62,6 +66,7 @@ jobs:
           PIRLO_AGENTS: ${{ inputs.agents && '1' || '' }}
           PIRLO_RELAY: ${{ inputs.relay && '1' || '' }}
           PIRLO_WEB: ${{ inputs.web && '1' || '' }}
+          PIRLO_BEARER: ${{ inputs.bearer && '1' || '' }}
           PIRLO_MCP_FILM: ${{ inputs.mcp_film && '1' || '' }}
         run: bash tests/openshell/probe.sh
       - name: Keep the phone Vault screenshot

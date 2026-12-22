@@ -1,0 +1,18 @@
+# The one trusted OpenShell provider profile for services that take `Authorization: Bearer <token>`:
+# OpenAPI imports, MCP servers and hand-written service files. Import it into the gateway once:
+#   openshell profile import -f services/bearer/profile.yaml
+#
+# OpenShell 0.1.12 puts the token only in the Authorization header, in place of the placeholder. It does
+# not add the word Bearer: whoever sends the request writes "Bearer " and the placeholder (docs/spike.md
+# S2.9). The owner's token is stored alone. The controller's constants (BEARER in controller/openapi.ts)
+# must match this file; a test checks it.
+id: pirlo-bearer
+display_name: Pirlo bearer token
+description: "Owner-added token for one service, sent as Authorization: Bearer"
+category: other
+credentials:
+  - name: token
+    env_vars: [PIRLO_BEARER_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: Authorization
